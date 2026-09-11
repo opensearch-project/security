@@ -38,6 +38,7 @@ import org.opensearch.security.auth.HTTPAuthenticator;
 import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.filter.SecurityResponse;
 import org.opensearch.security.user.AuthCredentials;
+import org.opensearch.security.user.User;
 
 import com.amazon.dlic.auth.http.jwt.keybyoidc.AuthenticatorUnavailableException;
 import com.amazon.dlic.auth.http.jwt.keybyoidc.BadCredentialsException;
@@ -142,6 +143,10 @@ public abstract class AbstractHTTPJwtAuthenticator implements HTTPAuthenticator 
         final String subject = extractSubject(claimsSet);
         if (subject == null) {
             log.error("No subject found in JWT token");
+            return null;
+        }
+        if (User.hasReservedPrefix(subject)) {
+            log.warn("JWT subject uses a reserved security prefix");
             return null;
         }
 

@@ -22,8 +22,10 @@ import java.util.Set;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
@@ -34,6 +36,9 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 import static org.opensearch.security.support.ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 
 public class RolesInjectorTest {
@@ -47,6 +52,20 @@ public class RolesInjectorTest {
         transportRequest = mock(TransportRequest.class);
         task = mock(Task.class);
         auditLog = mock(AuditLog.class);
+    }
+
+    @Test
+    public void testReservedUsernameIsRejected() {
+        String username = "plugin:example";
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        threadContext.putTransient(OPENDISTRO_SECURITY_INJECTED_ROLES, username + "|role_1");
+        OpenSearchSecurityException exception = assertThrows(
+            OpenSearchSecurityException.class,
+            () -> new RolesInjector(auditLog).injectUserAndRoles(transportRequest, "action0", task, threadContext)
+        );
+        assertEquals(RestStatus.FORBIDDEN, exception.status());
+        assertEquals("Cannot inject a user with a reserved username prefix 'plugin:'", exception.getMessage());
+        assertNull(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER));
     }
 
     @Test

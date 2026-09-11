@@ -179,6 +179,15 @@ public class JwtAuthenticationTests {
     }
 
     @Test
+    public void shouldRejectReservedJwtSubject() {
+        try (TestRestClient client = cluster.getRestClient(tokenFactory1.generateValidToken("plugin:reserved-subject"))) {
+            client.getAuthInfo().assertStatusCode(401);
+        }
+
+        logsRule.assertThatContainExactly("JWT subject uses a reserved security prefix");
+    }
+
+    @Test
     public void shouldAuthenticateWithJwtToken_failureLackingUserName() {
         try (TestRestClient client = cluster.getRestClient(tokenFactory1.generateTokenWithoutPreferredUsername(USER_SUPERHERO))) {
 
