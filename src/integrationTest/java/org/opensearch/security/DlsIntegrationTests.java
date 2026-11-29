@@ -20,7 +20,6 @@ import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.tuple.Pair;
-import org.junit.Before;
 import org.junit.ClassRule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -286,7 +285,8 @@ public class DlsIntegrationTests {
                 USER_MATCH_HISTORY_GENRE_ONLY,
                 USER_UNION_OF_OVERLAPPING_ROLES_NON_SENSITIVE_ONLY_AND_ALLOW_ALL,
                 USER_UNION_OF_NONOVERLAPPING_ROLES_NON_SENSITIVE_ONLY_AND_HISTORY_GENRE_ONLY
-            )
+            ),
+        DlsIntegrationTests::createTestData
     );
 
     /**
@@ -361,8 +361,7 @@ public class DlsIntegrationTests {
         this.cluster = clusterInstances.get(clusterConfig);
     }
 
-    @Before
-    public void createTestData() {
+    private static void createTestData(LocalCluster cluster) {
         try (Client client = cluster.getInternalNodeClient()) {
             FIRST_INDEX_SONGS_BY_ID.forEach((id, song) -> {
                 client.prepareIndex(FIRST_INDEX_NAME).setId(id).setRefreshPolicy(IMMEDIATE).setSource(song.asMap()).get();

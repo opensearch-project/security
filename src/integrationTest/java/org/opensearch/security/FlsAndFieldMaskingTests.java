@@ -22,7 +22,6 @@ import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import org.hamcrest.Matcher;
-import org.junit.Before;
 import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
@@ -330,7 +329,8 @@ public class FlsAndFieldMaskingTests {
                 USER_BOTH_NO_FIELD_TITLE_FLS_ONLY_FIELD_TITLE_MASKED,
                 USER_ALL_ONLY_AND_NO_FIELD_TITLE_FLS_ONLY_FIELD_TITLE_MASKED,
                 USER_FLS_INCLUDE_STARS
-            )
+            ),
+        FlsAndFieldMaskingTests::createTestData
     );
 
     @Rule
@@ -391,8 +391,7 @@ public class FlsAndFieldMaskingTests {
         this.cluster = clusterInstances.get(clusterConfig);
     }
 
-    @Before
-    public void createTestData() {
+    private static void createTestData(LocalCluster cluster) {
         try (Client client = cluster.getInternalNodeClient()) {
             FIRST_INDEX_SONGS_BY_ID.forEach((id, song) -> {
                 client.prepareIndex(FIRST_INDEX_NAME).setId(id).setRefreshPolicy(IMMEDIATE).setSource(song.asMap()).get();

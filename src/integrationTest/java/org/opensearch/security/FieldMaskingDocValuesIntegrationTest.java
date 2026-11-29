@@ -16,7 +16,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-import org.junit.Before;
 import org.junit.ClassRule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -68,7 +67,8 @@ public class FieldMaskingDocValuesIntegrationTest {
             .anonymousAuth(false)
             .authc(AUTHC_HTTPBASIC_INTERNAL)
             .users(ADMIN, FULL, MASKED, INCLUDED, HIDDEN)
-            .nodeSettings(Map.of("plugins.security.compliance.salt", SALT, "plugins.security.masked_fields.algorithm.default", "SHA-256"))
+            .nodeSettings(Map.of("plugins.security.compliance.salt", SALT, "plugins.security.masked_fields.algorithm.default", "SHA-256")),
+        FieldMaskingDocValuesIntegrationTest::createIndices
     );
 
     @Parameterized.Parameters(name = "{0}, {1}, deleted={2}")
@@ -94,12 +94,10 @@ public class FieldMaskingDocValuesIntegrationTest {
         this.deleted = deleted;
     }
 
-    @Before
-    public void createIndices() {
+    private static void createIndices(LocalCluster cluster) {
         try (TestRestClient client = cluster.getRestClient(ADMIN)) {
             for (boolean deleted : List.of(false, true)) {
                 String index = indexName(deleted);
-                client.delete(index);
                 client.putJson(index, """
                     {"settings":{"number_of_shards":1,"number_of_replicas":0},
                      "mappings":{"properties":{"secret":{"type":"keyword"},

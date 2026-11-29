@@ -13,6 +13,7 @@ package org.opensearch.security.privileges.int_tests;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -71,9 +72,15 @@ public enum ClusterConfig {
 
     public static class ClusterInstances extends ExternalResource {
         private final Supplier<LocalCluster.Builder> clusterBuilder;
+        private final Consumer<LocalCluster> afterStart;
 
         public ClusterInstances(Supplier<LocalCluster.Builder> clusterBuilder) {
+            this(clusterBuilder, cluster -> {});
+        }
+
+        public ClusterInstances(Supplier<LocalCluster.Builder> clusterBuilder, Consumer<LocalCluster> afterStart) {
             this.clusterBuilder = clusterBuilder;
+            this.afterStart = afterStart;
         }
 
         private Map<ClusterConfig, LocalCluster> configToInstanceMap = new ConcurrentHashMap<>();
@@ -83,6 +90,7 @@ public enum ClusterConfig {
             if (cluster == null) {
                 cluster = config.clusterConfiguration.apply(clusterBuilder.get()).build();
                 cluster.before();
+                afterStart.accept(cluster);
                 configToInstanceMap.put(config, cluster);
             }
 
