@@ -17,6 +17,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.junit.rules.ExternalResource;
 
 import org.opensearch.test.framework.cluster.LocalCluster;
@@ -71,6 +73,8 @@ public enum ClusterConfig {
     }
 
     public static class ClusterInstances extends ExternalResource {
+        private static final Logger log = LogManager.getLogger(ClusterInstances.class);
+
         private final Supplier<LocalCluster.Builder> clusterBuilder;
         private final Consumer<LocalCluster> afterStart;
 
@@ -90,8 +94,14 @@ public enum ClusterConfig {
             if (cluster == null) {
                 cluster = config.clusterConfiguration.apply(clusterBuilder.get()).build();
                 cluster.before();
-                afterStart.accept(cluster);
-                configToInstanceMap.put(config, cluster);
+                try {
+                    afterStart.accept(cluster);
+                } catch (RuntimeException e) {
+                    log.error("After-start hook failed for cluster config {}", config, e);
+                    throw e;
+                } finally {
+                    configToInstanceMap.put(config, cluster);
+                }
             }
 
             return cluster;
