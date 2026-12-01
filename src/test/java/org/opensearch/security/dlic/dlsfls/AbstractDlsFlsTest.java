@@ -11,6 +11,8 @@
 
 package org.opensearch.security.dlic.dlsfls;
 
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -39,6 +41,20 @@ public abstract class AbstractDlsFlsTest extends SingleClusterTest {
 
     protected RestHelper rh = null;
 
+    private final String evaluatorUnderTest;
+
+    protected AbstractDlsFlsTest() {
+        this(null);
+    }
+
+    protected AbstractDlsFlsTest(String evaluatorUnderTest) {
+        this.evaluatorUnderTest = evaluatorUnderTest;
+    }
+
+    protected static Collection<Object[]> evaluatorsUnderTest() {
+        return Arrays.asList(new Object[] { "legacy" }, new Object[] { "v4" });
+    }
+
     @Override
     protected String getResourceFolder() {
         return "dlsfls";
@@ -66,6 +82,9 @@ public abstract class AbstractDlsFlsTest extends SingleClusterTest {
 
     protected final void setup(Settings override, DynamicSecurityConfig dynamicSecurityConfig, ClusterConfiguration clusterConfiguration)
         throws Exception {
+        if (evaluatorUnderTest != null) {
+            dynamicSecurityConfig.setPrivilegesEvaluationType(evaluatorUnderTest);
+        }
         Settings settings = Settings.builder().put(ConfigConstants.SECURITY_AUDIT_TYPE_DEFAULT, "debug").put(override).build();
         setup(Settings.EMPTY, dynamicSecurityConfig, settings, true, clusterConfiguration);
 

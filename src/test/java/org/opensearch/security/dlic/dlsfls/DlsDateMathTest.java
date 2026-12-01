@@ -14,7 +14,9 @@ package org.opensearch.security.dlic.dlsfls;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Collection;
 
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.apache.http.HttpStatus;
 import org.junit.Assert;
 import org.junit.Test;
@@ -31,6 +33,15 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 
 public class DlsDateMathTest extends AbstractDlsFlsTest {
+
+    @ParametersFactory
+    public static Collection<Object[]> params() {
+        return evaluatorsUnderTest();
+    }
+
+    public DlsDateMathTest(String evaluatorUnderTest) {
+        super(evaluatorUnderTest);
+    }
 
     @Override
     protected void populateData(Client tc) {
