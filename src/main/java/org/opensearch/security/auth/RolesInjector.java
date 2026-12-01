@@ -22,7 +22,9 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
@@ -35,7 +37,7 @@ import org.opensearch.transport.TransportRequest;
  * roles using REST api. Using this we can enforce fine-grained-access-control for the transport layer calls plugins make.
  *
  * Format for the injected string: user_name|role_1,role_2
- * User name is ignored. And roles are opendistro-roles.
+ * User name identifies the simulated user and must not use a reserved prefix. Roles are opendistro-roles.
  */
 final public class RolesInjector {
     protected final Logger log = LogManager.getLogger(RolesInjector.class);
@@ -64,6 +66,12 @@ final public class RolesInjector {
         if (StringUtils.isEmpty(StringUtils.trim(strs[0]))) {
             log.error("Username must be provided, injected string was '{}.' Roles injection failed.", injectedUserAndRoles);
             return null;
+        }
+        if (User.hasReservedPrefix(strs[0])) {
+            throw new OpenSearchSecurityException(
+                "Cannot inject a user with a reserved username prefix '" + User.getReservedPrefix(strs[0]) + "'",
+                RestStatus.FORBIDDEN
+            );
         }
         User user = new User(strs[0]);
 

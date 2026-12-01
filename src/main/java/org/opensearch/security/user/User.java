@@ -50,6 +50,8 @@ import org.opensearch.core.common.io.stream.Writeable;
  */
 public class User implements Serializable, Writeable, CustomAttributesAware {
 
+    public static final String PLUGIN_USER_PREFIX = "plugin:";
+
     public static final User ANONYMOUS = new User(
         "opendistro_security_anonymous",
         Lists.newArrayList("opendistro_security_anonymous_backendrole"),
@@ -301,6 +303,24 @@ public class User implements Serializable, Writeable, CustomAttributesAware {
      * @return true if it has a plugin account attributes, otherwise false
      */
     public boolean isPluginUser() {
-        return name != null && name.startsWith("plugin:");
+        return name != null && name.startsWith(PLUGIN_USER_PREFIX);
+    }
+
+    /**
+     * @return true if the given name starts with a reserved internal identity prefix, which must only be established
+     * by the dedicated internal mechanisms and never by an external caller
+     */
+    public static boolean hasReservedPrefix(String name) {
+        return getReservedPrefix(name) != null;
+    }
+
+    /**
+     * @return the reserved internal prefix that the given name starts with, or null if it does not start with one
+     */
+    public static String getReservedPrefix(String name) {
+        if (name != null && name.startsWith(PLUGIN_USER_PREFIX)) {
+            return PLUGIN_USER_PREFIX;
+        }
+        return null;
     }
 }
