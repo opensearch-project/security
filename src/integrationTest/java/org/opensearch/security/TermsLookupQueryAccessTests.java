@@ -32,7 +32,7 @@ import static org.opensearch.test.framework.matcher.RestMatchers.isOk;
 /**
  * A user without access to index_b must not be able to use a terms lookup on index_b to filter search results.
  */
-public class TermLookupQueryAccessTests {
+public class TermsLookupQueryAccessTests {
 
     // Can read index_a only
     private static final User USER_A = new User("user_a").roles(
