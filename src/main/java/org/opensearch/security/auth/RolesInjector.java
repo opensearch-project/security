@@ -78,7 +78,10 @@ final public class RolesInjector {
             return null;
         }
         if (User.hasReservedPrefix(strs[0])) {
-            throw new OpenSearchSecurityException("Cannot inject a user with a reserved username prefix", RestStatus.FORBIDDEN);
+            throw new OpenSearchSecurityException(
+                "Cannot inject a user with a reserved username prefix '" + User.getReservedPrefix(strs[0]) + "'",
+                RestStatus.FORBIDDEN
+            );
         }
         Set<String> roles = ImmutableSet.copyOf(strs[1].split(","));
 

@@ -69,6 +69,8 @@ public class UserInjectorTest {
                     () -> userInjector.getInjectedUser()
                 );
                 assertEquals(RestStatus.FORBIDDEN, exception.status());
+                String prefix = username.substring(0, username.indexOf(':') + 1);
+                assertEquals("Cannot inject a user with a reserved username prefix '" + prefix + "'", exception.getMessage());
                 assertNull(context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER));
                 assertNull(context.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER));
             }

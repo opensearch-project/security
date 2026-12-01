@@ -859,7 +859,10 @@ public class BackendRegistry {
         }
 
         if (User.hasReservedPrefix(impersonatedUserHeader)) {
-            throw new OpenSearchSecurityException("Cannot impersonate a user with a reserved username prefix", RestStatus.FORBIDDEN);
+            throw new OpenSearchSecurityException(
+                "Cannot impersonate a user with a reserved username prefix '" + User.getReservedPrefix(impersonatedUserHeader) + "'",
+                RestStatus.FORBIDDEN
+            );
         }
 
         if (adminDns.isAdminDN(impersonatedUserHeader)) {

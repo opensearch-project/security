@@ -97,7 +97,10 @@ public class UserInjector {
 
         // Reserved identities must only be established by their dedicated authentication paths.
         if (User.hasReservedPrefix(userName)) {
-            throw new OpenSearchSecurityException("Cannot inject a user with a reserved username prefix", RestStatus.FORBIDDEN);
+            throw new OpenSearchSecurityException(
+                "Cannot inject a user with a reserved username prefix '" + User.getReservedPrefix(userName) + "'",
+                RestStatus.FORBIDDEN
+            );
         }
 
         // backend roles

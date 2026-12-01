@@ -129,7 +129,8 @@ public class BackendRegistryTest {
                     () -> backendRegistry.authenticate(request)
                 );
                 assertEquals(RestStatus.FORBIDDEN, exception.status());
-                assertEquals("Cannot impersonate a user with a reserved username prefix", exception.getMessage());
+                String prefix = username.substring(0, username.indexOf(':') + 1);
+                assertEquals("Cannot impersonate a user with a reserved username prefix '" + prefix + "'", exception.getMessage());
                 assertNull(threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER));
             }
         }
