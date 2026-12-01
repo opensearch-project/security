@@ -185,7 +185,7 @@ public class HTTPJwtAuthenticator implements HTTPAuthenticator {
                     return null;
                 }
                 if (User.hasReservedPrefix(subject)) {
-                    log.warn("JWT subject uses a reserved security prefix");
+                    log.warn("JWT subject uses the reserved security prefix '{}'", User.getReservedPrefix(subject));
                     return AuthCredentials.rejected(subject, AuthenticationFailureReason.RESERVED_SUBJECT_PREFIX);
                 }
                 if (forbiddenSubjects.contains(subject)) {
