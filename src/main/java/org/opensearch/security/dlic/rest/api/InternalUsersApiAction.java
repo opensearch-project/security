@@ -166,7 +166,7 @@ public class InternalUsersApiAction extends AbstractApiAction {
             .onChangeRequest(
                 Method.PUT,
                 request -> endpointValidator.withRequiredEntityName(nameParam(request))
-                    .map(username -> loadConfigurationWithRequestContent(username, request))
+                    .map(username -> loadConfigurationWithEntityContent(username, request))
                     .map(endpointValidator::isAllowedToChangeImmutableEntity)
                     .map(this::validateSecurityRoles)
                     .map(securityConfiguration -> createOrUpdateAccount(request, securityConfiguration))

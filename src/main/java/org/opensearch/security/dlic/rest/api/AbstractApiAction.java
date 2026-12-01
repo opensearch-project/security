@@ -494,7 +494,7 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
     protected final ValidationResult<SecurityConfiguration> processPutRequest(final String entityName, final RestRequest request)
         throws IOException {
         return endpointValidator.withRequiredEntityName(entityName)
-            .map(ignore -> loadConfigurationWithRequestContent(entityName, request))
+            .map(ignore -> loadConfigurationWithEntityContent(entityName, request))
             .map(endpointValidator::onConfigChange)
             .map(this::addEntityToConfig);
     }
@@ -531,6 +531,7 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
         final SecurityDynamicConfiguration<?> configuration
     ) throws IOException {
         final List<SecurityConfiguration> securityConfigurations = new ArrayList<>(requestContent.size());
+        final JsonNode storedEntities = Utils.convertJsonToJackson(configuration, true);
         for (final var entity : requestContent.properties()) {
             final String entityName = entity.getKey();
             final JsonNode entityContent = entity.getValue();
@@ -545,7 +546,9 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
                 );
             }
 
-            final var contentValidation = endpointValidator.createRequestContentValidator(entityName).validate(request, entityContent);
+            final var contentValidation = endpointValidator.createRequestContentValidator(entityName)
+                .withOriginalContent(storedEntities.get(entityName))
+                .validate(request, entityContent);
             if (contentValidation.isValid() == false) {
                 return ValidationResult.error(contentValidation.status(), contentValidation.errorMessage());
             }
@@ -597,6 +600,26 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
                     configuration -> ValidationResult.success(SecurityConfiguration.of(content, entityName, configuration))
                 )
             );
+    }
+
+    /**
+     * Loads the configuration and validates a request body that replaces the named entity.
+     * Values that the stored entity already holds count as stored, not as new input.
+     *
+     * @param entityName the entity that the body replaces
+     * @param request the request that carries the body
+     * @return the body and the loaded configuration, or the validation error
+     */
+    protected final ValidationResult<SecurityConfiguration> loadConfigurationWithEntityContent(
+        final String entityName,
+        final RestRequest request
+    ) throws IOException {
+        return loadConfiguration(getConfigType(), false, false).map(
+            configuration -> endpointValidator.createRequestContentValidator()
+                .withOriginalContent(Utils.convertJsonToJackson(configuration, true).get(entityName))
+                .validate(request)
+                .map(content -> ValidationResult.success(SecurityConfiguration.of(content, entityName, configuration)))
+        );
     }
 
     protected final ValidationResult<SecurityConfiguration> loadConfiguration(final String entityName, final boolean logComplianceEvent)

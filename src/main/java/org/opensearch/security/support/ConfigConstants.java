@@ -355,7 +355,7 @@ public class ConfigConstants {
     // Maximum allowed length for any string value in a Security REST API request body. Guards against oversized inputs
     // while remaining configurable, since free-form fields such as DLS/FLS queries can legitimately exceed the default.
     public static final String SECURITY_RESTAPI_MAX_STRING_LENGTH = SECURITY_SETTINGS_PREFIX + "restapi.max_string_length";
-    public static final int SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT = 4096;
+    public static final int SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT = 1_048_576;
     // Maximum number of resources a single bulk PUT request to a Security REST API collection endpoint may carry. The whole
     // request is validated synchronously before anything is written, so this bounds the work one request can demand.
     public static final String SECURITY_RESTAPI_BULK_MAX_ENTRIES = SECURITY_SETTINGS_PREFIX + "restapi.bulk_max_entries";
