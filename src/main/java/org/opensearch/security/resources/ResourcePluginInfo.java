@@ -77,10 +77,10 @@ public class ResourcePluginInfo {
     private final Map<String, String> typeToDefaultAccessLevel = new HashMap<>();
 
     // Read without the lock by every index and delete operation, so recomputed on change rather than per call
-    private volatile Snapshot snapshot = new Snapshot(Set.of(), Map.of());
+    private volatile RegistryView view = new RegistryView(Set.of(), Map.of());
 
     /** The resource indices of the protected types, and the providers of each resource index. */
-    private record Snapshot(Set<String> protectedIndices, Map<String, IndexProviders> providersByIndex) {
+    private record RegistryView(Set<String> protectedIndices, Map<String, IndexProviders> providersByIndex) {
     }
 
     /** The providers on one resource index, and whether two of them read the same type field. */
@@ -89,7 +89,11 @@ public class ResourcePluginInfo {
             Set<String> fields = new HashSet<>();
             boolean shared = false;
             for (ResourceProvider provider : providers) {
-                shared |= provider.typeField() != null && !fields.add(provider.typeField());
+                String field = provider.typeField();
+                if (field != null && !fields.add(field)) {
+                    shared = true;
+                    break;
+                }
             }
             return new IndexProviders(List.copyOf(providers), shared);
         }
@@ -101,19 +105,19 @@ public class ResourcePluginInfo {
         lock.writeLock().lock();
         try {
             this.protectedTypesSetting = protectedTypesSetting;
-            refreshSnapshots(currentProtectedTypes());
+            refreshView(currentProtectedTypes());
         } finally {
             lock.writeLock().unlock();
         }
     }
 
     /**
-     * Recomputes {@link #snapshot}. Must be called with the write lock held, so a reader cannot observe a snapshot that
+     * Recomputes {@link #view}. Must be called with the write lock held, so a reader cannot observe a view that
      * disagrees with {@link #typeToProvider}.
      *
      * @param protectedTypes the types to treat as protected
      */
-    private void refreshSnapshots(List<String> protectedTypes) {
+    private void refreshView(List<String> protectedTypes) {
         Map<String, List<ResourceProvider>> byIndex = new HashMap<>();
         Set<String> protectedIndices = new HashSet<>();
         for (ResourceProvider provider : typeToProvider.values()) {
@@ -124,7 +128,7 @@ public class ResourcePluginInfo {
         }
         Map<String, IndexProviders> providersByIndex = new HashMap<>();
         byIndex.forEach((index, providers) -> providersByIndex.put(index, IndexProviders.of(providers)));
-        snapshot = new Snapshot(Set.copyOf(protectedIndices), Map.copyOf(providersByIndex));
+        view = new RegistryView(Set.copyOf(protectedIndices), Map.copyOf(providersByIndex));
     }
 
     public void setResourceSharingExtensions(Set<ResourceSharingExtension> extensions) {
@@ -176,7 +180,7 @@ public class ResourcePluginInfo {
             resourceSharingExtensions.addAll(extensions);
         } finally {
             // Also after a rejected registration, so the lock-free readers see the same providers as the locked ones
-            refreshSnapshots(currentProtectedTypes());
+            refreshView(currentProtectedTypes());
             lock.writeLock().unlock();
         }
     }
@@ -248,7 +252,7 @@ public class ResourcePluginInfo {
             typeToProvider.clear();
 
             if (protectedTypes == null || protectedTypes.isEmpty()) {
-                refreshSnapshots(protectedTypes);
+                refreshView(protectedTypes);
                 return;
             }
 
@@ -259,7 +263,7 @@ public class ResourcePluginInfo {
                     typeToProvider.put(rp.resourceType(), rp);
                 }
             }
-            refreshSnapshots(protectedTypes);
+            refreshView(protectedTypes);
         } finally {
             lock.writeLock().unlock();
         }
@@ -402,7 +406,7 @@ public class ResourcePluginInfo {
      * @return the provider, or {@code null} if no provider matches, or more than one does
      */
     public ResourceProvider resolveResourceProvider(String resourceIndex, Function<String, String> fieldValue) {
-        IndexProviders candidates = snapshot.providersByIndex().get(resourceIndex);
+        IndexProviders candidates = view.providersByIndex().get(resourceIndex);
         if (candidates == null) {
             return null;
         }
@@ -633,11 +637,11 @@ public class ResourcePluginInfo {
     }
 
     /**
-     * The resource indices of the currently protected types, as an immutable snapshot. Consulted on every index and
+     * The resource indices of the currently protected types, as an immutable view. Consulted on every index and
      * delete operation in the cluster, so it is not recomputed per call.
      */
     public Set<String> getResourceIndicesForProtectedTypes() {
-        return snapshot.protectedIndices();
+        return view.protectedIndices();
     }
 
     /** The types currently listed as protected, or null before the setting is wired. */

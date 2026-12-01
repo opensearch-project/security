@@ -1122,13 +1122,16 @@ public class ResourceSharingIndexHandlerTests {
         stubUpdates(builder, landed::add);
 
         List<Object> done = new ArrayList<>();
-        handler.fetchAndUpdateResourceVisibility(
-            "res-1",
+        handler.syncAfterResourceUpdate(
             RESOURCE_INDEX,
+            "res-1",
             new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+            Set.of(),
+            null,
             ActionListener.wrap(done::add, e -> {
                 fail(e.toString());
-            })
+            }),
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString()))
         );
 
         assertEquals(1, done.size());
@@ -1156,11 +1159,14 @@ public class ResourceSharingIndexHandlerTests {
         stubUpdates(builder, landed::add);
 
         List<Object> done = new ArrayList<>();
-        handler.fetchAndUpdateResourceVisibility(
-            "res-1",
+        handler.syncAfterResourceUpdate(
             RESOURCE_INDEX,
+            "res-1",
             new ResourceVersion(RESOURCE_DOC_SEQ_NO - 1, 1L),
-            ActionListener.wrap(done::add, e -> fail(e.toString()))
+            Set.of(),
+            null,
+            ActionListener.wrap(done::add, e -> fail(e.toString())),
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString()))
         );
 
         assertEquals(1, done.size());
@@ -1225,17 +1231,67 @@ public class ResourceSharingIndexHandlerTests {
         stubUpdateFails(() -> new DocumentMissingException(new ShardId(RESOURCE_INDEX, "_na_", 0), "res-1"));
 
         List<Exception> failures = new ArrayList<>();
-        handler.fetchAndUpdateResourceVisibility(
-            "res-1",
+        handler.syncAfterResourceUpdate(
             RESOURCE_INDEX,
+            "res-1",
             new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+            Set.of(),
+            null,
             ActionListener.wrap(r -> {
                 fail("must not succeed");
-            }, failures::add)
+            }, failures::add),
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString()))
         );
 
         assertEquals(1, failures.size());
         assertTrue(failures.get(0) instanceof ResourceNotFoundException);
+    }
+
+    @Test
+    public void syncAfterUpdate_restoresPrincipalsWhenWorkspaceReconcileThrows() {
+        stubSharingAndResource(() -> recordJson(List.of("alice")));
+        UpdateRequestBuilder builder = stubUpdateBuilder();
+        List<List<String>> landed = new ArrayList<>();
+        stubUpdates(builder, landed::add);
+        Exception failure = new IllegalStateException("workspace reconcile rejected");
+        when(client.prepareUpdate(getSharingIndex(RESOURCE_INDEX), "res-1")).thenThrow(failure);
+
+        List<Object> done = new ArrayList<>();
+        List<Exception> workspaceFailures = new ArrayList<>();
+        handler.syncAfterResourceUpdate(
+            RESOURCE_INDEX,
+            "res-1",
+            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+            Set.of(),
+            Set.of("ws-a"),
+            ActionListener.wrap(done::add, e -> fail(e.toString())),
+            ActionListener.wrap(changed -> fail("must not succeed"), workspaceFailures::add)
+        );
+
+        assertEquals(List.of(failure), workspaceFailures);
+        assertEquals(1, done.size());
+        assertEquals(1, landed.size());
+        assertEquals(Set.of("user:creator", "user:alice"), Set.copyOf(landed.get(0)));
+    }
+
+    @Test
+    public void syncAfterUpdate_retriesMissingSharingIndexWhileCompletingVisibility() {
+        stubGetFails(sharingIndexMissing());
+
+        List<Object> done = new ArrayList<>();
+        handler.syncAfterResourceUpdate(
+            RESOURCE_INDEX,
+            "res-1",
+            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+            Set.of(),
+            Set.of("ws-a"),
+            ActionListener.wrap(done::add, e -> fail(e.toString())),
+            ActionListener.wrap(changed -> fail("workspace retry is pending"), e -> fail(e.toString()))
+        );
+
+        assertEquals(1, done.size());
+        verify(threadPool).schedule(any(Runnable.class), any(TimeValue.class), anyString());
+        verify(client, never()).update(any(UpdateRequest.class), any());
     }
 
     // ---------- helpers for the visibility tests ------------------------------------------------------

@@ -409,7 +409,7 @@ public class ResourcePluginInfoTests {
 
     @Test
     public void testProtectedIndicesWhenTheSettingIsWiredAfterRegistration() {
-        // The plugin registers extensions before it wires the setting, so the snapshot has to be built on both paths
+        // The plugin registers extensions before it wires the setting, so the view has to be built on both paths
         registerProvidersOnOwnIndices(List.of("monitor", "detector"));
         resourcePluginInfo.setProtectedTypesSetting(new MutableProtectedTypes(List.of("monitor")));
 

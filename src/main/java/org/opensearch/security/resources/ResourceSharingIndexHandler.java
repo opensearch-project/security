@@ -204,14 +204,17 @@ public class ResourceSharingIndexHandler {
         try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
             client.get(new GetRequest(resourceSharingIndex).id(resourceId), ActionListener.wrap(getResponse -> {
                 ctx.restore();
-                ResourceSharing record;
+                VersionedResourceSharing sharingRecord;
                 try {
-                    record = parseSharingRecord(getResponse);
+                    ResourceSharing record = parseSharingRecord(getResponse);
+                    sharingRecord = record == null
+                        ? null
+                        : new VersionedResourceSharing(record, getResponse.getSeqNo(), getResponse.getPrimaryTerm());
                 } catch (Exception e) {
                     listener.onFailure(e);
                     return;
                 }
-                reconcileFromRecord(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt, record, getResponse, listener);
+                reconcileFromRecord(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt, sharingRecord, listener);
             }, e -> {
                 ctx.restore();
                 reconcileReadFailed(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt, e, listener);
@@ -226,14 +229,14 @@ public class ResourceSharingIndexHandler {
         Set<String> target,
         long sourceSeqNo,
         int attempt,
-        ResourceSharing record,
-        GetResponse getResponse,
+        VersionedResourceSharing sharingRecord,
         ActionListener<Boolean> listener
     ) {
-        if (record == null) {
+        if (sharingRecord == null) {
             scheduleReconcileRetry(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt, listener);
             return;
         }
+        ResourceSharing record = sharingRecord.sharing();
         // Monotonic guard: an older source operation must never overwrite state written by a newer one.
         if (sourceSeqNo <= record.getWorkspacesSeqNo()) {
             listener.onResponse(false);
@@ -250,8 +253,8 @@ public class ResourceSharingIndexHandler {
             UpdateRequest ur = client.prepareUpdate(resourceSharingIndex, resourceId)
                 .setRefreshPolicy(WriteRequest.RefreshPolicy.WAIT_UNTIL)
                 .setDoc(doc)
-                .setIfSeqNo(getResponse.getSeqNo())
-                .setIfPrimaryTerm(getResponse.getPrimaryTerm())
+                .setIfSeqNo(sharingRecord.seqNo())
+                .setIfPrimaryTerm(sharingRecord.primaryTerm())
                 .request();
             client.update(ur, ActionListener.wrap(updateResponse -> {
                 ctx.restore();
@@ -515,12 +518,13 @@ public class ResourceSharingIndexHandler {
     }
 
     /**
-     * Brings the sharing record's projections in step after an update to a resource document, reading the record once
-     * for both. The principals are written only when the document does not already hold the ones the record allows.
+     * Reads the sharing record once after a resource update. Independently copies workspace membership from the
+     * resource document into the sharing record and restores allowed principals from the record onto the document.
+     * The principals are written only when the document does not already hold the ones the record allows.
      *
      * @param resourceIndex      the index that holds the resource
      * @param resourceId         the resource that was written
-     * @param version            the version the write produced
+     * @param resourceVersion    the version the write produced
      * @param documentPrincipals the {@code all_shared_principals} the written document holds
      * @param workspaces         the workspaces the written document holds, or {@code null} to leave the record's alone
      * @param visibilityListener completes once the principals match the record, or at once if there is no record
@@ -529,67 +533,72 @@ public class ResourceSharingIndexHandler {
     public void syncAfterResourceUpdate(
         String resourceIndex,
         String resourceId,
-        ResourceVersion version,
+        ResourceVersion resourceVersion,
         Set<String> documentPrincipals,
         Set<String> workspaces,
         ActionListener<Void> visibilityListener,
         ActionListener<Boolean> workspacesListener
     ) {
-        String resourceSharingIndex = getSharingIndex(resourceIndex);
-        ActionListener<Boolean> visibility = restoreListener(resourceId, resourceIndex, visibilityListener);
-        ActionListener<Boolean> reconciled = workspaces == null ? null : ActionListener.notifyOnce(workspacesListener);
-        try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
-            client.get(new GetRequest(resourceSharingIndex).id(resourceId), ActionListener.wrap(getResponse -> {
-                ctx.restore();
-                ResourceSharing record;
-                try {
-                    record = parseSharingRecord(getResponse);
-                } catch (Exception e) {
-                    if (reconciled != null) {
-                        reconciled.onFailure(e);
-                    }
-                    visibility.onFailure(e);
-                    return;
-                }
-                if (reconciled != null) {
-                    // Kept apart, so a reconcile that throws cannot stop the visibility restore below
-                    try {
-                        reconcileFromRecord(
-                            resourceSharingIndex,
-                            resourceId,
-                            workspaces,
-                            version.seqNo(),
-                            1,
-                            record,
-                            getResponse,
-                            reconciled
-                        );
-                    } catch (Exception e) {
-                        reconciled.onFailure(e);
-                    }
-                }
-                if (record == null) {
-                    visibility.onResponse(false);
-                    return;
-                }
-                if (documentPrincipals.equals(new HashSet<>(record.getAllPrincipals()))) {
-                    visibility.onResponse(true);
-                    return;
-                }
-                try (ThreadContext.StoredContext writeCtx = this.threadPool.getThreadContext().stashContext()) {
-                    writeVisibility(resourceId, resourceIndex, record, version, 1, writeCtx, visibility);
-                }
-            }, e -> {
-                ctx.restore();
-                if (reconciled != null) {
-                    reconcileReadFailed(resourceSharingIndex, resourceId, workspaces, version.seqNo(), 1, e, reconciled);
-                }
-                if (isIndexMissing(e)) {
-                    visibility.onResponse(false);
-                } else {
-                    visibility.onFailure(e);
-                }
-            }));
+        StepListener<VersionedResourceSharing> sharingRecordRead = new StepListener<>();
+
+        // Copy workspace membership from the resource document into the sharing record.
+        if (workspaces != null) {
+            ActionListener<Boolean> workspaceCompletion = ActionListener.notifyOnce(workspacesListener);
+            sharingRecordRead.whenComplete(
+                sharingRecord -> reconcileFromRecord(
+                    getSharingIndex(resourceIndex),
+                    resourceId,
+                    workspaces,
+                    resourceVersion.seqNo(),
+                    1,
+                    sharingRecord,
+                    workspaceCompletion
+                ),
+                workspaceCompletion::onFailure
+            );
+        }
+
+        // Restore allowed principals independently, even if workspace reconciliation fails.
+        ActionListener<Boolean> visibilityCompletion = restoreListener(resourceId, resourceIndex, visibilityListener);
+        sharingRecordRead.whenComplete(
+            sharingRecord -> restorePrincipalsIfNeeded(
+                resourceIndex,
+                resourceId,
+                resourceVersion,
+                documentPrincipals,
+                sharingRecord,
+                visibilityCompletion
+            ),
+            visibilityCompletion::onFailure
+        );
+
+        // Register both operations before starting the shared read, which restores the caller's context before notification.
+        fetchSharingInfoWithVersion(resourceIndex, resourceId, sharingRecordRead);
+    }
+
+    /** Restores the principals allowed by the sharing record only when the resource document's set differs. */
+    private void restorePrincipalsIfNeeded(
+        String resourceIndex,
+        String resourceId,
+        ResourceVersion resourceVersion,
+        Set<String> documentPrincipals,
+        VersionedResourceSharing sharingRecord,
+        ActionListener<Boolean> listener
+    ) {
+        if (sharingRecord == null) {
+            listener.onResponse(false);
+            return;
+        }
+
+        ResourceSharing sharing = sharingRecord.sharing();
+        Set<String> allowedPrincipals = new HashSet<>(sharing.getAllPrincipals());
+        if (documentPrincipals.equals(allowedPrincipals)) {
+            listener.onResponse(true);
+            return;
+        }
+
+        try (ThreadContext.StoredContext ctx = threadPool.getThreadContext().stashContext()) {
+            writeVisibility(resourceId, resourceIndex, sharing, resourceVersion, 1, ctx, listener);
         }
     }
 
