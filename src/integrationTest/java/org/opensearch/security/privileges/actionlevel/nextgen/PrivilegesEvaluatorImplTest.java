@@ -305,6 +305,17 @@ public class PrivilegesEvaluatorImplTest {
     }
 
     @Test
+    public void handleRestoreSnapshot_includeGlobalState_forbidden() throws Exception {
+        AuditLog auditLog = mock(AuditLog.class);
+        PrivilegesEvaluatorImpl subject = createClusterManagerSubject(auditLog);
+        RestoreSnapshotRequest request = new RestoreSnapshotRequest("repository", "snapshot").includeGlobalState(true);
+
+        // The snapshot is not read: the request is refused before any index is resolved
+        assertThat(subject.handleRestoreSnapshot(restoreContext(subject), request), isForbidden());
+        verify(auditLog).logSecurityIndexAttempt(request, RestoreSnapshotAction.NAME, null);
+    }
+
+    @Test
     public void handleRestoreSnapshot_snapshotNotFound_forbidden() throws Exception {
         PrivilegesEvaluatorImpl subject = createClusterManagerSubject();
         RestoreSnapshotRequest request = new RestoreSnapshotRequest("repository", "snapshot");
