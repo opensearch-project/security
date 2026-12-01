@@ -313,14 +313,12 @@ public class LDAPConnectionFactoryFactory {
             this.sslConfig.getEffectiveKeyAlias()
         );
 
-        ldaptiveSslConfig.setCredentialConfig(cc);
-
-        if (!this.sslConfig.isHostnameVerificationEnabled()) {
+        if (this.sslConfig.isHostnameVerificationEnabled()) {
+            ldaptiveSslConfig.setCredentialConfig(cc);
+        } else {
+            // skips ldaptive's hostname check, and JNDI's own LDAPS check for this domain only
             ldaptiveSslConfig.setHostnameVerifier(new AllowAnyHostnameVerifier());
-
-            if (!Boolean.parseBoolean(System.getProperty(ConfigConstants.LDAPS_DISABLE_ENDPOINT_IDENTIFICATION_PROPERTY))) {
-                log.warn(ConfigConstants.LDAPS_ENDPOINT_IDENTIFICATION_WARNING);
-            }
+            ldaptiveSslConfig.setCredentialConfig(new NoEndpointIdentificationCredentialConfig(cc));
         }
 
         final String[] enabledCipherSuites = this.sslConfig.getSupportedCipherSuites();

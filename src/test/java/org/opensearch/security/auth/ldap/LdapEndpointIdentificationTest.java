@@ -11,71 +11,134 @@
 
 package org.opensearch.security.auth.ldap;
 
-import java.net.InetAddress;
-import java.net.ServerSocket;
+import java.security.cert.CertificateException;
 
-import com.carrotsearch.randomizedtesting.rules.SystemPropertiesRestoreRule;
-import org.junit.Before;
-import org.junit.Rule;
+import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.junit.AfterClass;
+import org.junit.BeforeClass;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 
 import org.opensearch.common.settings.Settings;
 import org.opensearch.security.auth.ldap.backend.LDAPAuthorizationBackend;
+import org.opensearch.security.auth.ldap.srv.EmbeddedLDAPServer;
 import org.opensearch.security.auth.ldap.util.ConfigConstants;
 import org.opensearch.security.auth.ldap2.LDAPConnectionFactoryFactory;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
 import org.opensearch.security.test.helper.file.FileHelper;
 
-import static org.junit.Assert.assertNull;
+import org.ldaptive.Connection;
+import org.ldaptive.ConnectionFactory;
+
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertThrows;
 
 /**
- * {@code verify_hostnames: false} must not set the JVM-wide {@code com.sun.jndi.ldap.object.disableEndpointIdentification}
- * property: it would turn off JNDI's hostname check for every LDAPS connection in the JVM, including auth domains with
- * {@code verify_hostnames: true}.
+ * {@code verify_hostnames: false} and {@code trust_all: true} turn off the LDAPS hostname check for their own auth
+ * domain only, without the JVM-wide {@code com.sun.jndi.ldap.object.disableEndpointIdentification} property.
+ *
+ * <p>The server certificate ({@code CN=spock}, no subject alternative names) is signed by the trusted CA but does not
+ * name {@code localhost}, the host the tests connect to. Each test that disables the check for one domain then connects
+ * from a second domain with {@code verify_hostnames: true}, which must still fail.
  */
 public class LdapEndpointIdentificationTest {
 
-    @Rule
-    public final SystemPropertiesRestoreRule restoreSystemProperties = new SystemPropertiesRestoreRule();
+    private static EmbeddedLDAPServer ldapServer;
+    private static int ldapsPort;
 
-    @Before
-    public void clearProperty() {
-        System.clearProperty(ConfigConstants.LDAPS_DISABLE_ENDPOINT_IDENTIFICATION_PROPERTY);
+    @BeforeClass
+    public static void startLdapServer() throws Exception {
+        ldapServer = new EmbeddedLDAPServer("ldap/spock-keystore");
+        ldapServer.applyLdif("base.ldif");
+        ldapsPort = ldapServer.getLdapsPort();
     }
 
-    @Test
-    public void ldap_verifyHostnamesFalse_doesNotDisableEndpointIdentification() throws Exception {
-        Settings settings = settingsWithoutHostnameVerification(closedPort());
-
-        // the connection itself fails, but the TLS configuration (where the property used to be set) is built first
-        assertThrows(Exception.class, () -> LDAPAuthorizationBackend.getConnection(settings, null));
-
-        assertNull(System.getProperty(ConfigConstants.LDAPS_DISABLE_ENDPOINT_IDENTIFICATION_PROPERTY));
-    }
-
-    @Test
-    public void ldap2_verifyHostnamesFalse_doesNotDisableEndpointIdentification() throws Exception {
-        Settings settings = settingsWithoutHostnameVerification(closedPort());
-
-        new LDAPConnectionFactoryFactory(settings, null).createBasicConnectionFactory();
-
-        assertNull(System.getProperty(ConfigConstants.LDAPS_DISABLE_ENDPOINT_IDENTIFICATION_PROPERTY));
-    }
-
-    private static Settings settingsWithoutHostnameVerification(int port) {
-        return Settings.builder()
-            .putList(ConfigConstants.LDAP_HOSTS, "localhost:" + port)
-            .put(ConfigConstants.LDAPS_ENABLE_SSL, true)
-            .put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, false)
-            .put(SSLConfigConstants.SECURITY_SSL_TRANSPORT_TRUSTSTORE_FILEPATH, FileHelper.resolveStore("ldap/truststore").path())
-            .put("path.home", ".")
-            .build();
-    }
-
-    private static int closedPort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            return socket.getLocalPort();
+    @AfterClass
+    public static void stopLdapServer() throws Exception {
+        if (ldapServer != null) {
+            ldapServer.stop();
         }
+    }
+
+    @Test
+    public void ldap_verifyHostnamesFalse_connectsToHostNotInCertificate_otherDomainStillChecksHostname() throws Exception {
+        connectLdap(trustStoreSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, false).build());
+
+        assertCertificateRejected(() -> connectLdap(trustStoreSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, true).build()));
+        assertCertificateRejected(() -> connectLdap2(trustStoreSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, true).build()));
+    }
+
+    @Test
+    public void ldap_trustAll_connectsToHostNotInCertificate_otherDomainStillChecksHostname() throws Exception {
+        connectLdap(trustStoreSettings().put(ConfigConstants.LDAPS_TRUST_ALL, true).build());
+
+        assertCertificateRejected(() -> connectLdap(trustStoreSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, true).build()));
+    }
+
+    @Test
+    public void ldap_verifyHostnamesFalse_untrustedCa_isRejected() {
+        assertCertificateRejected(() -> connectLdap(otherCaSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, false).build()));
+    }
+
+    @Test
+    public void ldap2_verifyHostnamesFalse_connectsToHostNotInCertificate_otherDomainStillChecksHostname() throws Exception {
+        connectLdap2(trustStoreSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, false).build());
+
+        assertCertificateRejected(() -> connectLdap2(trustStoreSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, true).build()));
+        assertCertificateRejected(() -> connectLdap(trustStoreSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, true).build()));
+    }
+
+    @Test
+    public void ldap2_trustAll_connectsToHostNotInCertificate_otherDomainStillChecksHostname() throws Exception {
+        connectLdap2(trustStoreSettings().put(ConfigConstants.LDAPS_TRUST_ALL, true).build());
+
+        assertCertificateRejected(() -> connectLdap2(trustStoreSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, true).build()));
+    }
+
+    @Test
+    public void ldap2_verifyHostnamesFalse_untrustedCa_isRejected() {
+        assertCertificateRejected(() -> connectLdap2(otherCaSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, false).build()));
+    }
+
+    private static void connectLdap(Settings settings) throws Exception {
+        try (Connection connection = LDAPAuthorizationBackend.getConnection(settings, null)) {
+            assertThat(connection.isOpen(), is(true));
+        }
+    }
+
+    private static void connectLdap2(Settings settings) throws Exception {
+        ConnectionFactory factory = new LDAPConnectionFactoryFactory(settings, null).createBasicConnectionFactory();
+        try (Connection connection = factory.getConnection()) {
+            connection.open();
+            assertThat(connection.isOpen(), is(true));
+        }
+    }
+
+    private static void assertCertificateRejected(ThrowingRunnable connect) {
+        Exception e = assertThrows(Exception.class, connect);
+        assertThat(ExceptionUtils.indexOfType(e, CertificateException.class), greaterThanOrEqualTo(0));
+    }
+
+    private static Settings.Builder trustStoreSettings() {
+        return baseSettings().put(
+            SSLConfigConstants.SECURITY_SSL_TRANSPORT_TRUSTSTORE_FILEPATH,
+            FileHelper.resolveStore("ldap/truststore").path()
+        );
+    }
+
+    private static Settings.Builder otherCaSettings() {
+        return baseSettings().put(
+            ConfigConstants.LDAPS_PEMTRUSTEDCAS_FILEPATH,
+            FileHelper.getAbsoluteFilePathFromClassPath("ssl/root-ca-other.pem")
+        );
+    }
+
+    private static Settings.Builder baseSettings() {
+        return Settings.builder()
+            .putList(ConfigConstants.LDAP_HOSTS, "localhost:" + ldapsPort)
+            .put(ConfigConstants.LDAPS_ENABLE_SSL, true)
+            .put("path.home", ".");
     }
 }

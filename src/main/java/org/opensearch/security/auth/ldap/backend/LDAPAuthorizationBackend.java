@@ -50,6 +50,7 @@ import org.opensearch.security.auth.ldap.util.ConfigConstants;
 import org.opensearch.security.auth.ldap.util.LdapHelper;
 import org.opensearch.security.auth.ldap.util.Utils;
 import org.opensearch.security.auth.ldap2.LDAPCredentialConfig;
+import org.opensearch.security.auth.ldap2.NoEndpointIdentificationCredentialConfig;
 import org.opensearch.security.auth.ldap2.SniJndiProvider;
 import org.opensearch.security.auth.ldap2.SocketFactoryClassLoader;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
@@ -618,19 +619,16 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
             }
 
-            sslConfig.setCredentialConfig(cc);
-
             if (trustAll) {
                 sslConfig.setTrustManagers(new AllowAnyTrustManager());
             }
 
-            if (!verifyHostnames) {
+            if (verifyHostnames) {
+                sslConfig.setCredentialConfig(cc);
+            } else {
+                // skips ldaptive's hostname check, and JNDI's own LDAPS check for this domain only
                 sslConfig.setHostnameVerifier(new AllowAnyHostnameVerifier());
-                // warn only: the JDK reads the property once, and setting it would turn off hostname checks for every
-                // LDAPS connection in the JVM, including auth domains with verify_hostnames: true
-                if (!Boolean.parseBoolean(System.getProperty(ConfigConstants.LDAPS_DISABLE_ENDPOINT_IDENTIFICATION_PROPERTY))) {
-                    log.warn(ConfigConstants.LDAPS_ENDPOINT_IDENTIFICATION_WARNING);
-                }
+                sslConfig.setCredentialConfig(new NoEndpointIdentificationCredentialConfig(cc));
             }
 
             final List<String> enabledCipherSuites = settings.getAsList(ConfigConstants.LDAPS_ENABLED_SSL_CIPHERS, Collections.emptyList());

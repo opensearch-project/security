@@ -13,7 +13,18 @@ package org.opensearch.security.auth.ldap.srv;
 
 public class EmbeddedLDAPServer {
 
-    LdapServer s = new LdapServer();
+    private final LdapServer s;
+
+    public EmbeddedLDAPServer() {
+        this.s = new LdapServer();
+    }
+
+    /**
+     * @param serverKeyStore classpath base name of the key store with the server certificate
+     */
+    public EmbeddedLDAPServer(String serverKeyStore) {
+        this.s = new LdapServer(serverKeyStore);
+    }
 
     public int applyLdif(final String... ldifFile) throws Exception {
         return s.start(ldifFile);
