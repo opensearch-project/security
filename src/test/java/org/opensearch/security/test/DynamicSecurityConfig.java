@@ -205,7 +205,7 @@ public class DynamicSecurityConfig {
             root.withObject("/config/dynamic").put("privileges_evaluation_type", privilegesEvaluationType);
             return new BytesArray(DefaultObjectMapper.writeValueAsString(root, false));
         } catch (IOException e) {
-            throw new UncheckedIOException(e);
+            throw new UncheckedIOException("Failed to inject privileges_evaluation_type into security config", e);
         }
     }
 
