@@ -41,7 +41,6 @@ import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.test.helper.file.FileHelper;
 
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ObjectNode;
 
 public class DynamicSecurityConfig {
 
@@ -203,8 +202,7 @@ public class DynamicSecurityConfig {
         }
         try {
             JsonNode root = DefaultObjectMapper.readTree(configJson.utf8ToString());
-            ObjectNode dynamic = (ObjectNode) root.get("config").get("dynamic");
-            dynamic.put("privileges_evaluation_type", privilegesEvaluationType);
+            root.withObject("/config/dynamic").put("privileges_evaluation_type", privilegesEvaluationType);
             return new BytesArray(DefaultObjectMapper.writeValueAsString(root, false));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
