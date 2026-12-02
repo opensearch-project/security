@@ -2420,6 +2420,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 Property.NodeScope
             )
         );
+        // Registered in every mode, because SecurityRestApiActions registers an update consumer wherever it is built.
+        settings.add(SecuritySettings.RESTAPI_MAX_STRING_LENGTH);
 
         if (!sslConfig.isSslOnlyMode()) {
             settings.add(
@@ -2539,7 +2541,6 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                     Property.Filtered
                 )
             );
-            settings.add(SecuritySettings.RESTAPI_MAX_STRING_LENGTH);
             settings.add(SecuritySettings.RESTAPI_BULK_MAX_ENTRIES);
 
             // Compliance settings moved outside the gate — see below
