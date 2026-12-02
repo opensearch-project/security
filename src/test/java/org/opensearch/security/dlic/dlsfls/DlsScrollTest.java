@@ -21,6 +21,7 @@ import org.junit.Test;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.WriteRequest.RefreshPolicy;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
 
@@ -34,7 +35,7 @@ public class DlsScrollTest extends AbstractDlsFlsTest {
         return evaluatorsUnderTest();
     }
 
-    public DlsScrollTest(String evaluatorUnderTest) {
+    public DlsScrollTest(PrivilegeEvaluationMode evaluatorUnderTest) {
         super(evaluatorUnderTest);
     }
 

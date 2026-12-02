@@ -26,6 +26,7 @@ import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.test.DynamicSecurityConfig;
 import org.opensearch.security.test.SingleClusterTest;
@@ -41,18 +42,18 @@ public abstract class AbstractDlsFlsTest extends SingleClusterTest {
 
     protected RestHelper rh = null;
 
-    private final String evaluatorUnderTest;
+    private final PrivilegeEvaluationMode evaluatorUnderTest;
 
     protected AbstractDlsFlsTest() {
         this(null);
     }
 
-    protected AbstractDlsFlsTest(String evaluatorUnderTest) {
+    protected AbstractDlsFlsTest(PrivilegeEvaluationMode evaluatorUnderTest) {
         this.evaluatorUnderTest = evaluatorUnderTest;
     }
 
     protected static Collection<Object[]> evaluatorsUnderTest() {
-        return Arrays.asList(new Object[] { "legacy" }, new Object[] { "v4" });
+        return Arrays.asList(new Object[] { PrivilegeEvaluationMode.LEGACY }, new Object[] { PrivilegeEvaluationMode.V4 });
     }
 
     @Override
@@ -83,7 +84,7 @@ public abstract class AbstractDlsFlsTest extends SingleClusterTest {
     protected final void setup(Settings override, DynamicSecurityConfig dynamicSecurityConfig, ClusterConfiguration clusterConfiguration)
         throws Exception {
         if (evaluatorUnderTest != null) {
-            dynamicSecurityConfig.setPrivilegesEvaluationType(evaluatorUnderTest);
+            dynamicSecurityConfig.setPrivilegesEvaluationType(evaluatorUnderTest.name());
         }
         Settings settings = Settings.builder().put(ConfigConstants.SECURITY_AUDIT_TYPE_DEFAULT, "debug").put(override).build();
         setup(Settings.EMPTY, dynamicSecurityConfig, settings, true, clusterConfiguration);

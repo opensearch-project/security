@@ -23,6 +23,7 @@ import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.support.WriteRequest.RefreshPolicy;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
 
@@ -36,7 +37,7 @@ public class DlsTest extends AbstractDlsFlsTest {
         return evaluatorsUnderTest();
     }
 
-    public DlsTest(String evaluatorUnderTest) {
+    public DlsTest(PrivilegeEvaluationMode evaluatorUnderTest) {
         super(evaluatorUnderTest);
     }
 

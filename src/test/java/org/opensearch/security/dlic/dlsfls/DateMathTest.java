@@ -24,6 +24,7 @@ import org.junit.Test;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.WriteRequest.RefreshPolicy;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.support.SecurityUtils;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
@@ -38,7 +39,7 @@ public class DateMathTest extends AbstractDlsFlsTest {
         return evaluatorsUnderTest();
     }
 
-    public DateMathTest(String evaluatorUnderTest) {
+    public DateMathTest(PrivilegeEvaluationMode evaluatorUnderTest) {
         super(evaluatorUnderTest);
     }
 
