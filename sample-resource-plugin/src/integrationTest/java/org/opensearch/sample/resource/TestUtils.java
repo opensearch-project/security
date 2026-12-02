@@ -37,6 +37,7 @@ import org.opensearch.test.framework.cluster.TestRestClient;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.is;
 import static org.opensearch.sample.utils.Constants.RESOURCE_GROUP_TYPE;
 import static org.opensearch.sample.utils.Constants.RESOURCE_INDEX_NAME;
@@ -379,12 +380,45 @@ public final class TestUtils {
                 }
                 exists.assertStatusCode(HttpStatus.SC_OK); // fail fast on anything unexpected
 
-                // 2) Delete-by-query but ignore version conflicts
+                // Delete-by-query skips a document it conflicts with, such as one an in-flight all_shared_principals write
+                // is updating, so repeat until a pass has no conflicts; refresh first, since it deletes only what it can find.
                 String endpoint = RESOURCE_INDEX_NAME + "/_delete_by_query?conflicts=proceed&refresh=true&wait_for_completion=true";
-
                 String jsonBody = "{ \"query\": { \"match_all\": {} } }";
-                TestRestClient.HttpResponse resp = client.postJson(endpoint, jsonBody);
-                resp.assertStatusCode(HttpStatus.SC_OK);
+                Awaitility.await("resource index emptied").pollInterval(Duration.ofMillis(200)).untilAsserted(() -> {
+                    client.post(RESOURCE_INDEX_NAME + "/_refresh").assertStatusCode(HttpStatus.SC_OK);
+                    TestRestClient.HttpResponse resp = client.postJson(endpoint, jsonBody);
+                    resp.assertStatusCode(HttpStatus.SC_OK);
+                    assertThat(resp.getBody(), resp.bodyAsJsonNode().get("version_conflicts").asInt(), equalTo(0));
+                });
+            }
+        }
+
+        /**
+         * Counts the GETs the resource index has served, which a search does not add to.
+         *
+         * @return the total of the index's GET statistics
+         */
+        public long resourceDocumentGets() {
+            try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+                TestRestClient.HttpResponse stats = client.get(RESOURCE_INDEX_NAME + "/_stats/get");
+                stats.assertStatusCode(HttpStatus.SC_OK);
+                return stats.bodyAsJsonNode().at("/_all/total/get/total").asLong();
+            }
+        }
+
+        /**
+         * Waits until the resource holds {@code all_shared_principals}, reading by search so the GET statistics do not move.
+         *
+         * @param resourceId the resource to wait for
+         */
+        public void awaitPrincipals(String resourceId) {
+            try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+                String query = "{\"query\":{\"ids\":{\"values\":[\"" + resourceId + "\"]}}}";
+                Awaitility.await("all_shared_principals written for " + resourceId).untilAsserted(() -> {
+                    TestRestClient.HttpResponse response = client.postJson(RESOURCE_INDEX_NAME + "/_search", query);
+                    response.assertStatusCode(HttpStatus.SC_OK);
+                    assertThat(response.bodyAsJsonNode().at("/hits/hits/0/_source/all_shared_principals").size(), greaterThan(0));
+                });
             }
         }
 
