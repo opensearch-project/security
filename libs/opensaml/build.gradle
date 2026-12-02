@@ -17,9 +17,11 @@ buildscript {
     }
 
     dependencies {
-        classpath "org.opensearch.gradle:build-tools:${opensearch_version}"
+        classpath "org.opensearch.gradle:build-tools:${rootProject.ext.opensearch_version}"
     }
 }
+
+def versions = rootProject.ext.versions
 
 configurations.all {
     resolutionStrategy {
