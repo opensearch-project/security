@@ -69,7 +69,7 @@ plugins {
 
 allprojects {
     group = "org.opensearch"
-    version = opensearch_build
+    version = rootProject.ext.opensearch_build
 
     ext {
         isInFipsApprovedOnlyMode = FipsBuildParams::isInFipsApprovedOnlyMode
@@ -561,7 +561,7 @@ subprojects {
         dependencies {
             testImplementation 'org.hamcrest:hamcrest:2.2'
             testImplementation 'junit:junit:4.13.2'
-            testImplementation "org.opensearch:opensearch:${opensearch_version}"
+            testImplementation "org.opensearch:opensearch:${rootProject.ext.opensearch_version}"
             testImplementation "org.mockito:mockito-core:5.24.0"
         }
 
@@ -603,16 +603,17 @@ allprojects {
 
     afterEvaluate {
         if (project.configurations.findByName('integrationTestImplementation')) {
+            def openSearchVersion = rootProject.ext.opensearch_version
             dependencies {
                 integrationTestImplementation 'junit:junit:4.13.2'
-                integrationTestImplementation("org.opensearch.plugin:reindex-client:${opensearch_version}") {
+                integrationTestImplementation("org.opensearch.plugin:reindex-client:${openSearchVersion}") {
                     exclude(group: 'org.slf4j', module: 'slf4j-api')
                 }
                 integrationTestImplementation "org.opensearch:protobufs:${versions.opensearchprotobufs}"
                 integrationTestImplementation "io.grpc:grpc-stub:${versions.grpc}"
                 integrationTestImplementation "io.grpc:grpc-netty-shaded:${versions.grpc}"
-                integrationTestImplementation "org.opensearch.plugin:transport-grpc:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:percolator-client:${opensearch_version}"
+                integrationTestImplementation "org.opensearch.plugin:transport-grpc:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:percolator-client:${openSearchVersion}"
                 integrationTestImplementation 'commons-io:commons-io:2.22.0'
                 integrationTestImplementation "org.apache.logging.log4j:log4j-core:${versions.log4j}"
                 integrationTestImplementation "org.apache.logging.log4j:log4j-jul:${versions.log4j}"
@@ -625,17 +626,17 @@ allprojects {
                     exclude(group: 'org.hamcrest', module: 'hamcrest')
                 }
                 integrationTestImplementation 'com.unboundid:unboundid-ldapsdk:4.0.14'
-                integrationTestImplementation "org.opensearch.plugin:mapper-size:${opensearch_version}"
+                integrationTestImplementation "org.opensearch.plugin:mapper-size:${openSearchVersion}"
                 integrationTestImplementation "org.apache.httpcomponents:httpclient-cache:4.5.14"
                 integrationTestImplementation "org.apache.httpcomponents:httpclient:4.5.14"
                 integrationTestImplementation "org.apache.httpcomponents:fluent-hc:4.5.14"
                 integrationTestImplementation "org.apache.httpcomponents:httpcore:4.4.16"
                 integrationTestImplementation "org.apache.httpcomponents:httpasyncclient:4.1.5"
                 integrationTestImplementation "org.mockito:mockito-core:5.24.0"
-                integrationTestImplementation "org.opensearch:opensearch:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:transport-netty4-client:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:aggs-matrix-stats-client:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:parent-join-client:${opensearch_version}"
+                integrationTestImplementation "org.opensearch:opensearch:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:transport-netty4-client:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:aggs-matrix-stats-client:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:parent-join-client:${openSearchVersion}"
                 integrationTestImplementation "com.password4j:password4j:${versions.password4j}"
                 integrationTestImplementation libs.google.guava
                 integrationTestImplementation "org.apache.commons:commons-lang3:${versions.commonslang}"
