@@ -27,6 +27,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.opensearch.common.settings.Settings;
+import org.opensearch.security.auth.AuthenticationFailureReason;
 import org.opensearch.security.auth.http.jwt.keybyjwks.HTTPJwtKeyByJWKSAuthenticator;
 import org.opensearch.security.user.AuthCredentials;
 import org.opensearch.security.util.FakeRestRequest;
@@ -38,6 +39,8 @@ import org.mockito.ArgumentCaptor;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.opensearch.security.auth.http.jwt.keybyoidc.TestJwts.create;
+import static org.opensearch.security.auth.http.jwt.keybyoidc.TestJwts.createSigned;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -795,6 +798,49 @@ public class HTTPJwtKeyByJWKSAuthenticatorTest {
             assertThat(mockJwksServer.jwksRequests.get(), is(1));
         } finally {
             mockJwksServer.close();
+        }
+    }
+
+    @Test
+    public void forbiddenSubjectIsRejected() throws Exception {
+        try (final var mockJwksServer = new CountingMockJwksServer()) {
+            Settings settings = Settings.builder()
+                .put("jwks_uri", mockJwksServer.getJwksUri())
+                .putList("forbidden_subjects", "forbidden_subject")
+
+                .build();
+
+            final var jwtAuth = new HTTPJwtKeyByJWKSAuthenticator(settings, null);
+            final var forbiddenSubjectJwt = createSigned(create("forbidden_subject", null, null), TestJwk.RSA_1);
+            final var credentials = jwtAuth.extractCredentials(
+                new FakeRestRequest(ImmutableMap.of("Authorization", forbiddenSubjectJwt), new HashMap<>()).asSecurityRequest(),
+                null
+            );
+            Assert.assertNotNull(credentials);
+            Assert.assertTrue(credentials.isRejected());
+            Assert.assertFalse(credentials.isComplete());
+            assertThat(credentials.getAttemptedPrincipal(), is("forbidden_subject"));
+            assertThat(credentials.getFailureReason(), is(AuthenticationFailureReason.FORBIDDEN_SUBJECT));
+        }
+    }
+
+    @Test
+    public void reservedPluginSubjectIsRejected() throws Exception {
+        try (final var mockJwksServer = new CountingMockJwksServer()) {
+            Settings settings = Settings.builder().put("jwks_uri", mockJwksServer.getJwksUri()).build();
+
+            final var jwtAuth = new HTTPJwtKeyByJWKSAuthenticator(settings, null);
+            final var pluginJwt = createSigned(create("plugin:org.opensearch.example.Plugin", null, null), TestJwk.RSA_1);
+            final var credentials = jwtAuth.extractCredentials(
+                new FakeRestRequest(ImmutableMap.of("Authorization", pluginJwt), new HashMap<>()).asSecurityRequest(),
+                null
+            );
+
+            Assert.assertNotNull(credentials);
+            Assert.assertTrue(credentials.isRejected());
+            Assert.assertFalse(credentials.isComplete());
+            assertThat(credentials.getAttemptedPrincipal(), is("plugin:org.opensearch.example.Plugin"));
+            assertThat(credentials.getFailureReason(), is(AuthenticationFailureReason.RESERVED_SUBJECT_PREFIX));
         }
     }
 

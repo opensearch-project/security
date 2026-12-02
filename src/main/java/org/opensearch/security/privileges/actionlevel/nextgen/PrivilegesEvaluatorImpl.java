@@ -650,6 +650,7 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
      */
     PrivilegesEvaluatorResponse handleRestoreSnapshot(PrivilegesEvaluationContext context, RestoreSnapshotRequest request) {
         if (request.includeGlobalState()) {
+            auditLog.logSecurityIndexAttempt(request, context.getAction(), context.getTask());
             return PrivilegesEvaluatorResponse.insufficient(context.getAction())
                 .reason("Restoring snapshot with 'include_global_state' enabled is not allowed");
         }
