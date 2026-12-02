@@ -9,6 +9,7 @@
 package org.opensearch.security.api;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.TreeSet;
 
 import org.junit.ClassRule;
@@ -88,9 +89,24 @@ public class PermissionsApiIntegrationTest extends AbstractApiIntegrationTest {
         final var body = response.bodyAsJsonNode();
         assertThat(body.get("scope").asString(), is("node"));
         assertThat(body.get("node_id").asString(), not(emptyString()));
-        final var names = new ArrayList<String>();
-        body.get("registered_actions").forEach(name -> names.add(name.asString()));
-        assertThat(names, hasItems("cluster:monitor/health", "indices:data/read/search", "cluster:admin/opendistro_security/whoami"));
-        assertThat(names, contains(new TreeSet<>(names).toArray(String[]::new)));
+        final var clusterPermissions = new ArrayList<String>();
+        final var indexPermissions = new ArrayList<String>();
+        body.get("cluster_permissions").forEach(name -> clusterPermissions.add(name.asString()));
+        body.get("index_permissions").forEach(name -> indexPermissions.add(name.asString()));
+        assertThat(
+            clusterPermissions,
+            hasItems(
+                "cluster:monitor/health",
+                "cluster:admin/opendistro_security/whoami",
+                "indices:data/write/bulk",
+                "indices:data/read/mget",
+                "indices:data/read/msearch",
+                "indices:data/read/scroll"
+            )
+        );
+        assertThat(indexPermissions, hasItems("indices:data/read/search", "indices:data/read/get"));
+        assertThat(Collections.disjoint(clusterPermissions, indexPermissions), is(true));
+        assertThat(clusterPermissions, contains(new TreeSet<>(clusterPermissions).toArray(String[]::new)));
+        assertThat(indexPermissions, contains(new TreeSet<>(indexPermissions).toArray(String[]::new)));
     }
 }
