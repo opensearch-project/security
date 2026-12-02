@@ -105,7 +105,7 @@ public class OnBehalfOfJwtAuthenticationTest {
         + "\" }";
 
     private static final TestSecurityConfig.Role ROLE_WITH_OBO_PERM = new TestSecurityConfig.Role("obo_access_role").clusterPermissions(
-        "security:obo/create"
+        "cluster:admin/opensearch_security/obo/create"
     );
 
     private static final TestSecurityConfig.Role ROLE_WITH_NO_OBO_PERM = new TestSecurityConfig.Role("obo_user_no_perm");

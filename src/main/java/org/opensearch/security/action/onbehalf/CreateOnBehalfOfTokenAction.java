@@ -39,10 +39,12 @@ import static org.opensearch.security.dlic.rest.support.Utils.addRoutesPrefix;
 
 public class CreateOnBehalfOfTokenAction extends BaseRestHandler {
 
+    private static final String CREATE_OBO_TOKEN_PERMISSION = "cluster:admin/opensearch_security/obo/create";
+
     private static final List<Route> routes = addRoutesPrefix(
         ImmutableList.of(
-            new NamedRoute.Builder().method(POST).path("/obo/token").uniqueName("security:obo/create").build(),
-            new NamedRoute.Builder().method(POST).path("/generateonbehalfoftoken").uniqueName("security:obo/create").build()
+            new NamedRoute.Builder().method(POST).path("/obo/token").uniqueName(CREATE_OBO_TOKEN_PERMISSION).build(),
+            new NamedRoute.Builder().method(POST).path("/generateonbehalfoftoken").uniqueName(CREATE_OBO_TOKEN_PERMISSION).build()
         ),
         PLUGIN_API_ROUTE_PREFIX
     );

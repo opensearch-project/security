@@ -235,7 +235,7 @@ public class ApiTokenTest {
         String payload = """
             {
               "name": "test-token-obo",
-              "cluster_permissions": ["security:obo/create"],
+              "cluster_permissions": ["cluster:admin/opensearch_security/obo/create"],
               "duration_seconds": 3600
             }
             """;
