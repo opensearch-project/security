@@ -11,9 +11,11 @@
 
 package org.opensearch.security.dlic.dlsfls;
 
+import java.util.Collection;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.apache.hc.core5.http.Header;
 import org.apache.http.HttpStatus;
 import org.junit.Test;
@@ -24,6 +26,7 @@ import org.opensearch.action.support.WriteRequest.RefreshPolicy;
 import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.test.DynamicSecurityConfig;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
@@ -34,6 +37,15 @@ import static org.hamcrest.core.IsNot.not;
 import static org.hamcrest.core.StringContains.containsString;
 
 public class FlsFlatTests extends AbstractDlsFlsTest {
+
+    @ParametersFactory
+    public static Collection<Object[]> params() {
+        return evaluatorsUnderTest();
+    }
+
+    public FlsFlatTests(PrivilegeEvaluationMode evaluatorUnderTest) {
+        super(evaluatorUnderTest);
+    }
 
     private final String ROLES_FILE = "roles_fls_flat.yml";
     private final String ROLES_MAPPINGS_FILE = "roles_mapping_fls_indexing.yml";
