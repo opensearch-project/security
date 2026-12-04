@@ -39,6 +39,7 @@ public class AccountApiActionConfigValidationsTest extends AbstractApiActionVali
 
     @Test
     public void updatePassword() {
+        allNodesSupportAuditFields();
         final var accountApiAction = new AccountApiAction(clusterService, threadPool, securityApiDependencies, passwordHasher);
 
         final var requestContent = requestContent();
@@ -54,6 +55,7 @@ public class AccountApiActionConfigValidationsTest extends AbstractApiActionVali
         result = accountApiAction.updatePassword(SecurityConfiguration.of(requestContent, "u", configuration));
         assertThat(result.isValid(), is(true));
         assertThat(passwordHasher.check("cccccc".toCharArray(), u.getHash()), is(true));
+        assertThat(u.getPassword_changed_at() != null, is(true));
 
         requestContent.remove("password");
         requestContent.put("hash", passwordHasher.hash("dddddd".toCharArray()));

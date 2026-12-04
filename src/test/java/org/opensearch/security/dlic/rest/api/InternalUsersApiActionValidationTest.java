@@ -83,7 +83,39 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
     }
 
     @Test
+    public void keepsStoredAuditFieldsWhileSomeNodeLacksThem() throws Exception {
+        someNodeLacksAuditFields();
+        final var existing = new InternalUserV7();
+        existing.setHash(passwordHasher.hash("aaaaaa".toCharArray()));
+        existing.setCreated_at("2026-01-01T00:00:00Z");
+        existing.setPassword_changed_at("2026-02-01T00:00:00Z");
+        when(configuration.exists("some_user")).thenReturn(true);
+        Mockito.<Object>when(configuration.getCEntry("some_user")).thenReturn(existing);
+
+        final var content = objectMapper.createObjectNode().put("description", "changed").put("created_at", "1999-01-01T00:00:00Z");
+        final var securityConfiguration = SecurityConfiguration.of(content, "some_user", configuration);
+        final var result = createInternalUsersApiAction().createEndpointValidator().onConfigChange(securityConfiguration);
+
+        assertThat(result.status(), is(RestStatus.OK));
+        assertThat(content.get("created_at").asText(), is("2026-01-01T00:00:00Z"));
+        assertThat(content.get("password_changed_at").asText(), is("2026-02-01T00:00:00Z"));
+    }
+
+    @Test
+    public void writesNoAuditFieldsForNewUserWhileSomeNodeLacksThem() throws Exception {
+        someNodeLacksAuditFields();
+        final var content = objectMapper.createObjectNode().put("password", "aaaaaa").put("created_at", "1999-01-01T00:00:00Z");
+        final var securityConfiguration = SecurityConfiguration.of(content, "some_user", configuration);
+        final var result = createInternalUsersApiAction().createEndpointValidator().onConfigChange(securityConfiguration);
+
+        assertThat(result.status(), is(RestStatus.OK));
+        assertFalse(content.has("created_at"));
+        assertFalse(content.has("password_changed_at"));
+    }
+
+    @Test
     public void replacePasswordWithHash() throws Exception {
+        allNodesSupportAuditFields();
         final var internalUsersApiActionEndpointValidator = createInternalUsersApiAction().createEndpointValidator();
         final var securityConfiguration = SecurityConfiguration.of(
             objectMapper.createObjectNode().put("password", "aaaaaa"),
@@ -95,6 +127,8 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
         assertFalse(securityConfiguration.requestContent().has("password"));
         assertTrue(securityConfiguration.requestContent().has("hash"));
         assertTrue(passwordHasher.check("aaaaaa".toCharArray(), securityConfiguration.requestContent().get("hash").asText()));
+        assertTrue(securityConfiguration.requestContent().has("created_at"));
+        assertTrue(securityConfiguration.requestContent().has("password_changed_at"));
     }
 
     @Test

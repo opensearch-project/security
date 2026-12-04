@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import org.opensearch.security.securityconf.Hashed;
@@ -51,6 +52,8 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
     private Map<String, String> attributes = Collections.emptyMap();
     private String description;
     private List<String> opendistro_security_roles = Collections.emptyList();
+    private String created_at;
+    private String password_changed_at;
 
     private InternalUserV7(String hash, boolean reserved, boolean hidden, List<String> backend_roles, Map<String, String> attributes) {
         super();
@@ -162,6 +165,24 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
     @JsonIgnore
     public void clearHash() {
         hash = "";
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getCreated_at() {
+        return created_at;
+    }
+
+    public void setCreated_at(String created_at) {
+        this.created_at = created_at;
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public String getPassword_changed_at() {
+        return password_changed_at;
+    }
+
+    public void setPassword_changed_at(String password_changed_at) {
+        this.password_changed_at = password_changed_at;
     }
 
     public String getDescription() {

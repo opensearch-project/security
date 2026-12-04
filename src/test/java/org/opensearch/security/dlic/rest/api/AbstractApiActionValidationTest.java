@@ -13,11 +13,15 @@ package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import org.opensearch.cluster.ClusterState;
+import org.opensearch.cluster.node.DiscoveryNode;
+import org.opensearch.cluster.node.DiscoveryNodes;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentFactory;
@@ -31,6 +35,7 @@ import org.opensearch.security.hasher.PasswordHasherFactory;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.securityconf.impl.v7.RoleV7;
+import org.opensearch.security.user.PasswordAuditFields;
 import org.opensearch.threadpool.ThreadPool;
 
 import org.mockito.Mock;
@@ -40,6 +45,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -67,6 +73,24 @@ public abstract class AbstractApiActionValidationTest {
     ObjectMapper objectMapper = DefaultObjectMapper.objectMapper();
 
     PasswordHasher passwordHasher;
+
+    void allNodesSupportAuditFields() {
+        clusterWithNodeAttributes(Map.of(PasswordAuditFields.INTERNAL_NODE_ATTRIBUTE, "true"));
+    }
+
+    void someNodeLacksAuditFields() {
+        clusterWithNodeAttributes(Map.of());
+    }
+
+    private void clusterWithNodeAttributes(final Map<String, String> attributes) {
+        final var clusterState = mock(ClusterState.class);
+        final var nodes = mock(DiscoveryNodes.class);
+        when(clusterService.state()).thenReturn(clusterState);
+        when(clusterState.nodes()).thenReturn(nodes);
+        final var node = mock(DiscoveryNode.class);
+        when(node.getAttributes()).thenReturn(attributes);
+        when(nodes.iterator()).thenReturn(List.of(node).iterator());
+    }
 
     @Before
     public void setup() {

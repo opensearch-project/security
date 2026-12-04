@@ -255,6 +255,14 @@ public class UserService {
         return new String(password);
     }
 
+    /**
+     * created_at and password_changed_at are rejected as unknown properties by nodes that predate them, so they may only be
+     * written once every node in the cluster advertises support for them, see {@link PasswordAuditFields}.
+     */
+    public static boolean passwordAuditFieldsSupported(final ClusterService clusterService) {
+        return PasswordAuditFields.allNodesSupport(clusterService.state().nodes());
+    }
+
     public static void saveAndUpdateConfigs(
         final String indexName,
         final Client client,
