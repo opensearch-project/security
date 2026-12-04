@@ -18,9 +18,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.SortedMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.PatternSyntaxException;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import org.opensearch.cluster.metadata.IndexAbstraction;
 import org.opensearch.common.settings.Settings;
@@ -41,6 +44,13 @@ import org.opensearch.security.support.WildcardMatcher;
  * Instances of this class are managed by DlsFlsProcessedConfig.
  */
 public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges.FlsRule, FieldPrivileges.FlsRule> {
+    private static final Logger log = LogManager.getLogger(FieldPrivileges.class);
+
+    /**
+     * Set once a null field name has been logged at warn level, so that later occurrences are only logged at debug level.
+     */
+    private static final AtomicBoolean NULL_FIELD_NAME_WARNED = new AtomicBoolean(false);
+
     public FieldPrivileges(CompiledRoles compiledRoles, SortedMap<String, IndexAbstraction> indexMetadata, Settings settings) {
         super(compiledRoles, indexMetadata, (indexPermissions) -> indexPermissions.fls, settings);
     }
@@ -428,6 +438,7 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
             // has full access, we let the reading proceed as normal.
             // See https://github.com/opensearch-project/OpenSearch-Dashboards/issues/9873 and
             // https://github.com/opensearch-project/security/pull/5504#issuecomment-3114304553
+            logNullFieldName();
             return "__null__";
         } else if (field.endsWith(".keyword")) {
             // See https://github.com/opensearch-project/security/pull/2375
@@ -435,6 +446,30 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
         } else {
             return field;
         }
+    }
+
+    /**
+     * Logs that a null field name reached a field-level security check. Such a call is handled safely, but it can
+     * hide a caller that passes a null field name by mistake, so the first one is logged at warn level with a stack
+     * trace that shows the caller. Later ones are logged at debug level, so a frequent caller can't flood the log.
+     */
+    static void logNullFieldName() {
+        if (NULL_FIELD_NAME_WARNED.compareAndSet(false, true)) {
+            log.warn(
+                "A null field name was passed to a field-level security check and was handled as \"__null__\". "
+                    + "This is logged once per node; later occurrences are logged at debug level.",
+                new Exception("Stack trace of the caller that passed a null field name")
+            );
+        } else if (log.isDebugEnabled()) {
+            log.debug("A null field name was passed to a field-level security check", new Exception("Stack trace"));
+        }
+    }
+
+    /**
+     * Allows tests to check the warn-level log again.
+     */
+    static void resetNullFieldNameWarning() {
+        NULL_FIELD_NAME_WARNED.set(false);
     }
 
 }
