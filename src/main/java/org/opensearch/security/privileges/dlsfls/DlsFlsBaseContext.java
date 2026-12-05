@@ -10,6 +10,8 @@
  */
 package org.opensearch.security.privileges.dlsfls;
 
+import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsAction;
+import org.opensearch.action.search.SearchAction;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.privileges.PrivilegesConfiguration;
@@ -70,6 +72,23 @@ public class DlsFlsBaseContext {
 
     public boolean isDlsDoneOnFilterLevel() {
         return threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null;
+    }
+
+    /**
+     * Returns true if the filter-level DLS marker is present and the given action is one of the requests that the marker
+     * was created for, i.e., the search requests of the rewritten search itself. Requests which are issued while a search
+     * is processed, such as the get request of a terms lookup, do not inherit the marker.
+     */
+    public boolean isDlsDoneOnFilterLevelFor(String action) {
+        return isDlsDoneOnFilterLevel() && isCoveredByFilterLevelDls(action);
+    }
+
+    /**
+     * Returns true for the actions which are covered by the filter-level DLS of a search request. A null action is
+     * never covered.
+     */
+    public static boolean isCoveredByFilterLevelDls(String action) {
+        return action != null && (action.startsWith(SearchAction.NAME) || action.equals(ClusterSearchShardsAction.NAME));
     }
 
     public boolean isDlsQueryFilterApplied() {

@@ -676,4 +676,16 @@ public class DlsFlsValveImplTest {
             return null;
         }).when(hybridQuery).visit(any(QueryBuilderVisitor.class));
     }
+
+    @Test
+    public void filterLevelDlsMarkerIsOnlyCoveredForSearchActions() {
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/search"), is(true));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/search[phase/query]"), is(true));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:admin/shards/search_shards"), is(true));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/get"), is(false));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/get[s]"), is(false));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/mget[shard][s]"), is(false));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/mtv[shard]"), is(false));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls(null), is(false));
+    }
 }
