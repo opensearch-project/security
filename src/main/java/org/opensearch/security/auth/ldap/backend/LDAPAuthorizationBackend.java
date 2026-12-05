@@ -50,6 +50,7 @@ import org.opensearch.security.auth.ldap.util.ConfigConstants;
 import org.opensearch.security.auth.ldap.util.LdapHelper;
 import org.opensearch.security.auth.ldap.util.Utils;
 import org.opensearch.security.auth.ldap2.LDAPCredentialConfig;
+import org.opensearch.security.auth.ldap2.NoEndpointIdentificationCredentialConfig;
 import org.opensearch.security.auth.ldap2.SniJndiProvider;
 import org.opensearch.security.auth.ldap2.SocketFactoryClassLoader;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
@@ -88,8 +89,6 @@ import static org.opensearch.security.ssl.SecureSSLSettings.SSLSetting.SECURITY_
 public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
     private static final AtomicInteger CONNECTION_COUNTER = new AtomicInteger();
-    private static final String COM_SUN_JNDI_LDAP_OBJECT_DISABLE_ENDPOINT_IDENTIFICATION =
-        "com.sun.jndi.ldap.object.disableEndpointIdentification";
     private static final List<String> DEFAULT_TLS_PROTOCOLS = ImmutableList.copyOf(SSLConfigConstants.ALLOWED_SSL_PROTOCOLS);
     private static final String PEM_IN_MEMORY_STORE_ALIAS = "al";
     static final int ONE_PLACEHOLDER = 1;
@@ -620,32 +619,16 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
             }
 
-            sslConfig.setCredentialConfig(cc);
-
             if (trustAll) {
                 sslConfig.setTrustManagers(new AllowAnyTrustManager());
             }
 
-            if (!verifyHostnames) {
+            if (verifyHostnames) {
+                sslConfig.setCredentialConfig(cc);
+            } else {
+                // skips ldaptive's hostname check, and JNDI's own LDAPS check for this domain only
                 sslConfig.setHostnameVerifier(new AllowAnyHostnameVerifier());
-                final String deiProp = System.getProperty(COM_SUN_JNDI_LDAP_OBJECT_DISABLE_ENDPOINT_IDENTIFICATION);
-
-                if (deiProp == null || !Boolean.parseBoolean(deiProp)) {
-                    log.warn(
-                        "In order to disable host name verification for LDAP connections (verify_hostnames: true), "
-                            + "you also need to set set the system property "
-                            + COM_SUN_JNDI_LDAP_OBJECT_DISABLE_ENDPOINT_IDENTIFICATION
-                            + " to true when starting the JVM running OpenSearch. "
-                            + "This applies for all Java versions released since July 2018."
-                    );
-                    // See:
-                    // https://www.oracle.com/technetwork/java/javase/8u181-relnotes-4479407.html
-                    // https://www.oracle.com/technetwork/java/javase/10-0-2-relnotes-4477557.html
-                    // https://www.oracle.com/technetwork/java/javase/11-0-1-relnotes-5032023.html
-                }
-
-                System.setProperty(COM_SUN_JNDI_LDAP_OBJECT_DISABLE_ENDPOINT_IDENTIFICATION, "true");
-
+                sslConfig.setCredentialConfig(new NoEndpointIdentificationCredentialConfig(cc));
             }
 
             final List<String> enabledCipherSuites = settings.getAsList(ConfigConstants.LDAPS_ENABLED_SSL_CIPHERS, Collections.emptyList());
