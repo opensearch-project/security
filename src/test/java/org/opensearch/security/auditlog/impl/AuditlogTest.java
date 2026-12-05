@@ -16,7 +16,6 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -256,10 +255,9 @@ public class AuditlogTest {
         al.setNodeActionGroups(Map.of("NODE_GROUP", List.of("indices:data/write/*")));
 
         // Simulate audit-config values supplied via the Audit API / audit.yml
-        final Map<String, Object> properties = new HashMap<>();
-        properties.put("body_logging_exclusions", List.of("/audit-config/*"));
-        properties.put("action_groups", Map.of("AUDIT_GROUP", List.of("indices:data/read/*")));
-        final AuditConfig.Filter auditConfigFilter = AuditConfig.from(properties);
+        final AuditConfig.Filter auditConfigFilter = AuditConfig.Filter.from(Settings.EMPTY);
+        auditConfigFilter.setBodyLoggingExclusions(List.of("/audit-config/*"));
+        auditConfigFilter.setActionGroups(Map.of("AUDIT_GROUP", List.of("indices:data/read/*")));
 
         // Reload the audit config (security index reload) — merge, don't overwrite
         al.onAuditConfigFilterChanged(auditConfigFilter);
