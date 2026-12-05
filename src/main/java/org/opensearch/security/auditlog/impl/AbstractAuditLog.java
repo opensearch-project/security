@@ -151,12 +151,22 @@ public abstract class AbstractAuditLog implements AuditLog {
 
     protected void onAuditConfigFilterChanged(AuditConfig.Filter auditConfigFilter) {
         auditConfigFilter.setIgnoredUrlParams(ignoredUrlParams);
-        // Always re-apply node-level config so it survives filter reloads from security index.
-        // This must run even when empty — a dynamic update to [] should override whatever
-        // the security index provides.
+        // Node-level config (opensearch.yml / cluster settings) survives filter reloads
+        // from the security index and takes precedence over values supplied via the audit
+        // configuration (security index / Audit API). Rather than unconditionally replacing
+        // the audit-config values with the (often empty) node-level values — which made
+        // body_logging_exclusions and action_groups a silent no-op — merge them: audit-config
+        // values form the base, node-level values overlay and win on action-group key conflicts.
+        // This way both sources take effect while node-level precedence is preserved.
         NodeExclusionConfig config = this.nodeExclusionConfig.get();
-        auditConfigFilter.setActionGroups(config.actionGroups());
-        auditConfigFilter.setBodyLoggingExclusions(config.bodyLoggingExclusions());
+        Map<String, List<String>> mergedActionGroups = new HashMap<>(auditConfigFilter.getActionGroups());
+        mergedActionGroups.putAll(config.actionGroups());
+        auditConfigFilter.setActionGroups(mergedActionGroups);
+
+        List<String> mergedExclusions = new ArrayList<>(auditConfigFilter.getBodyLoggingExclusions());
+        mergedExclusions.addAll(config.bodyLoggingExclusions());
+        auditConfigFilter.setBodyLoggingExclusions(mergedExclusions);
+
         this.auditConfigFilter = auditConfigFilter;
         this.auditConfigFilter.log(log);
     }
