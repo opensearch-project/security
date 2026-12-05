@@ -15,6 +15,7 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -250,8 +251,8 @@ public class AuditlogTest {
             .build();
         final AbstractAuditLog al = AuditTestUtils.createAuditLog(settings, null, null, AbstractSecurityUnitTest.MOCK_POOL, null, cs);
 
-        // Simulate node-level configuration
-        al.setNodeBodyLoggingExclusions(List.of("/node-level/*"));
+        // Simulate node-level configuration (one exclusion overlaps audit-config's)
+        al.setNodeBodyLoggingExclusions(List.of("/node-level/*", "/audit-config/*"));
         al.setNodeActionGroups(Map.of("NODE_GROUP", List.of("indices:data/write/*")));
 
         // Simulate audit-config values supplied via the Audit API / audit.yml
@@ -268,7 +269,11 @@ public class AuditlogTest {
             auditConfigFilter.getBodyLoggingExclusions().contains("/audit-config/*"));
         Assert.assertTrue("node-level body logging exclusion should be applied",
             auditConfigFilter.getBodyLoggingExclusions().contains("/node-level/*"));
-        Assert.assertEquals(2, auditConfigFilter.getBodyLoggingExclusions().size());
+
+        // Overlapping exclusion is stored once (deduped), not accumulated
+        final List<String> exclusions = auditConfigFilter.getBodyLoggingExclusions();
+        Assert.assertEquals(2, exclusions.size());
+        Assert.assertEquals(1, Collections.frequency(exclusions, "/audit-config/*"));
 
         // Node-level wins on action-group key conflicts; both groups preserved otherwise
         Assert.assertTrue("audit-config action group should be retained",
