@@ -50,6 +50,27 @@ class SecurityAdminLauncher {
         return SecurityAdmin.execute(commandLineArguments);
     }
 
+    public int updateAllowlist(File allowlistConfigurationFile) throws Exception {
+        String[] commandLineArguments = {
+            "-cacert",
+            certificates.getRootCertificate().getAbsolutePath(),
+            "-cert",
+            certificates.getAdminCertificate().getAbsolutePath(),
+            "-key",
+            certificates.getAdminKey(null).getAbsolutePath(),
+            "-nhnv",
+            "-p",
+            String.valueOf(port),
+            "-cn",
+            clusterName,
+            "-f",
+            allowlistConfigurationFile.getAbsolutePath(),
+            "-t",
+            "allowlist" };
+
+        return SecurityAdmin.execute(commandLineArguments);
+    }
+
     public int runSecurityAdmin(Path configurationFolder) throws Exception {
         String[] commandLineArguments = {
             "-cacert",
