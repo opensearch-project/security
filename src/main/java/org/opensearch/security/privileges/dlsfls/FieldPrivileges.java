@@ -16,6 +16,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.regex.PatternSyntaxException;
@@ -120,6 +121,7 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
         final ImmutableList<FlsPattern> objectOnlyPatterns;
         final boolean allowAll;
         final boolean excluding;
+        private final int hashCode;
 
         FlsRule(
             Collection<FlsPattern> patterns,
@@ -176,6 +178,7 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
             }
 
             this.objectOnlyPatterns = ImmutableList.copyOf(flsPatternsIncludingObjectsOnly);
+            this.hashCode = Objects.hash(this.patterns, this.objectOnlyPatterns);
         }
 
         /**
@@ -281,6 +284,27 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
 
         public boolean isAllowAll() {
             return allowAll;
+        }
+
+        /**
+         * Rules are equal if they consist of equal patterns in the same order, regardless of the roles they come from, so
+         * that indices with equal rules can be grouped. The order is part of the equality, so that rules stay distinct
+         * should the order of patterns become significant.
+         */
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof FlsRule other) || hashCode != other.hashCode) {
+                return false;
+            }
+            return patterns.equals(other.patterns) && objectOnlyPatterns.equals(other.objectOnlyPatterns);
+        }
+
+        @Override
+        public int hashCode() {
+            return hashCode;
         }
 
         @Override

@@ -323,7 +323,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     private volatile InterClusterRequestEvaluator nodeCertificateEvaluator;
     private volatile SecurityInterceptor si;
     private volatile PrivilegesConfiguration privilegesConfiguration;
-    private volatile ReadAccessPolicyProvider readAccessPolicyProvider = ReadAccessPolicyProvider.unrestricted();
+    private volatile ReadAccessPolicyProvider readAccessPolicyProvider;
     private volatile RoleMapper roleMapper;
     private volatile UserService userService;
     private volatile RestLayerPrivilegesEvaluator restLayerEvaluator;
@@ -372,6 +372,11 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
     @Override
     public ReadAccessPolicyProvider getReadAccessPolicyProvider() {
+        ReadAccessPolicyProvider readAccessPolicyProvider = this.readAccessPolicyProvider;
+        if (readAccessPolicyProvider == null) {
+            // Fail instead of returning no restrictions, so that a changed initialization order cannot disable DLS/FLS
+            throw new IllegalStateException("getReadAccessPolicyProvider() was called before createComponents()");
+        }
         return readAccessPolicyProvider;
     }
 
@@ -1543,6 +1548,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     ) {
         sslConfig.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
         if (sslConfig.isSslOnlyMode()) {
+            // In SSL-only mode, Security applies no DLS/FLS/field masking, like the DLS/FLS valve and reader wrapper
+            readAccessPolicyProvider = ReadAccessPolicyProvider.unrestricted();
             initStandaloneAuditIfEnabled(localClient, threadPool, clusterService, environment);
             return super.createComponents(
                 localClient,
@@ -1566,6 +1573,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         final List<Object> components = new ArrayList<Object>();
 
         if (client || disabled) {
+            // Without an active Security plugin, there are no DLS/FLS/field masking restrictions
+            readAccessPolicyProvider = ReadAccessPolicyProvider.unrestricted();
             if (disabled) {
                 initStandaloneAuditIfEnabled(localClient, threadPool, clusterService, environment);
             }

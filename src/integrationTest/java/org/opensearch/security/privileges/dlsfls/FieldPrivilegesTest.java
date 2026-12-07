@@ -12,6 +12,7 @@ package org.opensearch.security.privileges.dlsfls;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -34,6 +35,7 @@ import org.opensearch.test.framework.TestSecurityConfig;
 import static org.opensearch.security.util.MockIndexMetadataBuilder.indices;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -182,6 +184,19 @@ public class FieldPrivilegesTest {
     }
 
     public static class FlsRule {
+        @Test
+        public void equalityOfRulesWithEqualPatterns() throws Exception {
+            assertEquals(FieldPrivileges.FlsRule.of("a", "b"), FieldPrivileges.FlsRule.of("b", "a"));
+            assertEquals(FieldPrivileges.FlsRule.of("a", "b").hashCode(), FieldPrivileges.FlsRule.of("b", "a").hashCode());
+            assertEquals(
+                FieldPrivileges.FlsRule.merge(List.of(FieldPrivileges.FlsRule.of("~a"), FieldPrivileges.FlsRule.of("~b"))),
+                FieldPrivileges.FlsRule.merge(List.of(FieldPrivileges.FlsRule.of("~b"), FieldPrivileges.FlsRule.of("~a")))
+            );
+            assertNotEquals(FieldPrivileges.FlsRule.of("a"), FieldPrivileges.FlsRule.of("b"));
+            assertNotEquals(FieldPrivileges.FlsRule.of("a"), FieldPrivileges.FlsRule.of("~a"));
+            assertNotEquals(FieldPrivileges.FlsRule.of("a.b"), FieldPrivileges.FlsRule.of("~a.b"));
+        }
+
         @Test
         public void simple_inclusive() throws Exception {
             FieldPrivileges.FlsRule flsRule = FieldPrivileges.FlsRule.of("field_inclusive");
