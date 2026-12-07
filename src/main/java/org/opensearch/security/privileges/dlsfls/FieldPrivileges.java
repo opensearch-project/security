@@ -27,6 +27,7 @@ import org.apache.logging.log4j.Logger;
 import org.opensearch.ExceptionsHelper;
 import org.opensearch.cluster.metadata.IndexAbstraction;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.index.security.IndexReadAccessPolicy;
 import org.opensearch.security.privileges.CompiledRoles;
 import org.opensearch.security.privileges.PrivilegesConfigurationValidationException;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
@@ -68,7 +69,7 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
     /**
      * Represents a set of FlsPatterns for a specific index.
      */
-    public static class FlsRule extends AbstractRuleBasedPrivileges.Rule {
+    public static class FlsRule extends AbstractRuleBasedPrivileges.Rule implements IndexReadAccessPolicy.FieldLevel.Rule {
         static FlsRule of(String... rules) throws PrivilegesConfigurationValidationException {
             return from(FlsPattern.parse(Arrays.asList(rules)), ImmutableList.of());
         }
@@ -303,6 +304,17 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
         @Override
         public boolean isUnrestricted() {
             return this.isAllowAll();
+        }
+
+        @Override
+        public boolean hasRestrictions() {
+            return isUnrestricted() == false;
+        }
+
+        /** Evaluates {@code field} like {@link #isAllowedRecursive(String)}, including rules on parent objects. */
+        @Override
+        public boolean isFieldAllowed(String field) {
+            return isAllowedRecursive(field);
         }
     }
 

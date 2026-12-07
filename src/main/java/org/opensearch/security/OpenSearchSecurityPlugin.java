@@ -122,8 +122,10 @@ import org.opensearch.identity.PluginSubject;
 import org.opensearch.identity.Subject;
 import org.opensearch.index.IndexModule;
 import org.opensearch.index.cache.query.QueryCache;
+import org.opensearch.index.security.ReadAccessPolicyProvider;
 import org.opensearch.indices.IndicesService;
 import org.opensearch.indices.SystemIndexDescriptor;
+import org.opensearch.plugins.AccessPolicyProviderPlugin;
 import org.opensearch.plugins.ClusterPlugin;
 import org.opensearch.plugins.ExtensiblePlugin;
 import org.opensearch.plugins.ExtensionAwarePlugin;
@@ -209,6 +211,7 @@ import org.opensearch.security.privileges.RestLayerPrivilegesEvaluator;
 import org.opensearch.security.privileges.RoleMapper;
 import org.opensearch.security.privileges.actionlevel.RoleBasedActionPrivileges;
 import org.opensearch.security.privileges.dlsfls.DlsFlsBaseContext;
+import org.opensearch.security.privileges.dlsfls.ReadAccessPolicyProviderImpl;
 import org.opensearch.security.resources.PluginDefaultRolesHelper;
 import org.opensearch.security.resources.ResourceAccessControlClient;
 import org.opensearch.security.resources.ResourceAccessHandler;
@@ -305,7 +308,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         IdentityPlugin,
         ExtensionAwarePlugin,
         ExtensiblePlugin,
-        ReloadablePlugin
+        ReloadablePlugin,
+        AccessPolicyProviderPlugin
 
 {
 
@@ -326,6 +330,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     private volatile InterClusterRequestEvaluator nodeCertificateEvaluator;
     private volatile SecurityInterceptor si;
     private volatile PrivilegesConfiguration privilegesConfiguration;
+    private volatile ReadAccessPolicyProvider readAccessPolicyProvider = ReadAccessPolicyProvider.unrestricted();
     private volatile RoleMapper roleMapper;
     private volatile UserService userService;
     private volatile RestLayerPrivilegesEvaluator restLayerEvaluator;
@@ -371,6 +376,11 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     @SuppressLoggerChecks(reason = "Forwards the caller's format string and argument to the action trace logger")
     public static void traceAction(String message, Object p0) {
         actionTrace.trace(message, p0);
+    }
+
+    @Override
+    public ReadAccessPolicyProvider getReadAccessPolicyProvider() {
+        return readAccessPolicyProvider;
     }
 
     @Override
@@ -1730,6 +1740,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         this.privilegesConfiguration = privilegesConfiguration;
 
         dlsFlsBaseContext = new DlsFlsBaseContext(privilegesConfiguration, threadPool.getThreadContext(), adminDns);
+        readAccessPolicyProvider = new ReadAccessPolicyProviderImpl(dlsFlsBaseContext);
 
         if (sslConfig.isSslOnlyMode()) {
             dlsFlsValve = new DlsFlsRequestValve.NoopDlsFlsRequestValve();
