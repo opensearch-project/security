@@ -241,6 +241,27 @@ public class ReadAccessPolicyProviderImplTest {
         }
 
         @Test
+        public void groupsIndicesWithEqualRulesOfSeveralRoles() throws Exception {
+            ReadAccessPolicyProviderImpl provider = provider(
+                ctx("hide_secret", "hide_tenant", "hide_other"),
+                new TestSecurityConfig.Role("hide_secret").indexPermissions("*").fls("~secret").on("logs-*"),
+                new TestSecurityConfig.Role("hide_tenant").indexPermissions("*").fls("~tenant").on("logs-*"),
+                new TestSecurityConfig.Role("hide_other").indexPermissions("*").fls("~other").on("logs-c")
+            );
+
+            IndexReadAccessPolicy.FieldLevel policy = provider.getFieldLevelReadAccessPolicy(List.of("logs-a", "logs-b", "logs-c"));
+
+            assertThat(
+                policy.indexGroups().stream().map(IndexReadAccessPolicy.FieldLevel.IndexGroup::concreteIndices).toList(),
+                is(List.of(Set.of("logs-a", "logs-b"), Set.of("logs-c")))
+            );
+            assertFalse(policy.ruleForIndex("logs-a").isFieldAllowed("secret"));
+            assertFalse(policy.ruleForIndex("logs-a").isFieldAllowed("tenant"));
+            assertTrue(policy.ruleForIndex("logs-a").isFieldAllowed("other"));
+            assertFalse(policy.ruleForIndex("logs-c").isFieldAllowed("other"));
+        }
+
+        @Test
         public void doesNotDependOnLaterThreadContext() throws Exception {
             DlsFlsBaseContext baseContext = baseContext(
                 ctx("fls_role"),
@@ -324,6 +345,34 @@ public class ReadAccessPolicyProviderImplTest {
             assertThat(bulk.get("secret"), instanceOf(FieldValueTransformation.Hash.class));
             assertFalse(policy.ruleForIndex("public").hasRestrictions());
             assertThrows(IllegalArgumentException.class, () -> policy.ruleForIndex("other"));
+        }
+
+        @Test
+        public void groupsIndicesWithEqualRules() throws Exception {
+            ReadAccessPolicyProviderImpl provider = provider(
+                ctx("mask_secret", "mask_tenant", "mask_other"),
+                new TestSecurityConfig.Role("mask_secret").indexPermissions("*").maskedFields("secret::SHA-256").on("logs-*"),
+                new TestSecurityConfig.Role("mask_tenant").indexPermissions("*").maskedFields("tenant").on("logs-*"),
+                new TestSecurityConfig.Role("mask_other").indexPermissions("*").maskedFields("other::SHA-512").on("logs-c")
+            );
+
+            IndexReadAccessPolicy.FieldValueTransformations policy = provider.getFieldValueTransformationPolicy(
+                List.of("logs-a", "logs-b", "logs-c", "logs-d")
+            );
+
+            assertThat(
+                policy.indexGroups().stream().map(IndexReadAccessPolicy.FieldValueTransformations.IndexGroup::concreteIndices).toList(),
+                is(List.of(Set.of("logs-a", "logs-b", "logs-d"), Set.of("logs-c")))
+            );
+            assertThat(
+                ((FieldValueTransformation.Hash) policy.ruleForIndex("logs-a").resolve("secret")).algorithm(),
+                is(FieldValueTransformation.HashAlgorithm.SHA_256)
+            );
+            assertThat(policy.ruleForIndex("logs-a").resolve("other"), is(FieldValueTransformation.none()));
+            assertThat(
+                ((FieldValueTransformation.Hash) policy.ruleForIndex("logs-c").resolve("other")).algorithm(),
+                is(FieldValueTransformation.HashAlgorithm.SHA_512)
+            );
         }
 
         @Test
