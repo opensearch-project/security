@@ -80,16 +80,6 @@ public final class ReadAccessPolicyProviderImpl implements ReadAccessPolicyProvi
     }
 
     @Override
-    public void setDocumentLevelPolicyApplied(String concreteIndex, IndexReadAccessPolicy.DocumentLevel policy) {
-        // TODO effective support of policy application tracking will follow in a separate PR
-    }
-
-    @Override
-    public boolean isDocumentLevelPolicyApplied(String concreteIndex) {
-        return false;
-    }
-
-    @Override
     public IndexReadAccessPolicy.FieldLevel getFieldLevelReadAccessPolicy(List<String> concreteIndices) {
         PrivilegesEvaluationContext privilegesContext = baseContext.getPrivilegesEvaluationContext();
         if (privilegesContext == null) {
@@ -135,16 +125,6 @@ public final class ReadAccessPolicyProviderImpl implements ReadAccessPolicyProvi
     }
 
     @Override
-    public void setFieldLevelPolicyApplied(String concreteIndex, IndexReadAccessPolicy.FieldLevel policy) {
-        // TODO effective support of policy application tracking will follow in a separate PR
-    }
-
-    @Override
-    public boolean isFieldLevelPolicyApplied(String concreteIndex) {
-        return false;
-    }
-
-    @Override
     public IndexReadAccessPolicy.FieldValueTransformations getFieldValueTransformationPolicy(List<String> concreteIndices) {
         PrivilegesEvaluationContext privilegesContext = baseContext.getPrivilegesEvaluationContext();
         if (privilegesContext == null) {
@@ -187,16 +167,6 @@ public final class ReadAccessPolicyProviderImpl implements ReadAccessPolicyProvi
             return false;
         }
         return baseContext.config().getFieldMasking().hasAnyRestrictedRules(privilegesContext);
-    }
-
-    @Override
-    public void setFieldValueTransformationPolicyApplied(String concreteIndex, IndexReadAccessPolicy.FieldValueTransformations policy) {
-        // TODO effective support of policy application tracking will follow in a separate PR
-    }
-
-    @Override
-    public boolean isFieldValueTransformationPolicyApplied(String concreteIndex) {
-        return false;
     }
 
     @Override
