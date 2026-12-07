@@ -32,11 +32,14 @@ import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.util.MockPrivilegeEvaluationContextBuilder;
 import org.opensearch.test.framework.TestSecurityConfig;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.opensearch.security.privileges.dlsfls.FieldMasking.Config.BLAKE2B_LEGACY_DEFAULT;
 import static org.opensearch.security.util.MockIndexMetadataBuilder.indices;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -126,6 +129,17 @@ public class FieldMaskingTest {
      * Unit tests on the FieldMasking.FieldMaskingRule.Field class.
      */
     public static class Field {
+        @Test
+        public void rejectsUnsupportedAlgorithmForPluggableDataFormats() throws Exception {
+            FieldMasking.FieldMaskingRule.Field field = new FieldMasking.FieldMaskingRule.Field(
+                new FieldMasking.FieldMaskingExpression("secret::MD5"),
+                FieldMaskingTestHelper.DEFAULT
+            );
+
+            IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, field::toFieldValueTransformation);
+            assertThat(exception.getMessage(), containsString("algorithm [MD5] is not supported for pluggable data formats"));
+        }
+
         @Test
         public void simple() throws Exception {
             FieldMasking.FieldMaskingExpression expression = new FieldMasking.FieldMaskingExpression("field_*");

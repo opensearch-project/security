@@ -16,19 +16,24 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.regex.PatternSyntaxException;
 import java.util.stream.Collectors;
 
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.lucene.util.BytesRef;
 import org.bouncycastle.util.encoders.Hex;
 
 import org.opensearch.cluster.metadata.IndexAbstraction;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.index.security.FieldValueTransformation;
+import org.opensearch.index.security.IndexReadAccessPolicy;
 import org.opensearch.security.configuration.Salt;
 import org.opensearch.security.privileges.CompiledRoles;
 import org.opensearch.security.privileges.PrivilegesConfigurationValidationException;
@@ -82,7 +87,9 @@ public class FieldMasking extends AbstractRuleBasedPrivileges<FieldMasking.Field
         return new FieldMaskingRule.MultiRole(rules);
     }
 
-    public static abstract class FieldMaskingRule extends AbstractRuleBasedPrivileges.Rule {
+    public static abstract class FieldMaskingRule extends AbstractRuleBasedPrivileges.Rule
+        implements
+            IndexReadAccessPolicy.FieldValueTransformations.Rule {
         public static final FieldMaskingRule ALLOW_ALL = new SimpleRule(ImmutableList.of());
 
         public static FieldMaskingRule of(FieldMasking.Config fieldMaskingConfig, String... rules)
@@ -106,6 +113,26 @@ public class FieldMasking extends AbstractRuleBasedPrivileges<FieldMasking.Field
 
         public boolean isUnrestricted() {
             return this.isAllowAll();
+        }
+
+        @Override
+        public boolean hasRestrictions() {
+            return isUnrestricted() == false;
+        }
+
+        @Override
+        public FieldValueTransformation resolve(String mappedLeafField) {
+            Field field = get(mappedLeafField);
+            return field == null ? FieldValueTransformation.none() : field.toFieldValueTransformation();
+        }
+
+        @Override
+        public Map<String, FieldValueTransformation> resolve(Set<String> mappedLeafFields) {
+            ImmutableMap.Builder<String, FieldValueTransformation> resolved = ImmutableMap.builderWithExpectedSize(mappedLeafFields.size());
+            for (String field : mappedLeafFields) {
+                resolved.put(field, resolve(field));
+            }
+            return resolved.build();
         }
 
         public abstract List<String> getSource();
@@ -263,6 +290,39 @@ public class FieldMasking extends AbstractRuleBasedPrivileges<FieldMasking.Field
                 }
 
                 return new BytesRef(apply(BytesRef.deepCopyOf(value).bytes));
+            }
+
+            FieldValueTransformation toFieldValueTransformation() {
+                if (expression.getRegexReplacements() != null) {
+                    List<FieldValueTransformation.RegexReplacement> replacements = expression.getRegexReplacements()
+                        .stream()
+                        .map(
+                            replacement -> new FieldValueTransformation.RegexReplacement(
+                                replacement.getRegex().pattern(),
+                                replacement.getReplacement()
+                            )
+                        )
+                        .toList();
+                    return new FieldValueTransformation.RegexReplace(replacements);
+                }
+                if (useLegacyDefaultAlgorithm) {
+                    return new FieldValueTransformation.Hash(FieldValueTransformation.HashAlgorithm.BLAKE2B_256_PERSONALIZED, saltBytes);
+                }
+                if (hashAlgorithm == null) {
+                    return new FieldValueTransformation.Hash(FieldValueTransformation.HashAlgorithm.BLAKE2B_256_SALTED, saltBytes);
+                }
+                if ("SHA-256".equalsIgnoreCase(hashAlgorithm)) {
+                    return new FieldValueTransformation.Hash(FieldValueTransformation.HashAlgorithm.SHA_256, new byte[0]);
+                }
+                if ("SHA-512".equalsIgnoreCase(hashAlgorithm)) {
+                    return new FieldValueTransformation.Hash(FieldValueTransformation.HashAlgorithm.SHA_512, new byte[0]);
+                }
+                throw new IllegalArgumentException(
+                    "Field masking algorithm ["
+                        + hashAlgorithm
+                        + "] is not supported for pluggable data formats; supported algorithms are "
+                        + "[BLAKE2B_256_PERSONALIZED, BLAKE2B_256_SALTED, SHA-256, SHA-512]"
+                );
             }
 
             @Override
