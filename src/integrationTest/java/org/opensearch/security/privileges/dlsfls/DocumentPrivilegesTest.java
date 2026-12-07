@@ -97,7 +97,8 @@ import static org.junit.Assert.fail;
     DocumentPrivilegesTest.IndicesAndAliases_getRestriction.class,
     DocumentPrivilegesTest.IndicesAndAliases_isUnrestricted.class,
     DocumentPrivilegesTest.DataStreams_getRestriction.class,
-    DocumentPrivilegesTest.DlsQuery.class })
+    DocumentPrivilegesTest.DlsQuery.class,
+    DocumentPrivilegesTest.HasAnyRestrictedRules.class })
 public class DocumentPrivilegesTest {
     static NamedXContentRegistry xContentRegistry = new NamedXContentRegistry(
         ImmutableList.of(
@@ -1158,8 +1159,40 @@ public class DocumentPrivilegesTest {
     }
 
     /**
-     * Unit tests for the inner class DocumentPrivileges.DlsQuery
+     * Unit tests for DocumentPrivileges.hasAnyRestrictedRules()
      */
+    public static class HasAnyRestrictedRules {
+        @Test
+        public void hasAnyRestrictedRules() throws Exception {
+            SecurityDynamicConfiguration<RoleV7> roleConfig = TestSecurityConfig.Role.toRolesConfiguration(
+                new TestSecurityConfig.Role("dls_role_a").indexPermissions("*").dls(QueryBuilders.termQuery("dept", "a")).on("index_a*"),
+                new TestSecurityConfig.Role("dls_role_all").indexPermissions("*").dls(QueryBuilders.termQuery("dept", "a")).on("*"),
+                new TestSecurityConfig.Role("non_dls_role_b").indexPermissions("*").on("index_b*"),
+                new TestSecurityConfig.Role("non_dls_role").indexPermissions("*").on("*")
+            );
+            DocumentPrivileges subject = new DocumentPrivileges(
+                new CompiledRoles(roleConfig, FlattenedActionGroups.EMPTY, xContentRegistry, FieldMasking.Config.DEFAULT, false),
+                new TreeMap<>(),
+                xContentRegistry,
+                Settings.builder().put("plugins.security.dfm_empty_overrides_all", true).build()
+            );
+
+            assertTrue("Rule on an index pattern", subject.hasAnyRestrictedRules(ctx("dls_role_a")));
+            assertTrue("Rule on all indices", subject.hasAnyRestrictedRules(ctx("dls_role_all")));
+            assertTrue("Rule of one of several roles", subject.hasAnyRestrictedRules(ctx("dls_role_a", "non_dls_role_b")));
+            assertFalse("No rule", subject.hasAnyRestrictedRules(ctx("non_dls_role_b")));
+            assertFalse(
+                "Unrestricted role on all indices overrides rules",
+                subject.hasAnyRestrictedRules(ctx("dls_role_a", "non_dls_role"))
+            );
+            assertTrue("No mapped roles", subject.hasAnyRestrictedRules(ctx()));
+        }
+
+        private static PrivilegesEvaluationContext ctx(String... roles) {
+            return MockPrivilegeEvaluationContextBuilder.ctx().roles(roles).get();
+        }
+    }
+
     public static class DlsQuery {
         @Test(expected = PrivilegesConfigurationValidationException.class)
         public void invalidQuery() throws Exception {

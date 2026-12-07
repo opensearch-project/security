@@ -142,6 +142,28 @@ public class FieldPrivilegesTest {
             assertTrue("other_field should be allowed", rule.isAllowedAssumingParentsAreAllowed("other_field"));
         }
 
+        @Test
+        public void hasAnyRestrictedRules() throws Exception {
+            SecurityDynamicConfiguration<RoleV7> roleConfig = roleConfig(
+                new TestSecurityConfig.Role("fls_role_1").indexPermissions("*").fls("~excluded_field_a").on("index_a*"),
+                new TestSecurityConfig.Role("fls_role_all").indexPermissions("*").fls("~excluded_field_a").on("*"),
+                new TestSecurityConfig.Role("non_fls_role_b").indexPermissions("*").on("index_b*"),
+                new TestSecurityConfig.Role("non_fls_role").indexPermissions("*").on("*")
+            );
+
+            FieldPrivileges subject = createSubject(roleConfig);
+
+            assertTrue("Rule on an index pattern", subject.hasAnyRestrictedRules(ctx("fls_role_1")));
+            assertTrue("Rule on all indices", subject.hasAnyRestrictedRules(ctx("fls_role_all")));
+            assertTrue("Rule of one of several roles", subject.hasAnyRestrictedRules(ctx("fls_role_1", "non_fls_role_b")));
+            assertFalse("No rule", subject.hasAnyRestrictedRules(ctx("non_fls_role_b")));
+            assertFalse(
+                "Unrestricted role on all indices overrides rules",
+                subject.hasAnyRestrictedRules(ctx("fls_role_1", "non_fls_role"))
+            );
+            assertTrue("No mapped roles", subject.hasAnyRestrictedRules(ctx()));
+        }
+
         static SecurityDynamicConfiguration<RoleV7> roleConfig(TestSecurityConfig.Role... roles) {
             return TestSecurityConfig.Role.toRolesConfiguration(roles);
         }
