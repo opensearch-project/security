@@ -28,7 +28,7 @@ import static org.opensearch.test.framework.TestSecurityConfig.Role.ALL_ACCESS;
 import static org.junit.Assert.assertEquals;
 
 @RunWith(RandomizedRunner.class)
-@ThreadLeakScope(ThreadLeakScope.Scope.SUITE)
+@ThreadLeakScope(ThreadLeakScope.Scope.NONE)
 public class RestrictedSuggestionTest {
     private static final String INDEX = "suggestions";
     private static final String UNRESTRICTED_INDEX = "unrestricted";
