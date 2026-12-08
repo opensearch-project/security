@@ -1042,6 +1042,17 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     }
 
     @Test
+    public void renameAcceptsTrailingSlash() throws Exception {
+        final var oldName = "rename_slash_" + randomAsciiAlphanumOfLength(8);
+        final var newName = oldName + "_2";
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(oldName), internalUserWithPassword(randomAsciiAlphanumOfLength(12))), isCreated());
+            assertThat(client.postJson(renamePath(oldName) + "/", renameBody(newName)), isOk());
+            assertThat(client.get(apiPath(newName)), isOk());
+        }
+    }
+
+    @Test
     public void renameRejectsInvalidRequestsWithoutChangingAnything() throws Exception {
         final var source = "rename_src_" + randomAsciiAlphanumOfLength(8);
         final var taken = "rename_taken_" + randomAsciiAlphanumOfLength(8);
