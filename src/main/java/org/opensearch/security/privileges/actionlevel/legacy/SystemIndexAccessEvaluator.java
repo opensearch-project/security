@@ -336,7 +336,7 @@ public class SystemIndexAccessEvaluator {
      * @return the set of system indices owned by this plugin, empty set if not a plugin user
      */
     private Set<String> getMatchingPluginIndices(User user, Resolved requestedResolved) {
-        if (!user.isPluginUser() || !this.isSystemIndexEnabled) {
+        if (!user.isPluginUser()) {
             return Set.of();
         }
         return SystemIndexRegistry.matchesPluginSystemIndexPattern(
@@ -438,30 +438,27 @@ public class SystemIndexAccessEvaluator {
 
         // the following section should only be run for index actions
         if (user.isPluginUser() && !isClusterPerm(action)) {
-            if (this.isSystemIndexEnabled) {
-                if (containsOnlyPluginSystemIndices) {
-                    // plugin is authorized to perform any actions on its own registered system indices
-                    return PrivilegesEvaluatorResponse.ok();
-                } else {
-                    Set<String> matchingSystemIndices = SystemIndexRegistry.matchesSystemIndexPattern(requestedResolved.getAllIndices());
-                    matchingSystemIndices.removeAll(matchingPluginIndices);
-                    // See if request matches other system indices not belong to the plugin
-                    if (!matchingSystemIndices.isEmpty()) {
-                        if (log.isInfoEnabled()) {
-                            log.info(
-                                "Plugin {} can only perform {} on it's own registered System Indices. System indices from request that match plugin's registered system indices: {}",
-                                user.getName(),
-                                action,
-                                matchingPluginIndices
-                            );
-                        }
-                        return PrivilegesEvaluatorResponse.insufficient("");
-                    }
-                }
-            } else {
-                // no system index protection and request originating from plugin, allow
+            if (containsOnlyPluginSystemIndices) {
+                // plugin is authorized to perform any actions on its own registered system indices
                 return PrivilegesEvaluatorResponse.ok();
             }
+            if (this.isSystemIndexEnabled) {
+                Set<String> matchingSystemIndices = SystemIndexRegistry.matchesSystemIndexPattern(requestedResolved.getAllIndices());
+                matchingSystemIndices.removeAll(matchingPluginIndices);
+                // See if request matches other system indices not belong to the plugin
+                if (!matchingSystemIndices.isEmpty()) {
+                    if (log.isInfoEnabled()) {
+                        log.info(
+                            "Plugin {} can only perform {} on it's own registered System Indices. System indices from request that match plugin's registered system indices: {}",
+                            user.getName(),
+                            action,
+                            matchingPluginIndices
+                        );
+                    }
+                    return PrivilegesEvaluatorResponse.insufficient("");
+                }
+            }
+            // Any other index is decided by the plugin's declared permissions, whether or not system indices are protected.
         }
 
         if (isActionAllowed(action)) {

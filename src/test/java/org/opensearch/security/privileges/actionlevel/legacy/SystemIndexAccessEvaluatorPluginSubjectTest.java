@@ -42,6 +42,7 @@ import org.opensearch.security.user.User;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
@@ -51,7 +52,8 @@ import static org.mockito.Mockito.verify;
 /**
  * Checks when the legacy evaluator keeps realtime gets and the request cache for a plugin subject: only when every
  * requested index is one of the plugin's own system indices, not as {@code _all}, and none of them is the security
- * index or a protected index.
+ * index or a protected index. Also checks that a plugin subject reaches any other index only through its declared
+ * permissions, whether or not system indices are protected.
  */
 public class SystemIndexAccessEvaluatorPluginSubjectTest {
 
@@ -60,6 +62,10 @@ public class SystemIndexAccessEvaluatorPluginSubjectTest {
     private static final String REGULAR_INDEX = "regular-index";
     private static final String SECURITY_INDEX = ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX;
     private static final String GET_ACTION = "indices:data/read/get";
+    private static final String SEARCH_ACTION = "indices:data/read/search";
+    private static final Settings PROTECTION_DISABLED = Settings.builder()
+        .put(ConfigConstants.SECURITY_SYSTEM_INDICES_ENABLED_KEY, false)
+        .build();
 
     private final User pluginUser = new User("plugin:" + PLUGIN);
     private final GetRequest getRequest = mock(GetRequest.class);
@@ -121,6 +127,30 @@ public class SystemIndexAccessEvaluatorPluginSubjectTest {
         verifyRealtimeAndRequestCacheOff();
     }
 
+    @Test
+    public void ownSystemIndexIsAllowedWhenProtectionIsDisabled() {
+        registerPluginIndexPatterns(OWN_INDEX);
+
+        PrivilegesEvaluatorResponse response = evaluateOnce(evaluator(PROTECTION_DISABLED), resolved(OWN_INDEX));
+
+        assertThat(response != null && response.isAllowed(), is(true));
+    }
+
+    @Test
+    public void regularIndexIsLeftToDeclaredPermissionsWhenProtectionIsDisabled() {
+        registerPluginIndexPatterns(OWN_INDEX);
+
+        assertThat(evaluateOnce(evaluator(PROTECTION_DISABLED), resolved(REGULAR_INDEX)), is(nullValue()));
+        assertThat(evaluateOnce(evaluator(PROTECTION_DISABLED), resolved(OWN_INDEX, REGULAR_INDEX)), is(nullValue()));
+    }
+
+    @Test
+    public void regularIndexIsLeftToDeclaredPermissionsWhenProtectionIsEnabled() {
+        registerPluginIndexPatterns(OWN_INDEX);
+
+        assertThat(evaluateOnce(evaluator(Settings.EMPTY), resolved(REGULAR_INDEX)), is(nullValue()));
+    }
+
     private static void registerPluginIndexPatterns(String... patterns) {
         List<SystemIndexDescriptor> descriptors = Arrays.stream(patterns)
             .map(pattern -> new SystemIndexDescriptor(pattern, "test"))
@@ -168,6 +198,24 @@ public class SystemIndexAccessEvaluatorPluginSubjectTest {
             );
             assertThat(response == null || response.isAllowed(), is(true));
         }
+    }
+
+    private PrivilegesEvaluatorResponse evaluateOnce(SystemIndexAccessEvaluator evaluator, Resolved resolved) {
+        IndexNameExpressionResolver resolver = new IndexNameExpressionResolver(new ThreadContext(Settings.EMPTY));
+        PrivilegesEvaluationContext context = new PrivilegesEvaluationContext(
+            pluginUser,
+            ImmutableSet.of(),
+            SEARCH_ACTION,
+            searchRequest,
+            ActionRequestMetadata.empty(),
+            null,
+            resolver,
+            new IndicesRequestResolver(resolver),
+            () -> null,
+            ActionPrivileges.EMPTY,
+            List.of()
+        );
+        return evaluator.evaluate(searchRequest, null, SEARCH_ACTION, resolved, context, ActionPrivileges.EMPTY, pluginUser);
     }
 
     private void verifyRealtimeAndRequestCacheOff() {
