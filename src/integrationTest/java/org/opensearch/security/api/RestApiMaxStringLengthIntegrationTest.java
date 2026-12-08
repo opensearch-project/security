@@ -95,6 +95,10 @@ public class RestApiMaxStringLengthIntegrationTest {
             );
             // A client that saves the whole entity with PUT sends the stored description back.
             assertStatus(admin.putJson(ROLE_PATH, role(stored, "cluster:monitor/health")), 200);
+            final ToXContentObject bulk = (builder, params) -> builder.startObject()
+                .field("string_length_role", role(stored, "cluster:monitor/main"))
+                .endObject();
+            assertStatus(admin.putJson(API + "roles", bulk), 200);
 
             // A new value over the lowered limit is rejected, so the cluster setting took effect.
             final TestRestClient.HttpResponse rejected = admin.patch(ROLE_PATH, patch(replaceOp("/description", newLongValue)));

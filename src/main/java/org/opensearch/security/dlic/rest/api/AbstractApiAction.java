@@ -532,7 +532,6 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
         final SecurityDynamicConfiguration<?> configuration
     ) throws IOException {
         final List<SecurityConfiguration> securityConfigurations = new ArrayList<>(requestContent.size());
-        final JsonNode storedEntities = Utils.convertJsonToJackson(configuration, true);
         for (final var entity : requestContent.properties()) {
             final String entityName = entity.getKey();
             final JsonNode entityContent = entity.getValue();
@@ -548,7 +547,7 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
             }
 
             final var contentValidation = endpointValidator.createRequestContentValidator(entityName)
-                .withOriginalContent(storedEntities.get(entityName))
+                .withOriginalContent(DefaultObjectMapper.objectMapper().valueToTree(configuration.getCEntry(entityName)))
                 .validate(request, entityContent);
             if (contentValidation.isValid() == false) {
                 return ValidationResult.error(contentValidation.status(), contentValidation.errorMessage());
