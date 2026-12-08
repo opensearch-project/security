@@ -34,6 +34,7 @@ import org.opensearch.test.framework.AuditFilters;
 import org.opensearch.test.framework.TestSecurityConfig;
 import org.opensearch.test.framework.TestSecurityConfig.Role;
 import org.opensearch.test.framework.audit.AuditLogsRule;
+import org.opensearch.test.framework.certificate.CertificateData;
 import org.opensearch.test.framework.cluster.ClusterManager;
 import org.opensearch.test.framework.cluster.LocalCluster;
 import org.opensearch.test.framework.cluster.TestRestClient;
@@ -139,6 +140,26 @@ public class WhoAmITests {
 
         // No audit logs generated because `/whoami` is passthrough at Transport Layer, and POST route is not a NamedRoute
         auditLogsRule.assertAuditLogsCount(0, 0);
+    }
+
+    @Test
+    public void testWhoAmIWithAdminCertificate() {
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse response = client.get(WHOAMI_ENDPOINT);
+            assertThat(response.getStatusCode(), equalTo(HttpStatus.SC_OK));
+            assertTrue(response.getBooleanFromJsonBody("/is_admin"));
+        }
+    }
+
+    @Test
+    public void testWhoAmIWithNonAdminCertificateDoesNotRequireLogin() {
+        // Only a SuperAdmin certificate is authenticated on whoami. Any other certificate still skips authentication.
+        CertificateData userCertificate = cluster.getTestCertificates().issueUserCertificate("client", "not_an_admin");
+        try (TestRestClient client = cluster.getRestClient(userCertificate)) {
+            TestRestClient.HttpResponse response = client.get(WHOAMI_ENDPOINT);
+            assertThat(response.getStatusCode(), equalTo(HttpStatus.SC_OK));
+            assertFalse(response.getBooleanFromJsonBody("/is_admin"));
+        }
     }
 
     @Test

@@ -227,15 +227,11 @@ public class SecurityRestFilter {
             if (user != null) {
                 auditLog.logSucceededLogin(user.getName(), false, intiatingUser, filteredRequestChannel);
             }
-            // whoami and health skip authentication, so a SuperAdmin certificate does not produce a user for them.
-            // Check the certificate itself so that SuperAdmin is never subject to the allowlist.
-            if (!(user == null && requestHasSuperAdminCertificate(adminDNs))) {
-                final Optional<SecurityResponse> deniedResponse = allowlistingSettings.checkRequestIsAllowed(requestChannel);
+            final Optional<SecurityResponse> deniedResponse = allowlistingSettings.checkRequestIsAllowed(requestChannel);
 
-                if (deniedResponse.isPresent()) {
-                    channel.sendResponse(deniedResponse.get().asRestResponse());
-                    return;
-                }
+            if (deniedResponse.isPresent()) {
+                channel.sendResponse(deniedResponse.get().asRestResponse());
+                return;
             }
 
             authorizeRequest(delegate, filteredRequestChannel, user);
@@ -290,15 +286,6 @@ public class SecurityRestFilter {
      */
     boolean userIsSuperAdmin(User user, AdminDNs adminDNs) {
         return user != null && adminDNs.isAdmin(user);
-    }
-
-    /**
-     * Checks if the request was made with a SuperAdmin certificate. Unlike {@link #userIsSuperAdmin}, this does not need an
-     * authenticated user, so it also covers requests that skip authentication, such as whoami and health.
-     */
-    boolean requestHasSuperAdminCertificate(AdminDNs adminDNs) {
-        final String sslPrincipal = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
-        return adminDNs.isAdminDN(sslPrincipal);
     }
 
     /**
@@ -413,7 +400,8 @@ public class SecurityRestFilter {
             return;
         }
 
-        if (!SecurityRestUtils.shouldSkipAuthentication(requestChannel)) {
+        // A SuperAdmin certificate is always recognized, including on endpoints that skip authentication (whoami, health)
+        if (!SecurityRestUtils.shouldSkipAuthentication(requestChannel) || registry.hasSuperAdminCertificate()) {
             if (!registry.authenticate(requestChannel)) {
                 // another roundtrip
                 org.apache.logging.log4j.ThreadContext.remove("user");
