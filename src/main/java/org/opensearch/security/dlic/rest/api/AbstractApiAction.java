@@ -48,6 +48,7 @@ import org.opensearch.rest.RestChannel;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.RestRequest.Method;
 import org.opensearch.rest.RestRequestFilter;
+import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.action.configupdate.ConfigUpdateAction;
 import org.opensearch.security.action.configupdate.ConfigUpdateRequest;
 import org.opensearch.security.action.configupdate.ConfigUpdateResponse;
@@ -616,7 +617,7 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
     ) throws IOException {
         return loadConfiguration(getConfigType(), false, false).map(
             configuration -> endpointValidator.createRequestContentValidator()
-                .withOriginalContent(Utils.convertJsonToJackson(configuration, true).get(entityName))
+                .withOriginalContent(DefaultObjectMapper.objectMapper().valueToTree(configuration.getCEntry(entityName)))
                 .validate(request)
                 .map(content -> ValidationResult.success(SecurityConfiguration.of(content, entityName, configuration)))
         );
