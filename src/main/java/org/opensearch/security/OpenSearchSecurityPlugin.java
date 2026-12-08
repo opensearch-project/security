@@ -182,6 +182,7 @@ import org.opensearch.security.configuration.Salt;
 import org.opensearch.security.configuration.SecurityConfigVersionHandler;
 import org.opensearch.security.configuration.SecurityFlsDlsIndexSearcherWrapper;
 import org.opensearch.security.dlic.rest.api.Endpoint;
+import org.opensearch.security.dlic.rest.api.RegisteredActions;
 import org.opensearch.security.dlic.rest.api.SecurityRestApiActions;
 import org.opensearch.security.dlic.rest.api.ssl.CertificatesActionType;
 import org.opensearch.security.dlic.rest.api.ssl.TransportCertificatesInfoNodesAction;
@@ -328,6 +329,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     private volatile ConfigurationRepository cr;
     private volatile ApiTokenRepository apiTokenRepository;
     private final RolePermissionValidator rolePermissionValidator = new RolePermissionValidator();
+    private final RegisteredActions registeredActions = new RegisteredActions();
     private volatile AdminDNs adminDns;
     private volatile ClusterService cs;
     private volatile AtomicReference<DiscoveryNode> localNode = new AtomicReference<>();
@@ -1062,7 +1064,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                         rsIndexHandler,
                         resourcePluginInfo,
                         apiTokenRepository,
-                        rolePermissionValidator
+                        rolePermissionValidator,
+                        registeredActions
                     )
                 );
 
@@ -1693,7 +1696,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         this.roleMapper = roleMapper;
         // Secure settings are only readable during node construction, so the keystore keys are loaded here.
         final OnBehalfOfKeys oboKeystoreKeys = OnBehalfOfKeys.load(settings, configPath);
-        tokenManager = new SecurityTokenManager(cs, threadPool, userService, roleMapper, oboKeystoreKeys);
+        tokenManager = new SecurityTokenManager(cs, threadPool, roleMapper, oboKeystoreKeys);
         apiTokenRepository = new ApiTokenRepository(localClient, clusterService);
 
         PrivilegesConfiguration privilegesConfiguration = new PrivilegesConfiguration(
@@ -1863,6 +1866,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         components.add(passwordHasher);
         components.add(apiTokenRepository);
         components.add(rolePermissionValidator);
+        components.add(registeredActions);
 
         components.add(sslSettingsManager);
         if (isSslCertReloadEnabled(settings) && sslCertificatesHotReloadEnabled(settings)) {

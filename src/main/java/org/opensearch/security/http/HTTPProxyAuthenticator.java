@@ -79,7 +79,10 @@ public class HTTPProxyAuthenticator implements HTTPAuthenticator {
         // A proxy user header is supplied by an external caller and must not be able to assert an
         // internal principal (the 'plugin:' runtime identity or the 'token:' API-token identity).
         if (requestUserHeader.map(User::hasReservedPrefix).orElse(false)) {
-            log.warn("Rejecting proxy authentication: user header uses a reserved internal identity prefix");
+            log.warn(
+                "Rejecting proxy authentication: user header uses the reserved internal identity prefix '{}'",
+                User.getReservedPrefix(requestUserHeader.get())
+            );
             return AuthCredentials.rejected(requestUserHeader.get(), AuthenticationFailureReason.RESERVED_SUBJECT_PREFIX);
         }
 

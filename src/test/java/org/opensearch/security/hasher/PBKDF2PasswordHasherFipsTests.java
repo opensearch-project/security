@@ -12,7 +12,9 @@
 package org.opensearch.security.hasher;
 
 import org.junit.Test;
-import org.bouncycastle.crypto.fips.FipsUnapprovedOperationError;
+
+import org.opensearch.OpenSearchSecurityException;
+import org.opensearch.core.rest.RestStatus;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -24,15 +26,34 @@ import static org.junit.Assert.assertThrows;
  */
 public class PBKDF2PasswordHasherFipsTests extends PBKDF2PasswordHasherTests {
 
+    private static final String PASSWORD_BELOW_FIPS_MINIMUM = "short";
+
     @Override
     protected String getPassword() {
         return "notarealpassword";
     }
 
+    /**
+     * Setting a password below the FIPS floor through the REST API is rejected as a bad request instead of throwing the
+     * BouncyCastle error, which stopped the node.
+     */
     @Test
-    public void shouldThrowExceptionForWeakPassword() {
-        var hasher = new PBKDF2PasswordHasher("SHA512", 10000, 512);
-        assertThrows(FipsUnapprovedOperationError.class, () -> hasher.hash("test".toCharArray()));
+    public void shouldRejectHashForPasswordBelowFipsMinimum() {
+        final OpenSearchSecurityException exception = assertThrows(
+            OpenSearchSecurityException.class,
+            () -> passwordHasher.hash(PASSWORD_BELOW_FIPS_MINIMUM.toCharArray())
+        );
+
+        assertThat(exception.status(), is(RestStatus.BAD_REQUEST));
+    }
+
+    @Test
+    public void shouldCleanupRejectedPasswordBelowFipsMinimum() {
+        final char[] passwordAsChar = PASSWORD_BELOW_FIPS_MINIMUM.toCharArray();
+
+        assertThrows(OpenSearchSecurityException.class, () -> passwordHasher.hash(passwordAsChar));
+
+        assertThat(new String(passwordAsChar), is("\0".repeat(PASSWORD_BELOW_FIPS_MINIMUM.length())));
     }
 
     /**
@@ -42,6 +63,6 @@ public class PBKDF2PasswordHasherFipsTests extends PBKDF2PasswordHasherTests {
     @Test
     public void shouldFailCheckForPasswordBelowFipsMinimum() {
         final String hash = passwordHasher.hash(getPassword().toCharArray());
-        assertThat(passwordHasher.check("short".toCharArray(), hash), is(false));
+        assertThat(passwordHasher.check(PASSWORD_BELOW_FIPS_MINIMUM.toCharArray(), hash), is(false));
     }
 }

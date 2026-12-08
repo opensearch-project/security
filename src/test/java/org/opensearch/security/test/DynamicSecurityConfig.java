@@ -26,14 +26,21 @@
 
 package org.opensearch.security.test;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.WriteRequest.RefreshPolicy;
+import org.opensearch.core.common.bytes.BytesArray;
+import org.opensearch.core.common.bytes.BytesReference;
+import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.test.helper.file.FileHelper;
+
+import tools.jackson.databind.JsonNode;
 
 public class DynamicSecurityConfig {
 
@@ -49,6 +56,7 @@ public class DynamicSecurityConfig {
     private String securityAudit = "audit.yml";
     private String securityConfigAsYamlString = null;
     private String legacyConfigFolder = "";
+    private String privilegesEvaluationType = null;
 
     public String getSecurityIndexName() {
         return securityIndexName;
@@ -66,6 +74,11 @@ public class DynamicSecurityConfig {
 
     public DynamicSecurityConfig setConfigAsYamlString(String securityConfigAsYamlString) {
         this.securityConfigAsYamlString = securityConfigAsYamlString;
+        return this;
+    }
+
+    public DynamicSecurityConfig setPrivilegesEvaluationType(String privilegesEvaluationType) {
+        this.privilegesEvaluationType = privilegesEvaluationType;
         return this;
     }
 
@@ -113,12 +126,7 @@ public class DynamicSecurityConfig {
         ret.add(
             new IndexRequest(securityIndexName).id(CType.CONFIG.toLCString())
                 .setRefreshPolicy(RefreshPolicy.IMMEDIATE)
-                .source(
-                    CType.CONFIG.toLCString(),
-                    securityConfigAsYamlString == null
-                        ? FileHelper.readYamlContent(prefix + securityConfig)
-                        : FileHelper.readYamlContentFromString(securityConfigAsYamlString)
-                )
+                .source(CType.CONFIG.toLCString(), withPrivilegesEvaluationType(readConfig(prefix)))
         );
 
         ret.add(
@@ -180,6 +188,25 @@ public class DynamicSecurityConfig {
         }
 
         return Collections.unmodifiableList(ret);
+    }
+
+    private BytesReference readConfig(String prefix) {
+        return securityConfigAsYamlString == null
+            ? FileHelper.readYamlContent(prefix + securityConfig)
+            : FileHelper.readYamlContentFromString(securityConfigAsYamlString);
+    }
+
+    private BytesReference withPrivilegesEvaluationType(BytesReference configJson) {
+        if (privilegesEvaluationType == null) {
+            return configJson;
+        }
+        try {
+            JsonNode root = DefaultObjectMapper.readTree(configJson.utf8ToString());
+            root.withObject("/config/dynamic").put("privileges_evaluation_type", privilegesEvaluationType);
+            return new BytesArray(DefaultObjectMapper.writeValueAsString(root, false));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to inject privileges_evaluation_type into security config", e);
+        }
     }
 
 }

@@ -27,6 +27,8 @@ import org.opensearch.security.util.FakeRestRequest;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.opensearch.security.auth.http.jwt.keybyoidc.TestJwts.create;
+import static org.opensearch.security.auth.http.jwt.keybyoidc.TestJwts.createSigned;
 
 public class HTTPJwtKeyByOpenIdConnectAuthenticatorTest {
 
@@ -502,6 +504,89 @@ public class HTTPJwtKeyByOpenIdConnectAuthenticatorTest {
         assertThat(creds.getAttributes().get("attr.jwt.aud"), is("[\"" + TestJwts.TEST_AUDIENCE + "\"]"));
         assertThat(creds.getBackendRoles().size(), is(0));
         assertThat(creds.getAttributes().size(), is(4));
+    }
+
+    @Test
+    public void testRequireExpClaimRejectsTokenWithoutExp() {
+        Settings settings = Settings.builder()
+            .put("openid_connect_url", mockIdpServer.getDiscoverUri())
+            .putList("required_claims", "exp")
+            .build();
+
+        AuthCredentials creds = new HTTPJwtKeyByOpenIdConnectAuthenticator(settings, null).extractCredentials(
+            new FakeRestRequest(ImmutableMap.of("Authorization", TestJwts.MC_COY_SIGNED_OCT_1), new HashMap<>()).asSecurityRequest(),
+            null
+        );
+
+        Assert.assertNull(creds);
+    }
+
+    @Test
+    public void testRequireNbfClaimRejectsTokenWithoutNbf() {
+        Settings settings = Settings.builder()
+            .put("openid_connect_url", mockIdpServer.getDiscoverUri())
+            .putList("required_claims", "nbf")
+            .build();
+
+        AuthCredentials creds = new HTTPJwtKeyByOpenIdConnectAuthenticator(settings, null).extractCredentials(
+            new FakeRestRequest(ImmutableMap.of("Authorization", TestJwts.MC_COY_WITH_EXP_ONLY_SIGNED_OCT_1), new HashMap<>())
+                .asSecurityRequest(),
+            null
+        );
+
+        Assert.assertNull(creds);
+    }
+
+    @Test
+    public void testRequireExpAndNbfClaimsAcceptsTokenWithBoth() {
+        Settings settings = Settings.builder()
+            .put("openid_connect_url", mockIdpServer.getDiscoverUri())
+            .putList("required_claims", "exp", "nbf")
+            .build();
+
+        AuthCredentials creds = new HTTPJwtKeyByOpenIdConnectAuthenticator(settings, null).extractCredentials(
+            new FakeRestRequest(ImmutableMap.of("Authorization", TestJwts.MC_COY_WITH_EXP_AND_NBF_SIGNED_OCT_1), new HashMap<>())
+                .asSecurityRequest(),
+            null
+        );
+
+        Assert.assertNotNull(creds);
+        assertThat(creds.getUsername(), is(TestJwts.MCCOY_SUBJECT));
+    }
+
+    @Test
+    public void testRequiredClaimsRejectsNullValuedExp() {
+        Settings settings = Settings.builder()
+            .put("openid_connect_url", mockIdpServer.getDiscoverUri())
+            .putList("required_claims", "exp")
+            .build();
+        String token = TestJwts.createSignedWithRawPayload("{\"sub\":\"Leonard McCoy\",\"exp\":null}", TestJwk.OCT_1);
+
+        AuthCredentials creds = new HTTPJwtKeyByOpenIdConnectAuthenticator(settings, null).extractCredentials(
+            new FakeRestRequest(ImmutableMap.of("Authorization", token), new HashMap<>()).asSecurityRequest(),
+            null
+        );
+
+        Assert.assertNull(creds);
+    }
+
+    @Test
+    public void forbiddenSubjectIsRejected() throws Exception {
+        Settings settings = Settings.builder()
+            .put("openid_connect_url", mockIdpServer.getDiscoverUri())
+            .putList("forbidden_subjects", "forbidden_subject")
+            .build();
+        final var jwtAuth = new HTTPJwtKeyByOpenIdConnectAuthenticator(settings, null);
+        final var forbiddenSubjectJwt = createSigned(create("forbidden_subject", null, null), TestJwk.OCT_1);
+        final var credentials = jwtAuth.extractCredentials(
+            new FakeRestRequest(ImmutableMap.of("Authorization", "Bearer " + forbiddenSubjectJwt), new HashMap<>()).asSecurityRequest(),
+            null
+        );
+        Assert.assertNotNull(credentials);
+        Assert.assertTrue(credentials.isRejected());
+        Assert.assertFalse(credentials.isComplete());
+        assertThat(credentials.getAttemptedPrincipal(), is("forbidden_subject"));
+        assertThat(credentials.getFailureReason(), is(AuthenticationFailureReason.FORBIDDEN_SUBJECT));
     }
 
 }

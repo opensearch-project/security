@@ -58,7 +58,7 @@ plugins {
     id 'idea'
     id 'jacoco'
     id 'maven-publish'
-    id 'com.diffplug.spotless' version '8.11.0'
+    id 'com.diffplug.spotless' version '8.12.0'
     id 'checkstyle'
     id 'com.netflix.nebula.ospackage' version "11.11.2"
     id "org.gradle.test-retry" version "1.6.6"
@@ -69,7 +69,7 @@ plugins {
 
 allprojects {
     group = "org.opensearch"
-    version = opensearch_build
+    version = rootProject.ext.opensearch_build
 
     ext {
         isFipsModeEnabled = FipsBuildParams::isFipsModeEnabled
@@ -569,7 +569,7 @@ subprojects {
         dependencies {
             testImplementation 'org.hamcrest:hamcrest:2.2'
             testImplementation 'junit:junit:4.13.2'
-            testImplementation "org.opensearch:opensearch:${opensearch_version}"
+            testImplementation "org.opensearch:opensearch:${rootProject.ext.opensearch_version}"
             testImplementation "org.mockito:mockito-core:5.24.0"
         }
 
@@ -611,9 +611,10 @@ allprojects {
 
     afterEvaluate {
         if (project.configurations.findByName('integrationTestImplementation')) {
+            def openSearchVersion = rootProject.ext.opensearch_version
             dependencies {
                 integrationTestImplementation 'junit:junit:4.13.2'
-                integrationTestImplementation("org.opensearch.plugin:reindex-client:${opensearch_version}") {
+                integrationTestImplementation("org.opensearch.plugin:reindex-client:${openSearchVersion}") {
                     exclude(group: 'org.slf4j', module: 'slf4j-api')
                 }
                 integrationTestImplementation "org.opensearch:protobufs:${versions.opensearchprotobufs}"
@@ -624,8 +625,8 @@ allprojects {
                     // Netty and the other gRPC modules come with core and arrow-flight-rpc; its own Netty 4.1 dependencies would conflict.
                     transitive = false
                 }
-                integrationTestImplementation "org.opensearch.plugin:transport-grpc:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:percolator-client:${opensearch_version}"
+                integrationTestImplementation "org.opensearch.plugin:transport-grpc:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:percolator-client:${openSearchVersion}"
                 integrationTestImplementation 'commons-io:commons-io:2.22.0'
                 integrationTestImplementation "org.apache.logging.log4j:log4j-core:${versions.log4j}"
                 integrationTestImplementation "org.apache.logging.log4j:log4j-jul:${versions.log4j}"
@@ -638,17 +639,17 @@ allprojects {
                     exclude(group: 'org.hamcrest', module: 'hamcrest')
                 }
                 integrationTestImplementation 'com.unboundid:unboundid-ldapsdk:4.0.14'
-                integrationTestImplementation "org.opensearch.plugin:mapper-size:${opensearch_version}"
+                integrationTestImplementation "org.opensearch.plugin:mapper-size:${openSearchVersion}"
                 integrationTestImplementation "org.apache.httpcomponents:httpclient-cache:4.5.14"
                 integrationTestImplementation "org.apache.httpcomponents:httpclient:4.5.14"
                 integrationTestImplementation "org.apache.httpcomponents:fluent-hc:4.5.14"
                 integrationTestImplementation "org.apache.httpcomponents:httpcore:4.4.16"
                 integrationTestImplementation "org.apache.httpcomponents:httpasyncclient:4.1.5"
                 integrationTestImplementation "org.mockito:mockito-core:5.24.0"
-                integrationTestImplementation "org.opensearch:opensearch:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:transport-netty4-client:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:aggs-matrix-stats-client:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:parent-join-client:${opensearch_version}"
+                integrationTestImplementation "org.opensearch:opensearch:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:transport-netty4-client:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:aggs-matrix-stats-client:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:parent-join-client:${openSearchVersion}"
                 integrationTestImplementation "com.password4j:password4j:${versions.password4j}"
                 integrationTestImplementation libs.google.guava
                 integrationTestImplementation "org.apache.commons:commons-lang3:${versions.commonslang}"
@@ -839,7 +840,7 @@ dependencies {
     testImplementation 'com.unboundid:unboundid-ldapsdk:4.0.14'
     testImplementation 'org.apache.httpcomponents:fluent-hc:4.5.14'
     testImplementation "org.apache.httpcomponents.client5:httpclient5-fluent:${versions.httpclient5}"
-    testImplementation "com.google.re2j:re2j:1.8"
+    testImplementation "com.google.re2j:re2j:1.9"
     testImplementation "org.apache.kafka:kafka_2.13:${kafka_version}"
     testImplementation "org.apache.kafka:kafka-server:${kafka_version}"
     testImplementation "org.apache.kafka:kafka-server-common:${kafka_version}"
@@ -855,7 +856,7 @@ dependencies {
     testImplementation "org.apache.kafka:kafka-test-common-internal-api:${kafka_version}"
     testImplementation "org.apache.kafka:kafka-transaction-coordinator:${kafka_version}"
     testImplementation 'commons-validator:commons-validator:1.11.0'
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
     testImplementation 'org.junit.jupiter:junit-jupiter-api:5.14.4'
     testImplementation('org.awaitility:awaitility:4.3.0') {
         exclude(group: 'org.hamcrest', module: 'hamcrest')

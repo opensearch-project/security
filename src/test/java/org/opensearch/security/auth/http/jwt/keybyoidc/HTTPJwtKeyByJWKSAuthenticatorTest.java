@@ -11,6 +11,8 @@
 
 package org.opensearch.security.auth.http.jwt.keybyoidc;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -25,14 +27,20 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.opensearch.common.settings.Settings;
+import org.opensearch.security.auth.AuthenticationFailureReason;
 import org.opensearch.security.auth.http.jwt.keybyjwks.HTTPJwtKeyByJWKSAuthenticator;
 import org.opensearch.security.user.AuthCredentials;
 import org.opensearch.security.util.FakeRestRequest;
 
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.jwk.JWK;
+import com.nimbusds.jose.jwk.OctetSequenceKey;
 import org.mockito.ArgumentCaptor;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.opensearch.security.auth.http.jwt.keybyoidc.TestJwts.create;
+import static org.opensearch.security.auth.http.jwt.keybyoidc.TestJwts.createSigned;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -253,6 +261,74 @@ public class HTTPJwtKeyByJWKSAuthenticatorTest {
 
         Assert.assertNotNull(jwtAuth);
         assertThat(jwtAuth.getType(), is("jwt"));
+    }
+
+    @Test
+    public void testRequireExpClaimRejectsTokenWithoutExp() throws Exception {
+        MockJwksServer mockJwksServer = new MockJwksServer(TestJwk.Jwks.ALL);
+        try {
+            Settings settings = Settings.builder().put("jwks_uri", mockJwksServer.getJwksUri()).putList("required_claims", "exp").build();
+
+            AuthCredentials creds = extractWithJwksAuthenticator(
+                new HTTPJwtKeyByJWKSAuthenticator(settings, null),
+                TestJwts.MC_COY_SIGNED_RSA_1
+            );
+
+            Assert.assertNull(creds);
+        } finally {
+            try {
+                mockJwksServer.close();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    @Test
+    public void testRequireExpAndNbfClaimsAcceptsTokenWithBoth() throws Exception {
+        MockJwksServer mockJwksServer = new MockJwksServer(TestJwk.Jwks.ALL);
+        try {
+            Settings settings = Settings.builder()
+                .put("jwks_uri", mockJwksServer.getJwksUri())
+                .putList("required_claims", "exp", "nbf")
+                .build();
+
+            AuthCredentials creds = extractWithJwksAuthenticator(
+                new HTTPJwtKeyByJWKSAuthenticator(settings, null),
+                TestJwts.MC_COY_WITH_EXP_AND_NBF_SIGNED_RSA_1
+            );
+
+            Assert.assertNotNull(creds);
+            assertThat(creds.getUsername(), is(TestJwts.MCCOY_SUBJECT));
+        } finally {
+            try {
+                mockJwksServer.close();
+            } catch (Exception ignored) {}
+        }
+    }
+
+    @Test
+    public void testStaticFallbackAppliesRequireExpClaim() {
+        // Without jwks_uri the authenticator delegates to HTTPJwtAuthenticator; the setting must reach it
+        byte[] secret = "0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+        JWK staticKey = new OctetSequenceKey.Builder(secret).algorithm(JWSAlgorithm.HS256).build();
+        Settings settings = Settings.builder()
+            .put("signing_key", Base64.getEncoder().encodeToString(secret))
+            .putList("required_claims", "exp")
+            .build();
+        HTTPJwtKeyByJWKSAuthenticator jwtAuth = new HTTPJwtKeyByJWKSAuthenticator(settings, null);
+
+        AuthCredentials withExp = extractWithJwksAuthenticator(jwtAuth, TestJwts.createSigned(TestJwts.MC_COY_WITH_EXP_ONLY, staticKey));
+        Assert.assertNotNull(withExp);
+        assertThat(withExp.getUsername(), is(TestJwts.MCCOY_SUBJECT));
+
+        AuthCredentials withoutExp = extractWithJwksAuthenticator(jwtAuth, TestJwts.createSigned(TestJwts.MC_COY, staticKey));
+        Assert.assertNull(withoutExp);
+    }
+
+    private static AuthCredentials extractWithJwksAuthenticator(HTTPJwtKeyByJWKSAuthenticator jwtAuth, String token) {
+        return jwtAuth.extractCredentials(
+            new FakeRestRequest(ImmutableMap.of("Authorization", token), new HashMap<>()).asSecurityRequest(),
+            null
+        );
     }
 
     @Test
@@ -722,6 +798,49 @@ public class HTTPJwtKeyByJWKSAuthenticatorTest {
             assertThat(mockJwksServer.jwksRequests.get(), is(1));
         } finally {
             mockJwksServer.close();
+        }
+    }
+
+    @Test
+    public void forbiddenSubjectIsRejected() throws Exception {
+        try (final var mockJwksServer = new CountingMockJwksServer()) {
+            Settings settings = Settings.builder()
+                .put("jwks_uri", mockJwksServer.getJwksUri())
+                .putList("forbidden_subjects", "forbidden_subject")
+
+                .build();
+
+            final var jwtAuth = new HTTPJwtKeyByJWKSAuthenticator(settings, null);
+            final var forbiddenSubjectJwt = createSigned(create("forbidden_subject", null, null), TestJwk.RSA_1);
+            final var credentials = jwtAuth.extractCredentials(
+                new FakeRestRequest(ImmutableMap.of("Authorization", forbiddenSubjectJwt), new HashMap<>()).asSecurityRequest(),
+                null
+            );
+            Assert.assertNotNull(credentials);
+            Assert.assertTrue(credentials.isRejected());
+            Assert.assertFalse(credentials.isComplete());
+            assertThat(credentials.getAttemptedPrincipal(), is("forbidden_subject"));
+            assertThat(credentials.getFailureReason(), is(AuthenticationFailureReason.FORBIDDEN_SUBJECT));
+        }
+    }
+
+    @Test
+    public void reservedPluginSubjectIsRejected() throws Exception {
+        try (final var mockJwksServer = new CountingMockJwksServer()) {
+            Settings settings = Settings.builder().put("jwks_uri", mockJwksServer.getJwksUri()).build();
+
+            final var jwtAuth = new HTTPJwtKeyByJWKSAuthenticator(settings, null);
+            final var pluginJwt = createSigned(create("plugin:org.opensearch.example.Plugin", null, null), TestJwk.RSA_1);
+            final var credentials = jwtAuth.extractCredentials(
+                new FakeRestRequest(ImmutableMap.of("Authorization", pluginJwt), new HashMap<>()).asSecurityRequest(),
+                null
+            );
+
+            Assert.assertNotNull(credentials);
+            Assert.assertTrue(credentials.isRejected());
+            Assert.assertFalse(credentials.isComplete());
+            assertThat(credentials.getAttemptedPrincipal(), is("plugin:org.opensearch.example.Plugin"));
+            assertThat(credentials.getFailureReason(), is(AuthenticationFailureReason.RESERVED_SUBJECT_PREFIX));
         }
     }
 

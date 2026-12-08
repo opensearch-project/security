@@ -53,7 +53,7 @@ buildscript {
     }
 
     dependencies {
-        classpath "org.opensearch.gradle:build-tools:${opensearch_version}"
+        classpath "org.opensearch.gradle:build-tools:${rootProject.ext.opensearch_version}"
     }
 }
 
@@ -75,9 +75,9 @@ configurations.all {
 
 dependencies {
     testImplementation "com.google.guava:guava:${versions.guava}"
-    testImplementation "org.opensearch.test:framework:${opensearch_version}"
+    testImplementation "org.opensearch.test:framework:${rootProject.ext.opensearch_version}"
     testImplementation "org.apache.logging.log4j:log4j-core:${versions.log4j}"
-    testImplementation "org.opensearch:common-utils:${common_utils_version}"
+    testImplementation "org.opensearch:common-utils:${rootProject.ext.common_utils_version}"
     testImplementation "tools.jackson.core:jackson-databind:${versions.jackson3_databind}"
     testImplementation "com.fasterxml.jackson.core:jackson-annotations:${versions.jackson_annotations}"
 
