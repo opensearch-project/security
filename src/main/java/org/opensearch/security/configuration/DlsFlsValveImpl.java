@@ -75,6 +75,8 @@ import org.opensearch.search.aggregations.bucket.terms.TermsAggregationBuilder;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.internal.SearchContext;
 import org.opensearch.search.query.QuerySearchResult;
+import org.opensearch.search.suggest.phrase.PhraseSuggestionBuilder;
+import org.opensearch.search.suggest.term.TermSuggestionBuilder;
 import org.opensearch.security.OpenSearchSecurityPlugin;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.resolver.IndexResolverReplacer;
@@ -164,6 +166,19 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
             return true;
         }
 
+        EvaluatedDlsFlsConfig filteredDlsFlsConfig = evaluatedDlsFlsConfig.filter(resolved);
+
+        if (!filteredDlsFlsConfig.isEmpty() && request instanceof SearchRequest && containsVocabularySuggestion((SearchRequest) request)) {
+            // These suggesters use index-wide terms and statistics.
+            listener.onFailure(
+                new OpenSearchSecurityException(
+                    "Term and phrase suggestions are not supported when DLS, FLS, or field masking is activated",
+                    RestStatus.FORBIDDEN
+                )
+            );
+            return false;
+        }
+
         if (threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null) {
             if (log.isDebugEnabled()) {
                 log.debug("DLS is already done for: " + threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE));
@@ -171,8 +186,6 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
             return true;
         }
-
-        EvaluatedDlsFlsConfig filteredDlsFlsConfig = evaluatedDlsFlsConfig.filter(resolved);
 
         boolean doFilterLevelDls;
 
@@ -365,6 +378,18 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         } else {
             return true;
         }
+    }
+
+    private static boolean containsVocabularySuggestion(SearchRequest searchRequest) {
+        SearchSourceBuilder source = searchRequest.source();
+        if (source == null || source.suggest() == null) {
+            return false;
+        }
+        return source.suggest()
+            .getSuggestions()
+            .values()
+            .stream()
+            .anyMatch(suggestion -> suggestion instanceof TermSuggestionBuilder || suggestion instanceof PhraseSuggestionBuilder);
     }
 
     /**
