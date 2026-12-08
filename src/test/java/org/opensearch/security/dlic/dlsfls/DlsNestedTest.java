@@ -25,6 +25,7 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
+import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
 
@@ -103,16 +104,10 @@ public class DlsNestedTest extends AbstractDlsFlsTest {
 
     @Test
     public void testNestedQueryWhenDlsIsAppliedToReader() throws Exception {
-        setup();
+        setup(Settings.builder().put(ConfigConstants.SECURITY_DLS_MODE, "lucene_level").build());
 
-        // A suggester makes DLS apply at the Lucene reader level instead of rewriting the query.
-        // The nested documents of allowed parents must stay visible there as well.
-        String query = "{"
-            + "  \"query\": "
-            + NESTED_QUERY
-            + ","
-            + "  \"suggest\": {\"s\": {\"text\": \"b\", \"term\": {\"field\": \"owner\"}}}"
-            + "}";
+        // The nested documents of allowed parents must stay visible at the Lucene reader level.
+        String query = "{\"query\":" + NESTED_QUERY + "}";
 
         HttpResponse res = rh.executePostRequest("/deals/_search", query, encodeBasicHeader("dept_manager", "password"));
         assertThat(res.getBody(), res.getStatusCode(), is(HttpStatus.SC_OK));

@@ -302,14 +302,8 @@ public class FlsDlsTestMulti extends AbstractDlsFlsTest {
         );
         Assert.assertTrue(res.getBody().contains("thesuggestion"));
 
-        assertThat(
-            HttpStatus.SC_OK,
-            is(
-                (res = rh.executePostRequest("/deals/_search?pretty", query, encodeBasicHeader("dept_manager_multi", "password")))
-                    .getStatusCode()
-            )
-        );
-        Assert.assertTrue(res.getBody().contains("thesuggestion"));
+        res = rh.executePostRequest("/deals/_search?pretty", query, encodeBasicHeader("dept_manager_multi", "password"));
+        assertThat(res.getStatusCode(), is(HttpStatus.SC_FORBIDDEN));
     }
 
     @Test
@@ -337,14 +331,8 @@ public class FlsDlsTestMulti extends AbstractDlsFlsTest {
         );
         Assert.assertTrue(res.getBody().contains("thesuggestion"));
 
-        assertThat(
-            HttpStatus.SC_OK,
-            is(
-                (res = rh.executePostRequest("/deals/_search?pretty", query, encodeBasicHeader("dept_manager_multi", "password")))
-                    .getStatusCode()
-            )
-        );
-        Assert.assertTrue(res.getBody().contains("thesuggestion"));
+        res = rh.executePostRequest("/deals/_search?pretty", query, encodeBasicHeader("dept_manager_multi", "password"));
+        assertThat(res.getStatusCode(), is(HttpStatus.SC_FORBIDDEN));
     }
 
 }
