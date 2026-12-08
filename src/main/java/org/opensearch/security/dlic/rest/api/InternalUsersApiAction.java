@@ -51,12 +51,10 @@ import org.opensearch.transport.client.Client;
 
 import tools.jackson.databind.node.ObjectNode;
 
-import static org.opensearch.security.dlic.rest.api.Responses.badRequest;
 import static org.opensearch.security.dlic.rest.api.Responses.badRequestMessage;
 import static org.opensearch.security.dlic.rest.api.Responses.conflictMessage;
 import static org.opensearch.security.dlic.rest.api.Responses.forbiddenMessage;
 import static org.opensearch.security.dlic.rest.api.Responses.internalServerError;
-import static org.opensearch.security.dlic.rest.api.Responses.methodNotImplementedMessage;
 import static org.opensearch.security.dlic.rest.api.Responses.ok;
 import static org.opensearch.security.dlic.rest.api.Responses.payload;
 import static org.opensearch.security.dlic.rest.api.Responses.response;
@@ -85,14 +83,12 @@ public class InternalUsersApiAction extends AbstractApiAction {
         ImmutableList.of(
             new Route(Method.GET, "/user/{name}"),
             new Route(Method.GET, "/user"),
-            new Route(Method.POST, "/user/{name}/authtoken"),
             new Route(Method.DELETE, "/user/{name}"),
             new Route(Method.PUT, "/user/{name}"),
 
             // corrected mapping, introduced in OpenSearch Security
             new Route(Method.GET, "/internalusers/{name}"),
             new Route(Method.GET, "/internalusers"),
-            new Route(Method.POST, "/internalusers/{name}/authtoken"),
             new Route(Method.POST, "/internalusers/{name}/_rename"),
             new Route(Method.DELETE, "/internalusers/{name}"),
             new Route(Method.PUT, "/internalusers/{name}"),
@@ -105,14 +101,12 @@ public class InternalUsersApiAction extends AbstractApiAction {
         ImmutableList.of(
             new DeprecatedRoute(Method.GET, "/user/{name}", OPENDISTRO_API_DEPRECATION_MESSAGE),
             new DeprecatedRoute(Method.GET, "/user", OPENDISTRO_API_DEPRECATION_MESSAGE),
-            new DeprecatedRoute(Method.POST, "/user/{name}/authtoken", OPENDISTRO_API_DEPRECATION_MESSAGE),
             new DeprecatedRoute(Method.DELETE, "/user/{name}", OPENDISTRO_API_DEPRECATION_MESSAGE),
             new DeprecatedRoute(Method.PUT, "/user/{name}", OPENDISTRO_API_DEPRECATION_MESSAGE),
 
             // corrected mapping, introduced in OpenSearch Security
             new DeprecatedRoute(Method.GET, "/internalusers/{name}", OPENDISTRO_API_DEPRECATION_MESSAGE),
             new DeprecatedRoute(Method.GET, "/internalusers", OPENDISTRO_API_DEPRECATION_MESSAGE),
-            new DeprecatedRoute(Method.POST, "/internalusers/{name}/authtoken", OPENDISTRO_API_DEPRECATION_MESSAGE),
             new DeprecatedRoute(Method.DELETE, "/internalusers/{name}", OPENDISTRO_API_DEPRECATION_MESSAGE),
             new DeprecatedRoute(Method.PUT, "/internalusers/{name}", OPENDISTRO_API_DEPRECATION_MESSAGE),
             new DeprecatedRoute(Method.PATCH, "/internalusers", OPENDISTRO_API_DEPRECATION_MESSAGE),
@@ -164,22 +158,7 @@ public class InternalUsersApiAction extends AbstractApiAction {
                 return ValidationResult.success(securityConfiguration);
             })
         )
-            // Overrides the GET request functionality to allow for the special case of requesting an auth token.
-            .override(Method.POST, (channel, request, client) -> {
-                if (isRenameRequest(request)) {
-                    handleRenameRequest(channel, request, client);
-                    return;
-                }
-                withAuthTokenPath(request).map(
-                    username -> loadConfiguration(getConfigType(), true, false).map(
-                        configuration -> ValidationResult.success(SecurityConfiguration.of(username, configuration))
-                    )
-                )
-                    .map(endpointValidator::entityExists)
-                    .map(endpointValidator::isAllowedToLoadOrChangeHiddenEntity)
-                    .valid(securityConfiguration -> generateAuthToken(channel, securityConfiguration))
-                    .error((status, toXContent) -> response(channel, status, toXContent));
-            })
+            .override(Method.POST, this::handleRenameRequest)
             .onChangeRequest(Method.PATCH, this::processPatchRequest)
             .onChangeRequest(
                 Method.PUT,
@@ -214,36 +193,11 @@ public class InternalUsersApiAction extends AbstractApiAction {
         return UserFilterType.fromString(filter);
     }
 
-    ValidationResult<String> withAuthTokenPath(final RestRequest request) throws IOException {
-        return endpointValidator.withRequiredEntityName(nameParam(request)).map(username -> {
-            // Handle auth token fetching
-            if (request.uri().contains("/internalusers/" + username + "/authtoken") && request.uri().endsWith("/authtoken")) {
-                return ValidationResult.success(username);
-            }
-            return ValidationResult.error(RestStatus.NOT_IMPLEMENTED, methodNotImplementedMessage(request.method()));
-        });
-    }
-
-    void generateAuthToken(final RestChannel channel, final SecurityConfiguration securityConfiguration) throws IOException {
-        try {
-            final var username = securityConfiguration.entityName();
-            final var authToken = userService.generateAuthToken(username);
-            ok(channel, "'" + username + "' authtoken generated " + authToken);
-        } catch (final UserServiceException e) {
-            badRequest(channel, e.getMessage());
-        }
-    }
-
     static final String NEW_USERNAME_FIELD = "new_username";
 
     record RenamePlan(String oldUsername, String newUsername, SecurityDynamicConfiguration<?> originalInternalUsers,
         SecurityDynamicConfiguration<?> renamedInternalUsers, SecurityDynamicConfiguration<?> originalRolesMapping,
         SecurityDynamicConfiguration<?> updatedRolesMapping, List<String> updatedRoleMappings) {
-    }
-
-    boolean isRenameRequest(final RestRequest request) {
-        final String path = request.path();
-        return path.endsWith("/_rename") || path.endsWith("/_rename/");
     }
 
     void handleRenameRequest(final RestChannel channel, final RestRequest request, final Client client) throws IOException {
