@@ -243,7 +243,8 @@ public class BackendRegistry {
      * Checks if the request uses a SuperAdmin certificate. The certificate DN is read from the thread context.
      */
     public boolean hasSuperAdminCertificate() {
-        final String sslPrincipal = (String) this.threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
+        final String sslPrincipal = (String) this.threadPool.getThreadContext()
+            .getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
         return adminDns.isAdminDN(sslPrincipal);
     }
 
