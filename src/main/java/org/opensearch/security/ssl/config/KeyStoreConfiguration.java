@@ -199,7 +199,7 @@ public sealed interface KeyStoreConfiguration {
 
         /**
          * SunJSSE, which signs the handshake with the token key, takes its TLS 1.2 key derivation from the SunJCE
-         * provider ({@code SunTls12MasterSecret} and related key generators). FIPS mode does not load SunJCE, so every
+         * provider (the TLS 1.2 PRF and its key generators). FIPS mode does not load SunJCE, so every
          * TLS 1.2 handshake would fail. TLS 1.3 derives its keys with HMAC, which BouncyCastle FIPS provides.
          *
          * @return TLS 1.3 only, so that a TLS 1.2 client gets a protocol_version alert instead of a failed key derivation
