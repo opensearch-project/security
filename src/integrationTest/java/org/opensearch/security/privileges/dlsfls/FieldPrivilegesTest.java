@@ -13,6 +13,10 @@ package org.opensearch.security.privileges.dlsfls;
 import java.util.Arrays;
 import java.util.Collections;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.core.config.Configurator;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -54,26 +58,37 @@ public class FieldPrivilegesTest {
         @Rule
         public LogsRule logsRule = new LogsRule(FieldPrivileges.class.getName());
 
+        @Before
+        public void enableDebugLogging() {
+            Configurator.setLevel(FieldPrivileges.class.getName(), Level.DEBUG);
+        }
+
+        @After
+        public void restoreLogLevel() {
+            Configurator.setLevel(FieldPrivileges.class.getName(), Level.INFO);
+        }
+
         @Test
-        public void nullFieldName_isNormalizedAndWarnedOnce() {
-            FieldPrivileges.resetNullFieldNameWarning();
-
-            assertEquals("__null__", FieldPrivileges.normalizeFieldName(null));
+        public void nullFieldName_isNormalizedAndLoggedWithCallerStackTrace() {
             assertEquals("__null__", FieldPrivileges.normalizeFieldName(null));
 
-            logsRule.assertThatContain("A null field name was passed to a field-level security check and was handled as");
-            logsRule.assertThatStackTraceContain("FieldPrivileges.normalizeFieldName");
-            long warnings = LogCapturingAppender.getLogMessagesAsString()
-                .stream()
-                .filter(message -> message.contains("This is logged once per node"))
-                .count();
-            assertEquals(1, warnings);
+            logsRule.assertThatContain("A null field name was passed to a field-level security check");
+            logsRule.assertThatStackTraceContain(
+                "FieldPrivilegesTest$NullFieldName.nullFieldName_isNormalizedAndLoggedWithCallerStackTrace"
+            );
+        }
+
+        @Test
+        public void nullFieldName_isNotLoggedWhenDebugIsOff() {
+            Configurator.setLevel(FieldPrivileges.class.getName(), Level.INFO);
+
+            assertEquals("__null__", FieldPrivileges.normalizeFieldName(null));
+
+            assertEquals(0, LogCapturingAppender.getLogMessagesAsString().size());
         }
 
         @Test
         public void nonNullFieldName_isNotLogged() {
-            FieldPrivileges.resetNullFieldNameWarning();
-
             assertEquals("field", FieldPrivileges.normalizeFieldName("field.keyword"));
 
             assertEquals(0, LogCapturingAppender.getLogMessagesAsString().size());

@@ -18,7 +18,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.SortedMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.PatternSyntaxException;
 
 import com.google.common.collect.ImmutableList;
@@ -45,11 +44,6 @@ import org.opensearch.security.support.WildcardMatcher;
  */
 public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges.FlsRule, FieldPrivileges.FlsRule> {
     private static final Logger log = LogManager.getLogger(FieldPrivileges.class);
-
-    /**
-     * Set once a null field name has been logged at warn level, so that later occurrences are only logged at debug level.
-     */
-    private static final AtomicBoolean NULL_FIELD_NAME_WARNED = new AtomicBoolean(false);
 
     public FieldPrivileges(CompiledRoles compiledRoles, SortedMap<String, IndexAbstraction> indexMetadata, Settings settings) {
         super(compiledRoles, indexMetadata, (indexPermissions) -> indexPermissions.fls, settings);
@@ -449,27 +443,18 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
     }
 
     /**
-     * Logs that a null field name reached a field-level security check. Such a call is handled safely, but it can
-     * hide a caller that passes a null field name by mistake, so the first one is logged at warn level with a stack
-     * trace that shows the caller. Later ones are logged at debug level, so a frequent caller can't flood the log.
+     * Logs, at debug level, that a null field name reached a field-level security check. Such a call is handled safely,
+     * but it shows that some code passed a null field name to a LeafReader method. The stack trace shows which method
+     * received it and which code sent it. The exception is only built when debug logging is enabled for this class, so
+     * this costs almost nothing by default.
      */
-    static void logNullFieldName() {
-        if (NULL_FIELD_NAME_WARNED.compareAndSet(false, true)) {
-            log.warn(
-                "A null field name was passed to a field-level security check and was handled as \"__null__\". "
-                    + "This is logged once per node; later occurrences are logged at debug level.",
+    private static void logNullFieldName() {
+        if (log.isDebugEnabled()) {
+            log.debug(
+                "A null field name was passed to a field-level security check and was handled as \"__null__\"",
                 new Exception("Stack trace of the caller that passed a null field name")
             );
-        } else if (log.isDebugEnabled()) {
-            log.debug("A null field name was passed to a field-level security check", new Exception("Stack trace"));
         }
-    }
-
-    /**
-     * Allows tests to check the warn-level log again.
-     */
-    static void resetNullFieldNameWarning() {
-        NULL_FIELD_NAME_WARNED.set(false);
     }
 
 }
