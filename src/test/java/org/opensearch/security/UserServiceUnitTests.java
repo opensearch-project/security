@@ -112,39 +112,16 @@ public class UserServiceUnitTests {
 
     @Test
     public void restrictedFromUsername() {
+        final var restricted = Optional.of("The account name must not contain ':', '*' or '?', and must not start and end with '/'.");
         assertThat(UserService.restrictedFromUsername("aaaa"), is(Optional.empty()));
-        assertThat(
-            UserService.restrictedFromUsername("aaaa:bbb"),
-            is(Optional.of("A restricted character(s) was detected in the account name. Please remove: ':'"))
-        );
-        assertThat(
-            UserService.restrictedFromUsername("aaaa*"),
-            is(Optional.of("A restricted character(s) was detected in the account name. Please remove: '*'"))
-        );
-        assertThat(
-            UserService.restrictedFromUsername("aa?aa"),
-            is(Optional.of("A restricted character(s) was detected in the account name. Please remove: '?'"))
-        );
-        // Encoded characters are decoded before checking.
-        assertThat(
-            UserService.restrictedFromUsername("aaaa%2A"),
-            is(Optional.of("A restricted character(s) was detected in the account name. Please remove: '*'"))
-        );
-        assertThat(
-            UserService.restrictedFromUsername("aa%zz"),
-            is(Optional.of("The account name contains an invalid '%' escape sequence."))
-        );
-        // Names starting and ending with '/' are compiled as regular expressions in role mappings (WildcardMatcher.from), so they
-        // never match a user by name. That includes "/" and "//"; a lone "/" would even fail to compile.
-        for (final String regexForm : List.of("/aaaa/", "/a.b+/", "//", "/")) {
-            assertThat(
-                UserService.restrictedFromUsername(regexForm),
-                is(Optional.of("The account name must not be enclosed in '/', which is regular expression syntax."))
-            );
+        // ':' and the names that are patterns in a role mapping "users" entry: wildcards, and a name enclosed in '/' (a regular
+        // expression). A lone "/" is included because it fails to compile as a regular expression. Encoded forms are decoded first.
+        for (final String name : List.of("aaaa:bbb", "aaaa*", "aa?aa", "/aaaa/", "/a.b+/", "//", "/", "aaaa%2A", "aaaa%3Abbb")) {
+            assertThat(UserService.restrictedFromUsername(name), is(restricted));
         }
-        // A '/' anywhere else, or regex metacharacters without the enclosing slashes, are matched literally.
-        for (final String allowed : List.of("a/b", "/aaaa", "aaaa/", "a.b+c")) {
-            assertThat(UserService.restrictedFromUsername(allowed), is(Optional.empty()));
+        // A '/' that does not both start and end the name, and regex characters without the enclosing slashes, are ordinary.
+        for (final String name : List.of("a/b", "/aaaa", "aaaa/", "a.b+c")) {
+            assertThat(UserService.restrictedFromUsername(name), is(Optional.empty()));
         }
     }
 

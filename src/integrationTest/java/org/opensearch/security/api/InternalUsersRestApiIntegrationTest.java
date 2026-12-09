@@ -47,7 +47,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.opensearch.security.api.PatchPayloadHelper.addOp;
 import static org.opensearch.security.api.PatchPayloadHelper.patch;
 import static org.opensearch.security.api.PatchPayloadHelper.replaceOp;
-import static org.opensearch.security.user.UserService.RESTRICTED_FROM_USERNAME;
+import static org.opensearch.security.dlic.rest.api.InternalUsersApiAction.RESTRICTED_FROM_USERNAME;
 import static org.opensearch.test.framework.matcher.RestMatchers.isBadRequest;
 import static org.opensearch.test.framework.matcher.RestMatchers.isCreated;
 import static org.opensearch.test.framework.matcher.RestMatchers.isForbidden;
@@ -870,20 +870,44 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             {
                 for (final var restrictedTerm : RESTRICTED_FROM_USERNAME) {
-                    final var username = randomAsciiAlphanumOfLength(2) + restrictedTerm + randomAsciiAlphanumOfLength(3);
-                    // PUT carries the name in the URL path, so it is encoded ('?' would otherwise start the query string).
-                    assertThat(
-                        client.putJson(
-                            apiPath(URLEncoder.encode(username, StandardCharsets.UTF_8)),
-                            internalUserWithPassword(randomAsciiAlphanumOfLength(10))
-                        ),
-                        isBadRequest("/message", restrictedTerm)
-                    );
-                    assertThat(
-                        client.patch(apiPath(), patch(addOp(username, internalUserWithPassword(randomAsciiAlphanumOfLength(10))))),
-                        isBadRequest("/message", restrictedTerm)
-                    );
+                    for (final var username : List.of(
+                        randomAsciiAlphanumOfLength(2) + restrictedTerm + randomAsciiAlphanumOfLength(3),
+                        URLEncoder.encode(randomAsciiAlphanumOfLength(4) + ":" + randomAsciiAlphanumOfLength(3), StandardCharsets.UTF_8)
+                    )) {
+                        assertThat(
+                            client.putJson(apiPath(username), internalUserWithPassword(randomAsciiAlphanumOfLength(10))),
+                            isBadRequest("/message", restrictedTerm)
+                        );
+                        assertThat(
+                            client.patch(apiPath(), patch(addOp(username, internalUserWithPassword(randomAsciiAlphanumOfLength(10))))),
+                            isBadRequest("/message", restrictedTerm)
+                        );
+                    }
                 }
+            }
+        }
+    }
+
+    @Test
+    public void usernamesThatArePatternsInRoleMappingsAreRejected() throws Exception {
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            // '*' and '?' are wildcards, and a name starting and ending with '/' is a regular expression, in a role mapping "users" entry.
+            for (final var username : List.of("ab*cd", "ab?cd", "/abc/", "//", "/", "ab%2Acd")) {
+                assertThat(
+                    client.putJson(
+                        apiPath(URLEncoder.encode(username, StandardCharsets.UTF_8)),
+                        internalUserWithPassword(randomAsciiAlphanumOfLength(10))
+                    ),
+                    isBadRequest("/message", "must not contain")
+                );
+                assertThat(
+                    // In a JSON Patch path, '/' inside a key is written '~1'.
+                    client.patch(
+                        apiPath(),
+                        patch(addOp(username.replace("/", "~1"), internalUserWithPassword(randomAsciiAlphanumOfLength(10))))
+                    ),
+                    isBadRequest("/message", "must not contain")
+                );
             }
         }
     }
