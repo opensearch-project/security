@@ -237,7 +237,7 @@ public class SecurityConfigurationTests {
         File rolesMapping = configurationDirectory.newFile(CType.ROLESMAPPING.configFileName());
         ConfigurationFiles.copyResourceToFile(CType.ROLESMAPPING.configFileName(), rolesMapping.toPath());
 
-        int exitCode = securityAdminLauncher.updateRoleMappings(rolesMapping);
+        int exitCode = securityAdminLauncher.updateConfiguration(rolesMapping, "rolesmapping");
 
         assertThat(exitCode, equalTo(0));
         try (TestRestClient client = cluster.getRestClient(USER_ADMIN)) {

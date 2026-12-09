@@ -29,7 +29,7 @@ class SecurityAdminLauncher {
         this.clusterName = requireNonNull(clusterName, "Cluster name is required.");
     }
 
-    public int updateRoleMappings(File roleMappingsConfigurationFile) throws Exception {
+    public int updateConfiguration(File configurationFile, String type) throws Exception {
         String[] commandLineArguments = {
             "-cacert",
             certificates.getRootCertificate().getAbsolutePath(),
@@ -43,30 +43,9 @@ class SecurityAdminLauncher {
             "-cn",
             clusterName,
             "-f",
-            roleMappingsConfigurationFile.getAbsolutePath(),
+            configurationFile.getAbsolutePath(),
             "-t",
-            "rolesmapping" };
-
-        return SecurityAdmin.execute(commandLineArguments);
-    }
-
-    public int updateAllowlist(File allowlistConfigurationFile) throws Exception {
-        String[] commandLineArguments = {
-            "-cacert",
-            certificates.getRootCertificate().getAbsolutePath(),
-            "-cert",
-            certificates.getAdminCertificate().getAbsolutePath(),
-            "-key",
-            certificates.getAdminKey(null).getAbsolutePath(),
-            "-nhnv",
-            "-p",
-            String.valueOf(port),
-            "-cn",
-            clusterName,
-            "-f",
-            allowlistConfigurationFile.getAbsolutePath(),
-            "-t",
-            "allowlist" };
+            type };
 
         return SecurityAdmin.execute(commandLineArguments);
     }

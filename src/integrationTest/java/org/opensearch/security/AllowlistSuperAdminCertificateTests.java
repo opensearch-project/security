@@ -72,7 +72,7 @@ public class AllowlistSuperAdminCertificateTests {
         allowlistFile = configurationDirectory.newFile("allowlist.yml");
         Files.writeString(allowlistFile.toPath(), ALLOWLIST);
 
-        assertThat(securityAdminLauncher().updateAllowlist(allowlistFile), equalTo(0));
+        assertThat(securityAdminLauncher().updateConfiguration(allowlistFile, "allowlist"), equalTo(0));
 
         try (TestRestClient client = cluster.getRestClient(USER)) {
             Awaitility.await()
@@ -115,7 +115,7 @@ public class AllowlistSuperAdminCertificateTests {
 
     @Test
     public void securityAdminTool_worksWhileAllowlistIsEnabled() throws Exception {
-        assertThat(securityAdminLauncher().updateAllowlist(allowlistFile), equalTo(0));
+        assertThat(securityAdminLauncher().updateConfiguration(allowlistFile, "allowlist"), equalTo(0));
     }
 
     private static SecurityAdminLauncher securityAdminLauncher() {
