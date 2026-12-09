@@ -753,9 +753,21 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
         /**
          * Requests an async configuration reload for the given configuration types. Calling this method
          * will not wait for the configuration reload to complete.
+         * <p>
+         * If the thread has been stopped, the request is not queued and the action listener is notified with a failure.
          */
         void requestReload(Collection<CType<?>> configurationTypes, ActionListener<ConfigReloadResponse> actionListener) {
             synchronized (this.requestLock) {
+                if (this.stopped) {
+                    LOGGER.debug("Ignoring configuration reload request for {}, because the reload thread was stopped", configurationTypes);
+                    if (actionListener != null) {
+                        actionListener.onFailure(
+                            new IllegalStateException("Configuration reload was cancelled, because the node is shutting down")
+                        );
+                    }
+                    return;
+                }
+
                 if (!this.started) {
                     LOGGER.info("Cannot reload configuration yet, because the initialization process did not complete yet");
                 }
