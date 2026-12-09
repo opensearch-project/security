@@ -369,6 +369,9 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     @Override
     public void close() throws IOException {
         super.close();
+        if (cr != null) {
+            cr.close();
+        }
         if (auditLog != null) {
             auditLog.close();
         }

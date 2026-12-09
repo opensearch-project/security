@@ -154,6 +154,13 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
         this.reloadThread = new ReloadThread(settings, this::doReload);
     }
 
+    /**
+     * Stops the configuration reload thread. Must be called when the node is closed.
+     */
+    public void close() {
+        this.reloadThread.stop();
+    }
+
     private Path resolveConfigDir() {
         return Optional.ofNullable(System.getProperty("security.default_init.dir"))
             .map(Path::of)
@@ -713,6 +720,7 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
         private final Thread thread;
         private final Object requestLock = new Object();
         private boolean started = false;
+        private volatile boolean stopped = false;
 
         /**
          * This is the request queue - even though it is not actually a queue. We collect here
@@ -793,11 +801,42 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
          */
         void start() {
             synchronized (this.requestLock) {
-                if (!this.started) {
+                if (!this.started && !this.stopped) {
                     this.thread.start();
                     this.started = true;
                 }
             }
+        }
+
+        /**
+         * Stops the reload thread. A reload in progress is interrupted; queued reload requests are not performed anymore
+         * and their action listeners are notified with a failure. After calling this method, the thread cannot be started again.
+         * <p>
+         * This must be called when the node is closed. Otherwise, the thread keeps running and keeps the whole node reachable.
+         */
+        void stop() {
+            List<ActionListener<ConfigReloadResponse>> pendingActionListeners;
+
+            synchronized (this.requestLock) {
+                this.stopped = true;
+                pendingActionListeners = new ArrayList<>(this.reloadRequestedForActionListeners);
+                this.reloadRequestedForActionListeners.clear();
+                this.reloadRequestedFor = ImmutableSet.of();
+                this.requestLock.notifyAll();
+            }
+
+            this.thread.interrupt();
+
+            for (ActionListener<ConfigReloadResponse> listener : pendingActionListeners) {
+                listener.onFailure(new IllegalStateException("Configuration reload was cancelled, because the node is shutting down"));
+            }
+        }
+
+        /**
+         * Returns true if the thread has been started and is still running.
+         */
+        boolean isAlive() {
+            return this.thread.isAlive();
         }
 
         /**
@@ -819,7 +858,7 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
         }
 
         private void run() {
-            for (;;) {
+            while (!this.stopped) {
                 ImmutableSet<CType<?>> localReloadRequestedFor;
                 List<ActionListener<ConfigReloadResponse>> localReloadRequestedForActionListeners = null;
                 try {
@@ -827,8 +866,12 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
                     synchronized (this.requestLock) {
                         this.reloadInProgressFor = ImmutableSet.of();
 
-                        while (this.reloadRequestedFor.isEmpty()) {
+                        while (this.reloadRequestedFor.isEmpty() && !this.stopped) {
                             this.requestLock.wait();
+                        }
+
+                        if (this.stopped) {
+                            return;
                         }
 
                         // We save here the requested configuration types in order to pass them to the updateFunction later
@@ -854,7 +897,11 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
                         listener.onResponse(new ConfigReloadResponse(localReloadRequestedFor));
                     }
                 } catch (Exception e) {
-                    LOGGER.error("Error in {}", this.thread.getName(), e);
+                    if (this.stopped) {
+                        LOGGER.debug("{} was stopped", this.thread.getName(), e);
+                    } else {
+                        LOGGER.error("Error in {}", this.thread.getName(), e);
+                    }
                     if (localReloadRequestedForActionListeners != null) {
                         for (ActionListener<ConfigReloadResponse> listener : localReloadRequestedForActionListeners) {
                             listener.onFailure(e);
