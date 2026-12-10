@@ -11,7 +11,7 @@
 
 package org.opensearch.security.auditlog.sink;
 
-import java.util.Map;
+import java.nio.file.Path;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -24,6 +24,7 @@ import org.opensearch.security.auditlog.helper.MockAuditMessageFactory;
 import org.opensearch.security.auditlog.impl.AuditCategory;
 import org.opensearch.security.auditlog.impl.AuditMessage;
 import org.opensearch.security.test.helper.file.FileHelper;
+import org.opensearch.security.test.helper.file.FileHelper.TypedStore;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasSize;
@@ -38,6 +39,7 @@ import static org.hamcrest.Matchers.is;
 public class KafkaSinkTlsTest {
 
     protected static final String CHACHA20_POLY1305_CIPHER_SUITE = "TLS_CHACHA20_POLY1305_SHA256";
+    protected static final String SINK_PREFIX = "plugins.security.audit.config.";
 
     @ClassRule
     public static final KafkaBrokerRule TLS = KafkaBrokerRule.tls("none");
@@ -47,19 +49,63 @@ public class KafkaSinkTlsTest {
 
     @Test
     public void storesAuditMessageOverTls() throws Exception {
-        assertAuditMessageArrives(TLS, false);
+        final String topic = newTopic(TLS);
+        final Settings.Builder settings = sinkSettings(TLS, topic);
+        putTrustStore(settings, TLS.trustStore());
+
+        assertAuditMessageArrives(TLS, topic, settings.build());
     }
 
     @Test
     public void storesAuditMessageOverMutualTls() throws Exception {
-        assertAuditMessageArrives(MUTUAL_TLS, true);
+        final String topic = newTopic(MUTUAL_TLS);
+        final Settings.Builder settings = sinkSettings(MUTUAL_TLS, topic);
+        putTrustStore(settings, MUTUAL_TLS.trustStore());
+        putKeyStore(settings, MUTUAL_TLS.clientKeyStore());
+
+        assertAuditMessageArrives(MUTUAL_TLS, topic, settings.build());
     }
 
     @Test
     public void rejectsAuditMessageWithoutClientCertificateWhenBrokerRequiresOne() throws Exception {
         final String topic = newTopic(MUTUAL_TLS);
+        final Settings.Builder settings = sinkSettings(MUTUAL_TLS, topic);
+        putTrustStore(settings, MUTUAL_TLS.trustStore());
 
-        assertAuditMessageHandedToFallback(sinkSettings(MUTUAL_TLS, topic, false, Map.of()));
+        assertAuditMessageHandedToFallback(settings.build());
+    }
+
+    @Test
+    public void detectsStoreTypesThatAreNotSet() throws Exception {
+        final String topic = newTopic(MUTUAL_TLS);
+        final Settings.Builder settings = sinkSettings(MUTUAL_TLS, topic);
+        putTrustStore(settings, MUTUAL_TLS.trustStore().path());
+        putKeyStore(settings, MUTUAL_TLS.clientKeyStore().path());
+
+        assertAuditMessageArrives(MUTUAL_TLS, topic, settings.build());
+    }
+
+    @Test
+    public void storesAuditMessageWithPemTrustStore() throws Exception {
+        final String topic = newTopic(TLS);
+        // Kafka reads PEM trust stores itself, so the plugin leaves this store type to the Kafka client.
+        final Settings.Builder settings = sinkSettings(TLS, topic);
+        settings.put(
+            SINK_PREFIX + "ssl_truststore_location",
+            FileHelper.getAbsoluteFilePathFromClassPath("auditlog/root-ca.pem").toString()
+        );
+        settings.put(SINK_PREFIX + "ssl_truststore_type", "PEM");
+
+        assertAuditMessageArrives(TLS, topic, settings.build());
+    }
+
+    @Test
+    public void rejectsMissingTrustStore() throws Exception {
+        final String topic = newTopic(TLS);
+        final Settings.Builder settings = sinkSettings(TLS, topic);
+        putTrustStore(settings, Path.of("missing-truststore.bcfks"));
+
+        assertSinkRejectsSettings(settings.build());
     }
 
     /**
@@ -69,9 +115,11 @@ public class KafkaSinkTlsTest {
     @Test
     public void auditMessageOverChaCha20Poly1305CipherSuite() throws Exception {
         final String topic = newTopic(TLS);
-        final Settings settings = sinkSettings(TLS, topic, false, chaCha20Poly1305Only());
+        final Settings.Builder settings = sinkSettings(TLS, topic);
+        putTrustStore(settings, TLS.trustStore());
+        restrictToChaCha20Poly1305(settings);
 
-        final KafkaSink sink = new KafkaSink("kafka", settings, "plugins.security.audit.config", null);
+        final KafkaSink sink = new KafkaSink("kafka", settings.build(), "plugins.security.audit.config", null);
         try {
             assertThat(sink.doStore(validAuditMessage()), is(true));
             assertThat(TLS.awaitRecords(topic, 1), hasSize(1));
@@ -80,8 +128,9 @@ public class KafkaSinkTlsTest {
         }
     }
 
-    protected static Map<String, String> chaCha20Poly1305Only() {
-        return Map.of("ssl.enabled.protocols", "TLSv1.3", "ssl.cipher.suites", CHACHA20_POLY1305_CIPHER_SUITE);
+    protected static void restrictToChaCha20Poly1305(final Settings.Builder settings) {
+        settings.put(SINK_PREFIX + "ssl_enabled_protocols", "TLSv1.3");
+        settings.put(SINK_PREFIX + "ssl_cipher_suites", CHACHA20_POLY1305_CIPHER_SUITE);
     }
 
     protected static String newTopic(final KafkaBrokerRule broker) throws Exception {
@@ -92,6 +141,45 @@ public class KafkaSinkTlsTest {
 
     protected static AuditMessage validAuditMessage() {
         return MockAuditMessageFactory.validAuditMessage(AuditCategory.MISSING_PRIVILEGES);
+    }
+
+    /**
+     * The sink settings that reach {@code broker} over TLS, without any store: tests add the stores they need. The sink
+     * maps {@code _} in its setting keys back to {@code .} for the producer.
+     */
+    protected static Settings.Builder sinkSettings(final KafkaBrokerRule broker, final String topic) {
+        return Settings.builder()
+            .put("path.home", ".")
+            .put("plugins.security.audit.type", "kafka")
+            .put(SINK_PREFIX + "bootstrap_servers", broker.bootstrapServers())
+            .put(SINK_PREFIX + "security_protocol", "SSL")
+            .put(SINK_PREFIX + "topic_name", topic)
+            .put(SINK_PREFIX + "client_id", "opensearch_cluster_1")
+            // Without it the producer waits up to 60 seconds for metadata it can never get from a refusing broker.
+            .put(SINK_PREFIX + "max_block_ms", "10000");
+    }
+
+    protected static void putTrustStore(final Settings.Builder settings, final TypedStore trustStore) {
+        putTrustStore(settings, trustStore.path());
+        settings.put(SINK_PREFIX + "ssl_truststore_type", trustStore.type());
+    }
+
+    /** A trust store without a type, which the sink then detects from the file. */
+    protected static void putTrustStore(final Settings.Builder settings, final Path location) {
+        settings.put(SINK_PREFIX + "ssl_truststore_location", location.toString());
+        settings.put(SINK_PREFIX + "ssl_truststore_password", KafkaBrokerRule.STORE_PASSWORD);
+    }
+
+    protected static void putKeyStore(final Settings.Builder settings, final TypedStore keyStore) {
+        putKeyStore(settings, keyStore.path());
+        settings.put(SINK_PREFIX + "ssl_keystore_type", keyStore.type());
+    }
+
+    /** A key store without a type, which the sink then detects from the file. */
+    protected static void putKeyStore(final Settings.Builder settings, final Path location) {
+        settings.put(SINK_PREFIX + "ssl_keystore_location", location.toString());
+        settings.put(SINK_PREFIX + "ssl_keystore_password", KafkaBrokerRule.STORE_PASSWORD);
+        settings.put(SINK_PREFIX + "ssl_key_password", KafkaBrokerRule.STORE_PASSWORD);
     }
 
     /** Stores one message through a sink built from {@code settings} and expects the broker to refuse it. */
@@ -111,33 +199,18 @@ public class KafkaSinkTlsTest {
         }
     }
 
-    /**
-     * The sink settings that reach {@code broker}, derived from its client properties: the sink maps {@code _} in its
-     * setting keys back to {@code .} for the producer.
-     */
-    protected static Settings sinkSettings(
-        final KafkaBrokerRule broker,
-        final String topic,
-        final boolean withClientCertificate,
-        final Map<String, String> extraProducerProperties
-    ) {
-        final String prefix = "plugins.security.audit.config.";
-        final Settings.Builder builder = Settings.builder()
-            .put("path.home", ".")
-            .put("plugins.security.audit.type", "kafka")
-            .put(prefix + "topic_name", topic)
-            .put(prefix + "client_id", "opensearch_cluster_1")
-            // Without it the producer waits up to 60 seconds for metadata it can never get from a refusing broker.
-            .put(prefix + "max_block_ms", "10000");
-        broker.clientProperties(withClientCertificate).forEach((key, value) -> builder.put(prefix + key.replace('.', '_'), value));
-        extraProducerProperties.forEach((key, value) -> builder.put(prefix + key.replace('.', '_'), value));
-        return builder.build();
+    /** A sink whose configuration it refuses stores nothing: {@link KafkaSink#doStore} returns {@code false}. */
+    protected static void assertSinkRejectsSettings(final Settings settings) throws Exception {
+        final KafkaSink sink = new KafkaSink("kafka", settings, "plugins.security.audit.config", null);
+        try {
+            assertThat(sink.doStore(validAuditMessage()), is(false));
+        } finally {
+            sink.close();
+        }
     }
 
-    private static void assertAuditMessageArrives(final KafkaBrokerRule broker, final boolean withClientCertificate) throws Exception {
-        final String topic = newTopic(broker);
-        final Settings settings = sinkSettings(broker, topic, withClientCertificate, Map.of());
-
+    private static void assertAuditMessageArrives(final KafkaBrokerRule broker, final String topic, final Settings settings)
+        throws Exception {
         final AuditLogSink sink = new SinkProvider(settings, null, null, null, null).getDefaultSink();
         try {
             assertThat(sink, instanceOf(KafkaSink.class));

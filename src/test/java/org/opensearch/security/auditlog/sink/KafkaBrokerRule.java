@@ -38,7 +38,7 @@ import static org.awaitility.Awaitility.await;
  * Runs a single-node Kafka cluster for the audit sink tests, either on plaintext or on TLS. The TLS stores are resolved
  * per mode ({@link FileHelper#resolveStore}): JKS outside FIPS mode, BCFKS in FIPS mode.
  */
-final class KafkaBrokerRule extends ExternalResource {
+public final class KafkaBrokerRule extends ExternalResource {
 
     static final String STORE_PASSWORD = "changeit";
 
@@ -115,6 +115,16 @@ final class KafkaBrokerRule extends ExternalResource {
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(originalHandler);
         }
+    }
+
+    /** The trust store that holds the CA of the broker certificate. */
+    TypedStore trustStore() {
+        return trustStore;
+    }
+
+    /** The key store with the client certificate that a broker with {@code ssl.client.auth=required} accepts. */
+    TypedStore clientKeyStore() {
+        return clientKeyStore;
     }
 
     String bootstrapServers() {

@@ -12,6 +12,7 @@
 package org.opensearch.security.auditlog.sink;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Properties;
 
 import org.apache.kafka.clients.producer.Callback;
@@ -26,6 +27,7 @@ import org.apache.kafka.common.serialization.StringSerializer;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.secure_sm.AccessController;
 import org.opensearch.security.auditlog.impl.AuditMessage;
+import org.opensearch.security.support.PemKeyReader;
 
 public class KafkaSink extends AuditLogSink {
 
@@ -56,6 +58,15 @@ public class KafkaSink extends AuditLogSink {
         producerProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, LongSerializer.class.getName());
         producerProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
         topicName = sinkSettings.get("topic_name");
+
+        try {
+            resolveStoreType(producerProps, "ssl.keystore");
+            resolveStoreType(producerProps, "ssl.truststore");
+        } catch (IllegalArgumentException | UncheckedIOException e) {
+            log.error("Failed to configure Kafka producer: {}", e.getMessage());
+            this.valid = false;
+            return;
+        }
 
         // map path of
         // ssl.keystore.location
@@ -97,6 +108,20 @@ public class KafkaSink extends AuditLogSink {
     @Override
     public boolean isHandlingBackpressure() {
         return true;
+    }
+
+    /**
+     * The Kafka client loads its key store and trust store itself. Their type goes through {@link PemKeyReader#extractStoreType}
+     * like every other store of the plugin: an unset type is detected from the file instead of Kafka's default JKS, and FIPS mode
+     * rejects JKS, PKCS12 and JCEKS stores. Kafka's own {@code PEM} type is left to the Kafka client.
+     */
+    private static void resolveStoreType(final Properties producerProps, final String store) {
+        final String location = producerProps.getProperty(store + ".location");
+        final String type = producerProps.getProperty(store + ".type");
+        if (location == null || "PEM".equalsIgnoreCase(type)) {
+            return;
+        }
+        producerProps.put(store + ".type", PemKeyReader.extractStoreType(location, type));
     }
 
     private void checkMandatorySinkSettings(Settings sinkSettings) {

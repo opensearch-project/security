@@ -8,14 +8,15 @@
 
 package org.opensearch.security.auditlog.sink;
 
-import java.util.HashMap;
-import java.util.Map;
-
 import org.junit.Test;
+
+import org.opensearch.common.settings.Settings;
+import org.opensearch.security.test.helper.file.FileHelper;
 
 /**
  * In approved-only mode BCJSSE does not offer ChaCha20-Poly1305: a client restricted to it fails before the handshake
- * with "No usable cipher suites enabled", and the producer hands the message to the fallback once max.block.ms is up.
+ * with "No usable cipher suites enabled", and the producer hands the message to the fallback once max.block.ms is up. The sink
+ * also refuses a JKS store, which the Kafka client would otherwise load through the JDK's SUN provider.
  */
 public class KafkaSinkTlsFipsTests extends KafkaSinkTlsTest {
 
@@ -23,10 +24,21 @@ public class KafkaSinkTlsFipsTests extends KafkaSinkTlsTest {
     @Test
     public void auditMessageOverChaCha20Poly1305CipherSuite() throws Exception {
         final String topic = newTopic(TLS);
-        final Map<String, String> producerProperties = new HashMap<>(chaCha20Poly1305Only());
+        final Settings.Builder settings = sinkSettings(TLS, topic);
+        putTrustStore(settings, TLS.trustStore());
+        restrictToChaCha20Poly1305(settings);
         // The producer retries until max.block.ms, so a short limit keeps the test fast.
-        producerProperties.put("max.block.ms", "2000");
+        settings.put(SINK_PREFIX + "max_block_ms", "2000");
 
-        assertAuditMessageHandedToFallback(sinkSettings(TLS, topic, false, producerProperties));
+        assertAuditMessageHandedToFallback(settings.build());
+    }
+
+    @Test
+    public void rejectsJksTrustStore() throws Exception {
+        final String topic = newTopic(TLS);
+        final Settings.Builder settings = sinkSettings(TLS, topic);
+        putTrustStore(settings, FileHelper.getAbsoluteFilePathFromClassPath("truststore.jks"));
+
+        assertSinkRejectsSettings(settings.build());
     }
 }
