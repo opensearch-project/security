@@ -90,6 +90,21 @@ public class LdapClientCertificateTest {
         }
     }
 
+    @Test
+    public void ldap_pem_presentsPemCertificate() throws Exception {
+        assertOnlyPresented(pemCertificate("ldap/spock.crt.pem"), port -> {
+            Settings settings = baseSettings(port).put(ConfigConstants.LDAPS_PEMTRUSTEDCAS_FILEPATH, classpathFile("ldap/root-ca.pem"))
+                .put(ConfigConstants.LDAPS_PEMCERT_FILEPATH, classpathFile("ldap/spock.crt.pem"))
+                .put(ConfigConstants.LDAPS_PEMKEY_FILEPATH, classpathFile("ldap/spock.key.pem"))
+                .build();
+            try {
+                Utils.unbindAndCloseSilently(LDAPAuthorizationBackend.getConnection(settings, null));
+            } catch (Exception e) {
+                // the server does not speak LDAP; only the certificate received matters
+            }
+        });
+    }
+
     @FunctionalInterface
     private interface ClientCall {
         void connect(int port) throws Exception;

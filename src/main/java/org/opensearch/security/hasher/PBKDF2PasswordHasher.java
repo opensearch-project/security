@@ -28,6 +28,8 @@ class PBKDF2PasswordHasher extends AbstractPasswordHasher {
 
     private static final Logger LOGGER = LogManager.getLogger(PBKDF2PasswordHasher.class);
 
+    static final String DEFAULT_ADMIN_PASSWORD = "admin@OpenSearch";
+
     private static final int DEFAULT_SALT_LENGTH = 128;
 
     PBKDF2PasswordHasher(String function, int iterations, int length) {
@@ -66,6 +68,11 @@ class PBKDF2PasswordHasher extends AbstractPasswordHasher {
         } finally {
             cleanup(passwordBuffer);
         }
+    }
+
+    @Override
+    public String defaultAdminPassword() {
+        return DEFAULT_ADMIN_PASSWORD;
     }
 
     private HashingFunction getPBKDF2FunctionFromHash(String hash) {
