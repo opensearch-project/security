@@ -640,6 +640,22 @@ public final class TestUtils {
             }
         }
 
+        /** Updates a resource through the sample API with a body that names a group. */
+        public TestRestClient.HttpResponse updateResourceWithGroup(String resourceId, TestSecurityConfig.User user, String groupId) {
+            try (TestRestClient client = cluster.getRestClient(user)) {
+                String updatePayload = "{\"name\": \"sample\", \"group_id\": \"" + groupId + "\"}";
+                return client.postJson(SAMPLE_RESOURCE_UPDATE_ENDPOINT + "/" + resourceId, updatePayload);
+            }
+        }
+
+        /** Moves a resource to another group by writing its document directly, as a plugin's own move path would. */
+        public TestRestClient.HttpResponse moveResourceToGroup(String resourceId, String groupId) {
+            try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+                String body = "{\"doc\": {\"group_id\": \"" + groupId + "\"}}";
+                return client.postJson(RESOURCE_INDEX_NAME + "/_update/" + resourceId + "?refresh=true", body);
+            }
+        }
+
         public TestRestClient.HttpResponse updateResourceGroup(String resourceGroupId, TestSecurityConfig.User user, String newName) {
             try (TestRestClient client = cluster.getRestClient(user)) {
                 String updatePayload = "{" + "\"name\": \"" + newName + "\"}";

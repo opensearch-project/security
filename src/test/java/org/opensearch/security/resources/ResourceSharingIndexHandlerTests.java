@@ -10,6 +10,7 @@ package org.opensearch.security.resources;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1382,6 +1383,225 @@ public class ResourceSharingIndexHandlerTests {
         assertEquals(1, done.size());
         verify(threadPool).schedule(any(Runnable.class), any(TimeValue.class), anyString());
         verify(client, never()).update(any(UpdateRequest.class), any());
+    }
+
+    // ---------- parent reconcile ----------------------------------------------------------------------
+
+    /** A moved child gets the parent its document now holds, guarded by the version of the record it read. */
+    @Test
+    public void reconcileParent_writesTheDocumentsCurrentParent() {
+        ParentStore store = new ParentStore("g1", "g2");
+
+        assertEquals(List.of(true), reconcile(store, "g2"));
+        assertEquals(List.of(parentWrite("g2")), store.written);
+        assertEquals("g2", store.recordParent);
+        verify(store.builder).setIfSeqNo(11L);
+        verify(client).prepareUpdate(getSharingIndex(RESOURCE_INDEX), "res-1");
+    }
+
+    /** An update that keeps the parent costs no document read and no write. */
+    @Test
+    public void reconcileParent_doesNothingWhenTheParentIsUnchanged() {
+        ParentStore store = new ParentStore("g1", "g1");
+
+        assertEquals(List.of(false), reconcile(store, "g1"));
+        assertEquals(0, store.documentReads.get());
+        verify(client, never()).update(any(), any());
+    }
+
+    /** A late reconcile from an older write reads the document and keeps the newer parent the record already holds. */
+    @Test
+    public void reconcileParent_ignoresAStaleParentFromAnOlderWrite() {
+        ParentStore store = new ParentStore("g3", "g3");
+
+        assertEquals(List.of(false), reconcile(store, "g2"));
+        verify(client, never()).update(any(), any());
+    }
+
+    /**
+     * Two moves race: this reconcile read the record before another reconcile wrote the newer parent, so its write loses
+     * the compare-and-set. The retry reads the record and the document again and writes nothing.
+     */
+    @Test
+    public void reconcileParent_retriesAfterAConflictAndKeepsTheNewerParent() {
+        ParentStore store = new ParentStore("g1", "g2");
+        store.beforeFirstWrite = () -> {
+            store.documentParent = "g3";
+            store.recordParent = "g3";
+            store.seqNo++;
+        };
+
+        assertEquals(List.of(false), reconcile(store, "g2"));
+        assertEquals(List.of(), store.written);
+        assertEquals(2, store.recordReads.get());
+        verify(client, times(1)).update(any(), any());
+    }
+
+    /**
+     * The document moves back while this reconcile's write is in flight, and the reconcile for that move finds the record
+     * already on its parent and writes nothing. The write that lands is then checked against the document again.
+     */
+    @Test
+    public void reconcileParent_followsAMoveThatLandsWhileItsWriteIsInFlight() {
+        ParentStore store = new ParentStore("g1", "g2");
+        store.beforeFirstWrite = () -> {
+            store.documentParent = "g1";
+            assertEquals(List.of(false), reconcile(store, "g1"));
+        };
+
+        assertEquals(List.of(true), reconcile(store, "g2"));
+        assertEquals(List.of(parentWrite("g2"), parentWrite("g1")), store.written);
+        assertEquals("g1", store.recordParent);
+    }
+
+    /** A child taken out of its group loses both parent fields on its record. */
+    @Test
+    public void reconcileParent_clearsTheParentWhenTheDocumentHasNone() {
+        ParentStore store = new ParentStore("g1", null);
+
+        assertEquals(List.of(true), reconcile(store, null));
+        assertEquals(List.of(parentWrite(null)), store.written);
+    }
+
+    /** The record is created asynchronously, so an update that arrives first retries until the record exists. */
+    @Test
+    public void reconcileParent_retriesUntilTheRecordExists() {
+        runScheduledTasksInline();
+        ParentStore store = new ParentStore("g1", "g2");
+        store.missingReads = 1;
+
+        assertEquals(List.of(true), reconcile(store, "g2"));
+        assertEquals(List.of(parentWrite("g2")), store.written);
+    }
+
+    /** A record that never appears ends the retries with {@code false} after the attempt limit. */
+    @Test
+    public void reconcileParent_givesUpWhenTheRecordNeverAppears() {
+        runScheduledTasksInline();
+        ParentStore store = new ParentStore("g1", "g2");
+        store.missingReads = Integer.MAX_VALUE;
+
+        assertEquals(List.of(false), reconcile(store, "g2"));
+        assertEquals(5, store.recordReads.get());
+        verify(client, never()).update(any(), any());
+    }
+
+    /** After a resource update that keeps the parent, the parent check shares the one record read with the principal restore. */
+    @Test
+    public void syncAfterResourceUpdate_reconcilesTheParentFromTheSharedRecordRead() throws Exception {
+        ParentStore store = new ParentStore("g1", "g1");
+
+        List<Object> visibility = new ArrayList<>();
+        assertEquals(List.of(false), sync(store, "g1", visibility));
+        assertEquals(1, visibility.size());
+        assertEquals(1, store.recordReads.get());
+    }
+
+    /** An update that moves the child writes the new parent from the shared record read, guarded by that read. */
+    @Test
+    public void syncAfterResourceUpdate_movesTheParentFromTheSharedRecordRead() throws Exception {
+        ParentStore store = new ParentStore("g1", "g2");
+
+        assertEquals(List.of(true), sync(store, "g2", new ArrayList<>()));
+        assertEquals(List.of(parentWrite("g2")), store.written);
+        verify(store.builder).setIfSeqNo(11L);
+    }
+
+    private List<Boolean> reconcile(ParentStore store, String parentId) {
+        List<Boolean> responses = new ArrayList<>();
+        handler.reconcileParent(
+            RESOURCE_INDEX,
+            "res-1",
+            "group_id",
+            "group",
+            parentId,
+            ActionListener.wrap(responses::add, e -> fail(e.toString()))
+        );
+        return responses;
+    }
+
+    private List<Boolean> sync(ParentStore store, String parentId, List<Object> visibility) throws Exception {
+        List<Boolean> responses = new ArrayList<>();
+        handler.syncAfterResourceUpdate(
+            RESOURCE_INDEX,
+            "res-1",
+            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+            Set.copyOf(principalsOf(store.recordJson())),
+            null,
+            "group_id",
+            "group",
+            parentId,
+            ActionListener.wrap(visibility::add, e -> fail(e.toString())),
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString())),
+            ActionListener.wrap(responses::add, e -> fail(e.toString()))
+        );
+        return responses;
+    }
+
+    private static Map<String, Object> parentWrite(String parentId) {
+        Map<String, Object> doc = new HashMap<>();
+        doc.put("parent_id", parentId);
+        doc.put("parent_type", parentId == null ? null : "group");
+        return doc;
+    }
+
+    /**
+     * A resource document and its sharing record, kept in memory. A parent update lands only when it is guarded by the
+     * record's current version, and moves the version on.
+     */
+    private final class ParentStore {
+        final UpdateRequestBuilder builder = stubUpdateBuilder();
+        final List<Map<String, Object>> written = new ArrayList<>();
+        final AtomicInteger recordReads = new AtomicInteger();
+        final AtomicInteger documentReads = new AtomicInteger();
+        String recordParent;
+        String documentParent;
+        long seqNo = 11L;
+        int missingReads;
+        Runnable beforeFirstWrite = () -> {};
+
+        @SuppressWarnings("unchecked")
+        ParentStore(String recordParent, String documentParent) {
+            this.recordParent = recordParent;
+            this.documentParent = documentParent;
+            stubGets(() -> {
+                documentReads.incrementAndGet();
+                return getResult(
+                    this.documentParent == null ? "{}" : "{\"group_id\":\"" + this.documentParent + "\"}",
+                    RESOURCE_DOC_SEQ_NO
+                );
+            }, () -> recordReads.incrementAndGet() <= missingReads ? missingResult() : getResult(recordJson(), seqNo));
+            AtomicLong ifSeqNo = new AtomicLong();
+            AtomicReference<Map<String, Object>> doc = new AtomicReference<>();
+            when(builder.setIfSeqNo(anyLong())).thenAnswer(inv -> {
+                ifSeqNo.set(inv.getArgument(0));
+                return builder;
+            });
+            when(builder.setDoc(any(Map.class))).thenAnswer(inv -> {
+                doc.set(new HashMap<>((Map<String, Object>) inv.getArgument(0)));
+                return builder;
+            });
+            doAnswer(inv -> {
+                ActionListener<UpdateResponse> l = inv.getArgument(1);
+                Runnable before = beforeFirstWrite;
+                beforeFirstWrite = () -> {};
+                before.run();
+                if (ifSeqNo.get() != seqNo) {
+                    l.onFailure(versionConflict());
+                    return null;
+                }
+                written.add(doc.get());
+                this.recordParent = (String) doc.get().get("parent_id");
+                seqNo++;
+                l.onResponse(mock(UpdateResponse.class));
+                return null;
+            }).when(client).update(any(UpdateRequest.class), any());
+        }
+
+        String recordJson() {
+            String parent = recordParent == null ? "" : ",\"parent_type\":\"group\",\"parent_id\":\"" + recordParent + "\"";
+            return "{\"created_by\":{\"user\":\"creator\"},\"resource_id\":\"res-1\"" + parent + ",\"share_with\":{}}";
+        }
     }
 
     // ---------- helpers for the visibility tests ------------------------------------------------------
