@@ -178,6 +178,8 @@ public class IndexResolverReplacer {
         // the same index more than once while processing bulk requests
         private final Set<AlreadyResolvedKey> alreadyResolved;
         private final String name;
+        // The request whose action reports the indices of other clusters it names (or null): see resolveRequest.
+        private final Object remoteIndicesDeclaredBy;
 
         private final class AlreadyResolvedKey {
 
@@ -220,6 +222,11 @@ public class IndexResolverReplacer {
         }
 
         ResolvedIndicesProvider(Object request) {
+            this(request, false);
+        }
+
+        ResolvedIndicesProvider(Object request, boolean remoteIndicesDeclared) {
+            remoteIndicesDeclaredBy = remoteIndicesDeclared ? request : null;
             aliases = ImmutableSet.builder();
             allIndices = ImmutableSet.builder();
             originalRequested = ImmutableSet.builder();
@@ -389,7 +396,8 @@ public class IndexResolverReplacer {
             final IndicesOptions indicesOptions = indicesOptionsFrom(localRequest);
             final boolean enableCrossClusterResolution = localRequest instanceof FieldCapabilitiesRequest
                 || localRequest instanceof SearchRequest
-                || localRequest instanceof ResolveIndexAction.Request;
+                || localRequest instanceof ResolveIndexAction.Request
+                || (remoteIndicesDeclaredBy != null && localRequest == remoteIndicesDeclaredBy);
             // skip the whole thing if we have seen this exact resolveIndexPatterns request
             final AlreadyResolvedKey alreadyResolvedKey;
             if (original != null) {
@@ -533,13 +541,21 @@ public class IndexResolverReplacer {
 
     // dnfof
     public boolean replace(final TransportRequest request, boolean retainMode, String... replacements) {
+        return replace(request, retainMode, false, replacements);
+    }
+
+    /**
+     * As {@link #replace(TransportRequest, boolean, String...)}; {@code remoteIndicesDeclared} as for
+     * {@link #resolveRequest(Object, boolean)}, so that the names of other clusters are retained.
+     */
+    public boolean replace(final TransportRequest request, boolean retainMode, boolean remoteIndicesDeclared, String... replacements) {
         return getOrReplaceAllIndices(request, new IndicesProvider() {
 
             @Override
-            public String[] provide(String[] original, Object request, boolean supportsReplace) {
+            public String[] provide(String[] original, Object localRequest, boolean supportsReplace) {
                 if (supportsReplace) {
                     if (retainMode && !isAllWithNoRemote(original)) {
-                        final Resolved resolved = resolveRequest(request);
+                        final Resolved resolved = resolveRequest(localRequest, remoteIndicesDeclared && localRequest == request);
                         final List<String> retained = WildcardMatcher.from(resolved.getAllIndices())
                             .getMatchAny(replacements, Collectors.toList());
                         retained.addAll(resolved.getRemoteIndices());
@@ -554,15 +570,34 @@ public class IndexResolverReplacer {
     }
 
     public boolean replace(final TransportRequest request, boolean retainMode, Collection<String> replacements) {
-        return replace(request, retainMode, replacements.toArray(new String[replacements.size()]));
+        return replace(request, retainMode, false, replacements);
+    }
+
+    public boolean replace(
+        final TransportRequest request,
+        boolean retainMode,
+        boolean remoteIndicesDeclared,
+        Collection<String> replacements
+    ) {
+        return replace(request, retainMode, remoteIndicesDeclared, replacements.toArray(new String[replacements.size()]));
     }
 
     public Resolved resolveRequest(final Object request) {
+        return resolveRequest(request, false);
+    }
+
+    /**
+     * As {@link #resolveRequest(Object)}. {@code remoteIndicesDeclared}: the action of {@code request} reports, through
+     * core's {@code TransportIndicesResolvingAction}, that the request names indices of other clusters
+     * ({@code remote:index}). Its names of other clusters
+     * then resolve as remote, as for a search: they are not checked here, and the remote cluster checks them.
+     */
+    public Resolved resolveRequest(final Object request, boolean remoteIndicesDeclared) {
         if (log.isDebugEnabled()) {
             log.debug("Resolve aliases, indices and types from {}", request.getClass().getSimpleName());
         }
 
-        final ResolvedIndicesProvider resolvedIndicesProvider = new ResolvedIndicesProvider(request);
+        final ResolvedIndicesProvider resolvedIndicesProvider = new ResolvedIndicesProvider(request, remoteIndicesDeclared);
 
         getOrReplaceAllIndices(request, resolvedIndicesProvider, false);
 
