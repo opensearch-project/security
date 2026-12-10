@@ -57,14 +57,12 @@ import org.opensearch.action.admin.indices.delete.DeleteIndexAction;
 import org.opensearch.action.admin.indices.mapping.get.GetFieldMappingsRequest;
 import org.opensearch.action.admin.indices.mapping.put.AutoPutMappingAction;
 import org.opensearch.action.admin.indices.mapping.put.PutMappingAction;
-import org.opensearch.action.admin.indices.resolve.ResolveIndexAction;
 import org.opensearch.action.admin.indices.settings.describe.IndicesDescribeSettingsAction;
 import org.opensearch.action.bulk.BulkAction;
 import org.opensearch.action.bulk.BulkItemRequest;
 import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkShardRequest;
 import org.opensearch.action.delete.DeleteAction;
-import org.opensearch.action.fieldcaps.FieldCapabilitiesRequest;
 import org.opensearch.action.get.MultiGetAction;
 import org.opensearch.action.index.IndexAction;
 import org.opensearch.action.search.MultiSearchAction;
@@ -80,7 +78,6 @@ import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.metadata.IndexNameExpressionResolver;
 import org.opensearch.cluster.metadata.Metadata;
-import org.opensearch.cluster.metadata.ResolvedIndices;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.common.Strings;
@@ -106,7 +103,6 @@ import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 import org.opensearch.tasks.Task;
 import org.opensearch.threadpool.ThreadPool;
-import org.opensearch.transport.RemoteClusterService;
 
 import static org.opensearch.security.OpenSearchSecurityPlugin.traceAction;
 import static org.opensearch.security.support.ConfigConstants.OPENSEARCH_SECURITY_DLS_REQUEST_HEADERS;
@@ -386,10 +382,7 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
             return presponse;
         }
 
-        // An action can report that its request names indices of other clusters (core TransportIndicesResolvingAction):
-        // they resolve as remote, as for a search.
-        final boolean remoteIndicesDeclared = declaresRemoteIndices(context);
-        final Resolved requestedResolved = this.irr.resolveRequest(request, remoteIndicesDeclared);
+        final Resolved requestedResolved = this.irr.resolveRequest(request);
 
         log.debug("RequestedResolved : {}", requestedResolved);
 
@@ -516,7 +509,7 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
 
         if (presponse.isPartiallyOk()) {
             if (dnfofPossible) {
-                if (irr.replace(request, true, remoteIndicesDeclared, presponse.getAvailableIndices())) {
+                if (irr.replace(request, true, presponse.getAvailableIndices())) {
                     return PrivilegesEvaluatorResponse.ok();
                 }
             }
@@ -565,40 +558,6 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
     @Override
     public boolean notFailOnForbiddenEnabled() {
         return dnfofEnabled;
-    }
-
-    /**
-     * True when the action of the request reports, through core's {@code TransportIndicesResolvingAction}, indices of
-     * other clusters for it. Asked only for a request that names one ({@code remote:index}) and is not a search, field
-     * capabilities or resolve request, whose remote names resolve as remote already; so other requests cost nothing.
-     */
-    boolean declaresRemoteIndices(PrivilegesEvaluationContext context) {
-        ActionRequest request = context.getRequest();
-        if (request instanceof SearchRequest
-            || request instanceof FieldCapabilitiesRequest
-            || request instanceof ResolveIndexAction.Request
-            || !(request instanceof IndicesRequest indicesRequest)
-            || !namesAnotherCluster(indicesRequest.indices())) {
-            return false;
-        }
-        try {
-            return context.getResolvedIndices() instanceof ResolvedIndices resolved && !resolved.remote().isEmpty();
-        } catch (RuntimeException e) {
-            // As before: the names of other clusters resolve as local names.
-            log.debug("Could not resolve the indices of {}", request.getClass().getName(), e);
-            return false;
-        }
-    }
-
-    private static boolean namesAnotherCluster(String[] names) {
-        if (names != null) {
-            for (String name : names) {
-                if (name != null && name.indexOf(RemoteClusterService.REMOTE_CLUSTER_INDEX_SEPARATOR) > 0) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private ImmutableSet<String> evaluateAdditionalIndexPermissions(final ActionRequest request, final String originalAction) {
