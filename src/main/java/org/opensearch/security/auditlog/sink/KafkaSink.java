@@ -47,21 +47,11 @@ public class KafkaSink extends AuditLogSink {
             return;
         }
 
-        final Properties producerProps = new Properties();
-
-        for (String key : sinkSettings.names()) {
-            if (!key.equals("topic_name")) {
-                producerProps.put(key.replace('_', '.'), sinkSettings.get(key));
-            }
-        }
-
-        producerProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, LongSerializer.class.getName());
-        producerProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
         topicName = sinkSettings.get("topic_name");
 
+        final Properties producerProps;
         try {
-            resolveStoreType(producerProps, "ssl.keystore");
-            resolveStoreType(producerProps, "ssl.truststore");
+            producerProps = producerProperties(sinkSettings);
         } catch (IllegalArgumentException | UncheckedIOException e) {
             log.error("Failed to configure Kafka producer: {}", e.getMessage());
             this.valid = false;
@@ -116,6 +106,36 @@ public class KafkaSink extends AuditLogSink {
     @Override
     public boolean isHandlingBackpressure() {
         return true;
+    }
+
+    /**
+     * The producer properties for the sink settings: each setting key with {@code _} replaced by {@code .}, except
+     * {@code topic_name}, plus the serializers of the sink.
+     */
+    static Properties producerProperties(final Settings sinkSettings) {
+        final Properties producerProps = new Properties();
+        for (String key : sinkSettings.names()) {
+            if (!key.equals("topic_name")) {
+                producerProps.put(key.replace('_', '.'), sinkSettings.get(key));
+            }
+        }
+        producerProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, LongSerializer.class.getName());
+        producerProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
+        resolveStoreType(producerProps, "ssl.keystore");
+        resolveStoreType(producerProps, "ssl.truststore");
+        selectTlsProviderForPkcs11KeyStore(producerProps);
+        return producerProps;
+    }
+
+    /**
+     * BC JSSE cannot sign with a private key that stays on a PKCS#11 token, so with a PKCS#11 key store the producer runs
+     * TLS on the JDK's SunJSSE, as the node's own TLS does. A TLS provider that is configured is kept.
+     */
+    private static void selectTlsProviderForPkcs11KeyStore(final Properties producerProps) {
+        final boolean pkcs11KeyStore = PemKeyReader.PKCS11.equalsIgnoreCase(producerProps.getProperty("ssl.keystore.type"));
+        if (pkcs11KeyStore && producerProps.getProperty("ssl.provider") == null) {
+            producerProps.put("ssl.provider", "SunJSSE");
+        }
     }
 
     /**
