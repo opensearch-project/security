@@ -73,11 +73,19 @@ public class KafkaSink extends AuditLogSink {
         // ssl.truststore.location
         // sasl.kerberos.kinit.cmd
 
+        final Thread thread = Thread.currentThread();
+        final ClassLoader originalClassLoader = thread.getContextClassLoader();
         try {
+            // The Kafka client loads its own classes, such as the serializers and its default SASL classes, through the
+            // context class loader. On a node that is the class loader of OpenSearch, which does not see the plugin's
+            // Kafka client, so creating the producer would fail and stop the node.
+            thread.setContextClassLoader(KafkaSink.class.getClassLoader());
             this.producer = AccessController.doPrivilegedChecked(() -> new KafkaProducer<Long, String>(producerProps));
         } catch (Exception e) {
             log.error("Failed to configure Kafka producer due to ", e);
             this.valid = false;
+        } finally {
+            thread.setContextClassLoader(originalClassLoader);
         }
 
     }

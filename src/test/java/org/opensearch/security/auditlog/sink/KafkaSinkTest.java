@@ -11,6 +11,10 @@
 
 package org.opensearch.security.auditlog.sink;
 
+import java.net.URL;
+import java.net.URLClassLoader;
+
+import org.apache.kafka.clients.producer.ProducerConfig;
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
@@ -35,6 +39,41 @@ public class KafkaSinkTest extends AbstractAuditlogUnitTest {
     @BeforeClass
     public static void createTopic() throws Exception {
         KAFKA.createTopic("compliance");
+    }
+
+    /**
+     * On a node the context class loader is the one of OpenSearch, which does not see the Kafka client of the plugin. The
+     * sink has to create its producer anyway.
+     */
+    @Test
+    public void storesAuditMessageWhenContextClassLoaderCannotSeeKafka() throws Exception {
+        // Initialized with the test class loader first, so that a failing producer cannot leave ProducerConfig broken for
+        // the other tests of this JVM.
+        ProducerConfig.configNames();
+        KAFKA.createTopic("context-class-loader");
+        final Settings settings = Settings.builder()
+            .put("path.home", ".")
+            .put("plugins.security.audit.type", "kafka")
+            .put("plugins.security.audit.config.bootstrap_servers", KAFKA.bootstrapServers())
+            .put("plugins.security.audit.config.topic_name", "context-class-loader")
+            .build();
+
+        final Thread thread = Thread.currentThread();
+        final ClassLoader originalClassLoader = thread.getContextClassLoader();
+        final AuditLogSink sink;
+        try (URLClassLoader withoutKafka = new URLClassLoader(new URL[0], ClassLoader.getPlatformClassLoader())) {
+            thread.setContextClassLoader(withoutKafka);
+            sink = new SinkProvider(settings, null, null, null, null).getDefaultSink();
+        } finally {
+            thread.setContextClassLoader(originalClassLoader);
+        }
+
+        try {
+            assertThat(sink.doStore(MockAuditMessageFactory.validAuditMessage(AuditCategory.MISSING_PRIVILEGES)), is(true));
+            assertThat(KAFKA.awaitRecords("context-class-loader", 1), hasSize(1));
+        } finally {
+            sink.close();
+        }
     }
 
     @Test
