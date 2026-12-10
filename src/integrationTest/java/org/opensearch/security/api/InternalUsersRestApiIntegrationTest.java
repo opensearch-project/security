@@ -1147,9 +1147,30 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     }
 
     @Test
+    public void renameRejectsNewNameAlreadyInRoleMapping() throws Exception {
+        // A mapping left over from a deleted user would give the renamed user a role it did not have.
+        final var oldName = "rename_src_" + randomAsciiAlphanumOfLength(8);
+        final var newName = "rename_dst_" + randomAsciiAlphanumOfLength(8);
+        final var role = "rename_role_" + randomAsciiAlphanumOfLength(8);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(oldName), internalUserWithPassword(randomAsciiAlphanumOfLength(12))), isCreated());
+            createRoleMappedToUsers(client, role, newName);
+
+            final var response = client.postJson(renamePath(oldName), renameBody(newName));
+            assertThat(response.getStatusCode(), is(409));
+            assertThat(
+                response.getTextFromJsonBody("/message"),
+                is("Role mappings already list '" + newName + "'. Remove '" + newName + "' from them or choose another name.")
+            );
+            assertThat(client.get(apiPath(oldName)), isOk());
+            assertThat(client.get(apiPath(newName)), isNotFound());
+            assertThat(mappedUsers(client, role), is(List.of(newName)));
+        }
+    }
+
+    @Test
     public void renameMergesExistingReferenceToNewName() throws Exception {
-        // A role mapping can already list the new name, for example left over from a deleted user. The renamed user
-        // inherits that mapping, and the mapping ends up with a single entry for the new name.
+        // A mapping that lists both names already grants the role to the user, so the rename keeps a single entry for the new name.
         final var oldName = "rename_src_" + randomAsciiAlphanumOfLength(8);
         final var newName = "rename_dst_" + randomAsciiAlphanumOfLength(8);
         final var otherUser = "rename_other_" + randomAsciiAlphanumOfLength(8);

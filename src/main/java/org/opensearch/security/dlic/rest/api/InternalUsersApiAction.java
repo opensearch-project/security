@@ -275,6 +275,19 @@ public class InternalUsersApiAction extends AbstractApiAction {
         if (internalUsers.exists(newUsername)) {
             return ValidationResult.error(RestStatus.CONFLICT, conflictMessage("User '" + newUsername + "' already exists."));
         }
+        // A mapping that names the new user but not the old one, for example left over from a deleted user, would give the
+        // renamed user a role it did not have. Wildcard entries are not checked here; they match by pattern, not by name.
+        for (final var entry : rolesMapping.getCEntries().entrySet()) {
+            final var users = ((RoleMappings) entry.getValue()).getUsers();
+            if (users.contains(newUsername) && !users.contains(oldUsername)) {
+                return ValidationResult.error(
+                    RestStatus.CONFLICT,
+                    conflictMessage(
+                        "Role mappings already list '" + newUsername + "'. Remove '" + newUsername + "' from them or choose another name."
+                    )
+                );
+            }
+        }
 
         // Rewrite explicit "users" references in role mappings. Wildcard patterns (e.g. "ali*") are left untouched.
         final var updatedRolesMapping = rolesMapping.deepClone();
