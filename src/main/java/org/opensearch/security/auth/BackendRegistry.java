@@ -240,6 +240,15 @@ public class BackendRegistry {
     }
 
     /**
+     * Checks if the request uses a SuperAdmin certificate. The certificate DN is read from the thread context.
+     */
+    public boolean hasSuperAdminCertificate() {
+        final String sslPrincipal = (String) this.threadPool.getThreadContext()
+            .getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
+        return adminDns.isAdminDN(sslPrincipal);
+    }
+
+    /**
      * Iterates through configured auth domains, extracting credentials from the request and thread context.
      * Credentials are authenticated with the auth backend. Resulting user and roles are stashed in the thread context.
      * @param request specifying HTTP headers, client ip, and channel to send error response.
@@ -267,9 +276,9 @@ public class BackendRegistry {
         auth backend.
          */
         ThreadContext threadContext = this.threadPool.getThreadContext();
-        final String sslPrincipal = (String) threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
-        if (adminDns.isAdminDN(sslPrincipal)) {
+        if (hasSuperAdminCertificate()) {
             // PKI authenticated REST call
+            final String sslPrincipal = (String) threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
             User superuser = new User(sslPrincipal);
             threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, superuser);
             threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, superuser);

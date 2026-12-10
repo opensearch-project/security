@@ -239,6 +239,10 @@ public class ConfigConstants {
     public static final String SECURITY_AUDIT_OPENSEARCH_INDEX = "index";
     public static final String SECURITY_AUDIT_OPENSEARCH_TYPE = "type";
 
+    // Internal OpenSearch: create an index template with mappings for the audit log indices
+    // TODO: default to true in 4.0
+    public static final String SECURITY_AUDIT_OPENSEARCH_INDEX_TEMPLATE_ENABLED = "index_template.enabled";
+
     // External OpenSearch
     public static final String SECURITY_AUDIT_EXTERNAL_OPENSEARCH_HTTP_ENDPOINTS = "http_endpoints";
     public static final String SECURITY_AUDIT_CONFIG_USERNAME = "username";
@@ -355,7 +359,7 @@ public class ConfigConstants {
     // Maximum allowed length for any string value in a Security REST API request body. Guards against oversized inputs
     // while remaining configurable, since free-form fields such as DLS/FLS queries can legitimately exceed the default.
     public static final String SECURITY_RESTAPI_MAX_STRING_LENGTH = SECURITY_SETTINGS_PREFIX + "restapi.max_string_length";
-    public static final int SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT = 4096;
+    public static final int SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT = 1_048_576;
     // Maximum number of resources a single bulk PUT request to a Security REST API collection endpoint may carry. The whole
     // request is validated synchronously before anything is written, so this bounds the work one request can demand.
     public static final String SECURITY_RESTAPI_BULK_MAX_ENTRIES = SECURITY_SETTINGS_PREFIX + "restapi.bulk_max_entries";
