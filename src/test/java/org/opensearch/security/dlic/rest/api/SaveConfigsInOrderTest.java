@@ -13,6 +13,7 @@ package org.opensearch.security.dlic.rest.api;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Test;
@@ -40,7 +41,6 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -61,7 +61,7 @@ public class SaveConfigsInOrderTest {
 
     private final List<List<String>> reloads = new ArrayList<>();
 
-    private final AtomicReference<IndexResponse> success = new AtomicReference<>();
+    private final AtomicBoolean succeeded = new AtomicBoolean();
 
     private final AtomicReference<Exception> failure = new AtomicReference<>();
 
@@ -72,7 +72,7 @@ public class SaveConfigsInOrderTest {
         AbstractApiAction.saveConfigsInOrderAsync(dependencies, client, threeWrites(), listener());
 
         assertThat(writes, contains("internalusers:1", "rolesmapping:2", "roles:3"));
-        assertThat(success.get().getId(), is("roles"));
+        assertThat(succeeded.get(), is(true));
         assertThat(reloads.isEmpty(), is(true));
     }
 
@@ -86,7 +86,7 @@ public class SaveConfigsInOrderTest {
         // Undo writes are guarded by the _seq_no our own writes produced (100, 101), newest first.
         assertThat(writes, contains("internalusers:1", "rolesmapping:2", "roles:3", "rolesmapping:101", "internalusers:100"));
         assertThat(reloads, contains(List.of("internalusers", "rolesmapping")));
-        assertThat(success.get(), is(nullValue()));
+        assertThat(succeeded.get(), is(false));
         assertThat(failure.get(), instanceOf(VersionConflictEngineException.class));
     }
 
@@ -123,14 +123,6 @@ public class SaveConfigsInOrderTest {
     }
 
     @Test
-    public void emptyBatchFailsWithoutWriting() {
-        AbstractApiAction.saveConfigsInOrderAsync(dependencies, client, List.of(), listener());
-
-        assertThat(writes.isEmpty(), is(true));
-        assertThat(failure.get(), instanceOf(IllegalArgumentException.class));
-    }
-
-    @Test
     public void failedFirstWriteReportsFailureWithoutUndo() throws Exception {
         writeOutcomes(conflict());
 
@@ -155,8 +147,8 @@ public class SaveConfigsInOrderTest {
         );
     }
 
-    private ActionListener<IndexResponse> listener() {
-        return ActionListener.wrap(success::set, failure::set);
+    private ActionListener<Void> listener() {
+        return ActionListener.wrap(ignored -> succeeded.set(true), failure::set);
     }
 
     /** One outcome per index call, in order: null means success (with _seq_no 100 + call number), otherwise the failure. */
@@ -206,7 +198,7 @@ public class SaveConfigsInOrderTest {
 
         assertThat(writes, contains("internalusers:1", "rolesmapping:2", "roles:3", "rolesmapping:101", "internalusers:100"));
         assertThat(reloads, contains(List.of("internalusers", "rolesmapping")));
-        assertThat(success.get(), is(nullValue()));
+        assertThat(succeeded.get(), is(false));
         assertThat(failure.get(), instanceOf(AbstractApiAction.PartiallyAppliedConfigWriteException.class));
         // Every write was restored, so no config type is left holding the batch's update.
         assertThat(((AbstractApiAction.PartiallyAppliedConfigWriteException) failure.get()).notRestored(), is(empty()));

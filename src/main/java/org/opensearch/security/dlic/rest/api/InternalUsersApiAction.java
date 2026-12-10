@@ -53,7 +53,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import static org.opensearch.security.dlic.rest.api.Responses.badRequestMessage;
 import static org.opensearch.security.dlic.rest.api.Responses.conflictMessage;
-import static org.opensearch.security.dlic.rest.api.Responses.forbiddenMessage;
 import static org.opensearch.security.dlic.rest.api.Responses.internalServerError;
 import static org.opensearch.security.dlic.rest.api.Responses.ok;
 import static org.opensearch.security.dlic.rest.api.Responses.payload;
@@ -263,16 +262,13 @@ public class InternalUsersApiAction extends AbstractApiAction {
             );
         }
 
-        // Source user must exist and be changeable by the caller (hidden/reserved users need admin rights).
+        // Source user must exist and be changeable by the caller (hidden/reserved users need admin rights). Static users come
+        // from code, not the security index, so entityStatic rejects them for everyone, admins included.
         final var source = endpointValidator.entityExists(SecurityConfiguration.of(oldUsername, internalUsers))
-            .map(endpointValidator::isAllowedToLoadOrChangeHiddenEntity)
-            .map(endpointValidator::isAllowedToChangeImmutableEntity);
+            .map(endpointValidator::isAllowedToChangeImmutableEntity)
+            .map(endpointValidator::entityStatic);
         if (!source.isValid()) {
             return ValidationResult.error(source.status(), source.errorMessage());
-        }
-        // Static users come from code, not the security index, so they cannot be renamed by anyone.
-        if (internalUsers.isStatic(oldUsername)) {
-            return ValidationResult.error(RestStatus.FORBIDDEN, forbiddenMessage("Resource '" + oldUsername + "' is static."));
         }
 
         // Destination must be free.

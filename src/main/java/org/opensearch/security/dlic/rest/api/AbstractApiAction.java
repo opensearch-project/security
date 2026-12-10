@@ -776,18 +776,14 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
      * when a write fails the completed ones are restored in reverse order before the failure is reported; if a restore fails
      * too, the listener gets a {@link PartiallyAppliedConfigWriteException}. After a failure this method reloads every type it
      * wrote. After success it reloads nothing: the caller must call {@link #reloadConfigs} for the written types, which lets it
-     * act on the completed write first, for example to audit it. {@code writes} must not be empty.
+     * act on the completed write first, for example to audit it.
      */
     public static void saveConfigsInOrderAsync(
         final SecurityApiDependencies dependencies,
         final Client client,
         final List<ConfigWrite> writes,
-        final ActionListener<IndexResponse> listener
+        final ActionListener<Void> listener
     ) {
-        if (writes.isEmpty()) {
-            listener.onFailure(new IllegalArgumentException("No config documents to write"));
-            return;
-        }
         writeNext(dependencies, client, writes, new ArrayList<>(), listener);
     }
 
@@ -810,10 +806,10 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
         final Client client,
         final List<ConfigWrite> writes,
         final List<IndexResponse> completed,
-        final ActionListener<IndexResponse> listener
+        final ActionListener<Void> listener
     ) {
         if (completed.size() == writes.size()) {
-            listener.onResponse(completed.get(completed.size() - 1));
+            listener.onResponse(null);
             return;
         }
         final var write = writes.get(completed.size());
@@ -837,7 +833,7 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
         final List<IndexResponse> completed,
         final int index,
         final Exception failure,
-        final ActionListener<IndexResponse> listener
+        final ActionListener<Void> listener
     ) {
         if (index < 0) {
             reloadAfterFailure(client, writes, completed, failure, listener);
@@ -875,7 +871,7 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
         final List<ConfigWrite> writes,
         final List<IndexResponse> completed,
         final Exception failure,
-        final ActionListener<IndexResponse> listener
+        final ActionListener<Void> listener
     ) {
         final String[] written = configTypeNames(writes.subList(0, completed.size())).toArray(new String[0]);
         reloadConfigs(client, written, ActionListener.wrap(ignored -> listener.onFailure(failure), reloadFailure -> {
