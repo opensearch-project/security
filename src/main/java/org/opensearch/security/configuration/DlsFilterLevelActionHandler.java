@@ -244,6 +244,8 @@ public class DlsFilterLevelActionHandler {
     }
 
     private boolean handle(SearchRequest searchRequest, DlsFilter filter) {
+        // Core resolves terms lookups when it rewrites the search. Pass the grant through the search's
+        // context so the lookup requests issued during that rewrite can use it.
         filter.lookupDocuments().applyTo(threadContext);
 
         String localClusterAlias = searchRequest.getLocalClusterAlias();
