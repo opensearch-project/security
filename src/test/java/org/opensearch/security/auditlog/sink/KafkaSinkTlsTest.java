@@ -47,6 +47,13 @@ public class KafkaSinkTlsTest {
     @ClassRule
     public static final KafkaBrokerRule MUTUAL_TLS = KafkaBrokerRule.tls("required");
 
+    // At least 14 characters: in FIPS mode the Kafka client uses the SCRAM password as an HMAC key of at least 112 bits.
+    protected static final String SCRAM_USER = "audit";
+    protected static final String SCRAM_PASSWORD = "audit-scram-password";
+
+    @ClassRule
+    public static final KafkaBrokerRule SCRAM = KafkaBrokerRule.scram(SCRAM_USER, SCRAM_PASSWORD);
+
     @Test
     public void storesAuditMessageOverTls() throws Exception {
         final String topic = newTopic(TLS);
@@ -71,6 +78,26 @@ public class KafkaSinkTlsTest {
         final String topic = newTopic(MUTUAL_TLS);
         final Settings.Builder settings = sinkSettings(MUTUAL_TLS, topic);
         putTrustStore(settings, MUTUAL_TLS.trustStore());
+
+        assertAuditMessageHandedToFallback(settings.build());
+    }
+
+    @Test
+    public void storesAuditMessageOverScram() throws Exception {
+        final String topic = newTopic(SCRAM);
+        final Settings.Builder settings = sinkSettings(SCRAM, topic);
+        putTrustStore(settings, SCRAM.trustStore());
+        putScramLogin(settings, SCRAM_PASSWORD);
+
+        assertAuditMessageArrives(SCRAM, topic, settings.build());
+    }
+
+    @Test
+    public void rejectsAuditMessageWithWrongScramPassword() throws Exception {
+        final String topic = newTopic(SCRAM);
+        final Settings.Builder settings = sinkSettings(SCRAM, topic);
+        putTrustStore(settings, SCRAM.trustStore());
+        putScramLogin(settings, "wrong-" + SCRAM_PASSWORD);
 
         assertAuditMessageHandedToFallback(settings.build());
     }
@@ -157,6 +184,13 @@ public class KafkaSinkTlsTest {
             .put(SINK_PREFIX + "client_id", "opensearch_cluster_1")
             // Without it the producer waits up to 60 seconds for metadata it can never get from a refusing broker.
             .put(SINK_PREFIX + "max_block_ms", "10000");
+    }
+
+    /** Logs in as {@link #SCRAM_USER} with SCRAM-SHA-512 over TLS. */
+    protected static void putScramLogin(final Settings.Builder settings, final String password) {
+        settings.put(SINK_PREFIX + "security_protocol", "SASL_SSL");
+        settings.put(SINK_PREFIX + "sasl_mechanism", "SCRAM-SHA-512");
+        settings.put(SINK_PREFIX + "sasl_jaas_config", KafkaBrokerRule.scramJaasConfig(SCRAM_USER, password));
     }
 
     protected static void putTrustStore(final Settings.Builder settings, final TypedStore trustStore) {
