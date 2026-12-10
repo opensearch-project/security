@@ -38,36 +38,36 @@ import static org.opensearch.test.framework.matcher.RestMatchers.isForbidden;
 import static org.junit.Assume.assumeTrue;
 
 /**
- * A search template over indices of other clusters ({@code remote:index}). Its request is not a search request, but its
- * action reports the remote indices through core's {@code TransportIndicesResolvingAction}. So this cluster checks only
- * its own indices, as for a search, and the remote cluster checks the others.
+ * Requests other than a search that name indices of other clusters ({@code remote:index}): a search template and a point
+ * in time. Their requests return true from {@code IndicesRequest.supportsRemoteIndices()}, so this cluster checks only its
+ * own indices, as for a search, and the remote cluster checks the others.
  */
 @RunWith(Parameterized.class)
-public class CrossClusterSearchTemplateIntTests {
+public class CrossClusterRemoteIndicesIntTests {
 
     static final TestIndex INDEX_A1 = TestIndex.name("index_a1").documentCount(1).seed(1).build();
     static final TestIndex INDEX_B1 = TestIndex.name("index_b1").documentCount(1).seed(2).build();
     static final TestIndex INDEX_R1 = TestIndex.name("index_r1").documentCount(1).seed(11).build();
 
-    static final TestSecurityConfig.Role ROLE_A = new TestSecurityConfig.Role("search_template_role_a").clusterPermissions(
+    static final TestSecurityConfig.Role ROLE_A = new TestSecurityConfig.Role("remote_indices_role_a").clusterPermissions(
         "cluster_composite_ops_ro",
         "cluster_monitor"
     ).indexPermissions("read").on("index_a*");
-    static final TestSecurityConfig.Role ROLE_A_REMOTE = new TestSecurityConfig.Role("search_template_role_a").clusterPermissions(
+    static final TestSecurityConfig.Role ROLE_A_REMOTE = new TestSecurityConfig.Role("remote_indices_role_a").clusterPermissions(
         "cluster_composite_ops_ro",
         "cluster_monitor"
     ).indexPermissions("read", "indices:admin/shards/search_shards").on("index_r*");
-    static final TestSecurityConfig.User USER_A = new TestSecurityConfig.User("search_template_user_a").referencedRoles(ROLE_A);
+    static final TestSecurityConfig.User USER_A = new TestSecurityConfig.User("remote_indices_user_a").referencedRoles(ROLE_A);
 
-    static final TestSecurityConfig.Role ROLE_R = new TestSecurityConfig.Role("search_template_role_r").clusterPermissions(
+    static final TestSecurityConfig.Role ROLE_R = new TestSecurityConfig.Role("remote_indices_role_r").clusterPermissions(
         "cluster_composite_ops_ro",
         "cluster_monitor"
     );
-    static final TestSecurityConfig.Role ROLE_R_REMOTE = new TestSecurityConfig.Role("search_template_role_r").clusterPermissions(
+    static final TestSecurityConfig.Role ROLE_R_REMOTE = new TestSecurityConfig.Role("remote_indices_role_r").clusterPermissions(
         "cluster_composite_ops_ro",
         "cluster_monitor"
     ).indexPermissions("read", "indices:admin/shards/search_shards").on("index_r*");
-    static final TestSecurityConfig.User USER_R = new TestSecurityConfig.User("search_template_user_r").referencedRoles(ROLE_R);
+    static final TestSecurityConfig.User USER_R = new TestSecurityConfig.User("remote_indices_user_r").referencedRoles(ROLE_R);
 
     static final String MATCH_ALL = "{\"source\": {\"query\": {\"match_all\": {}}, \"size\": 100}}";
 
@@ -95,13 +95,13 @@ public class CrossClusterSearchTemplateIntTests {
 
     @ClassRule
     public static final ClusterConfig.ClusterInstances clusters = new ClusterConfig.ClusterInstances(
-        CrossClusterSearchTemplateIntTests::clusterBuilder
+        CrossClusterRemoteIndicesIntTests::clusterBuilder
     );
 
     final LocalCluster cluster;
     final ClusterConfig clusterConfig;
 
-    public CrossClusterSearchTemplateIntTests(ClusterConfig clusterConfig) {
+    public CrossClusterRemoteIndicesIntTests(ClusterConfig clusterConfig) {
         this.cluster = clusters.get(clusterConfig);
         this.clusterConfig = clusterConfig;
     }
@@ -155,6 +155,38 @@ public class CrossClusterSearchTemplateIntTests {
             } else {
                 assertThat(response.getBody(), response.getStatusCode(), not(equalTo(200)));
             }
+        }
+    }
+
+    @Test
+    public void pointInTimeOnRemoteIndex() {
+        assertThat(
+            searchWithNewPointInTime(USER_A, "remote_1:index_r1"),
+            containsExactly().andFromRemote("remote_1", INDEX_R1).at("hits.hits[*]._index")
+        );
+    }
+
+    @Test
+    public void pointInTimeOnLocalAndRemoteIndices() {
+        assertThat(
+            searchWithNewPointInTime(USER_A, "index_a1,remote_1:index_r1"),
+            containsExactly(INDEX_A1).andFromRemote("remote_1", INDEX_R1).at("hits.hits[*]._index")
+        );
+    }
+
+    @Test
+    public void pointInTimeStillChecksLocalIndices() {
+        try (TestRestClient client = cluster.getRestClient(USER_R)) {
+            assertThat(client.post("index_a1,remote_1:index_r1/_search/point_in_time?keep_alive=1m"), isForbidden());
+        }
+    }
+
+    private TestRestClient.HttpResponse searchWithNewPointInTime(TestSecurityConfig.User user, String indices) {
+        try (TestRestClient client = cluster.getRestClient(user)) {
+            TestRestClient.HttpResponse created = client.post(indices + "/_search/point_in_time?keep_alive=1m");
+            assertThat(created.getBody(), created.getStatusCode(), equalTo(200));
+            String pitId = created.getTextFromJsonBody("/pit_id");
+            return client.postJson("_search", "{\"pit\": {\"id\": \"" + pitId + "\"}, \"size\": 100}");
         }
     }
 
