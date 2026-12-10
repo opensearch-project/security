@@ -348,7 +348,28 @@ public class InternalUsersApiAction extends AbstractApiAction {
         };
         saveConfigsInOrderAsync(securityApiDependencies, client, writes, ActionListener.wrap(ignored -> {
             auditRename(plan, true, requestedBy);
-            reloadConfigs(client, configTypeNames(writes).toArray(new String[0]), restResponse);
+            reloadConfigs(
+                client,
+                configTypeNames(writes).toArray(new String[0]),
+                ActionListener.wrap(restResponse::onResponse, reloadFailure -> {
+                    // Both documents are saved, so repeating the request would fail with 404; the nodes just need to reload.
+                    LOGGER.error(
+                        "Internal user '{}' was renamed to '{}', but reloading the security configuration failed",
+                        plan.oldUsername(),
+                        plan.newUsername(),
+                        reloadFailure
+                    );
+                    internalServerError(
+                        channel,
+                        "'"
+                            + plan.oldUsername()
+                            + "' was renamed to '"
+                            + plan.newUsername()
+                            + "' and the change is saved, but reloading the security configuration failed on some nodes. "
+                            + "Do not repeat the request. An administrator can reload the configuration with DELETE /_plugins/_security/api/cache."
+                    );
+                })
+            );
         }, failure -> {
             // saveConfigsInOrderAsync has already reloaded the written types, so nodes serve what the index now holds.
             if (failure instanceof PartiallyAppliedConfigWriteException partial && partial.notRestored().isEmpty()) {

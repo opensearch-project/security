@@ -218,6 +218,23 @@ public class InternalUsersApiActionRenameTest {
     }
 
     @Test
+    public void failedReloadAfterBothWritesReportsRenameAsSaved() throws Exception {
+        writeOutcomes(null, null);
+        reloadsFail();
+
+        action.executeRename(channel, client, plan(), "admin");
+
+        // Both documents are saved, so there is nothing to undo; only the reload is reported, once.
+        assertThat(writtenDocIds(), contains("internalusers", "rolesmapping"));
+        assertThat(reloads, contains(List.of("internalusers", "rolesmapping")));
+        final var response = sentResponse();
+        assertThat(response.status(), is(RestStatus.INTERNAL_SERVER_ERROR));
+        assertThat(response.content().utf8ToString(), containsString("Do not repeat the request"));
+        assertThat(response.content().utf8ToString(), containsString("DELETE /_plugins/_security/api/cache"));
+        verify(auditLog).logInternalUserRenamed("alice", "alice2", List.of("readall"), true, "admin");
+    }
+
+    @Test
     public void staticUserCannotBeRenamedEvenByAdmin() throws Exception {
         // The generic immutable-entity check lets REST admins past "static", so the rename must block it explicitly.
         when(restApiAuthorizationEvaluator.isCurrentUserAdminFor(any())).thenReturn(true);
