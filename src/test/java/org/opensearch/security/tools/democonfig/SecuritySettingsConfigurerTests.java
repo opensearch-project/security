@@ -241,6 +241,49 @@ public class SecuritySettingsConfigurerTests {
     }
 
     @Test
+    public void testUpdateAdminPasswordWithoutAdminUser() throws IOException {
+        writeInternalUsers("kirk:", "  hash: \"" + fixtureHasher().hash(randomAsciiAlphanumOfLength(16).toCharArray()) + "\"");
+
+        securitySettingsConfigurer.updateAdminPassword();
+
+        verifyStdOutContainsString("Admin password seems to be custom configured. Skipping update to admin password.");
+    }
+
+    @Test
+    public void testUpdateAdminPasswordWithAdminHashOfAnotherAlgorithm() throws IOException {
+        writeInternalUsers("admin:", "  hash: \"" + adminHashOfTheOtherAlgorithm() + "\"");
+
+        securitySettingsConfigurer.updateAdminPassword();
+
+        verifyStdOutContainsString("The admin hash in internal_users.yml was not created with the configured password hashing algorithm");
+        verifyStdOutContainsString("Admin password seems to be custom configured. Skipping update to admin password.");
+        verifyStdOutDoesNotContainString(adminHashOfTheOtherAlgorithm());
+    }
+
+    @Test
+    public void testConfigureSecuritySettings() throws IOException {
+        // At least 14 characters, so that it also passes the FIPS password floor.
+        final String adminPassword = "myStrongPassword123!";
+        SecuritySettingsConfigurer.ADMIN_PASSWORD = adminPassword;
+
+        securitySettingsConfigurer.configureSecuritySettings();
+
+        verifyStdOutContainsString("Admin password set successfully.");
+        final JsonNode admin = yamlMapper().readTree(new File(internalUsersFile())).get("admin");
+        assertThat(fixtureHasher().check(adminPassword.toCharArray(), admin.get("hash").asString()), is(true));
+        assertThat(isKeyPresentInYMLFile(installer.OPENSEARCH_CONF_FILE, "plugins.security.allow_unsafe_democertificates"), is(true));
+    }
+
+    @Test
+    public void testIsSecurityPluginConfiguredWithDemoCertsWithoutConfigFile() {
+        installer.OPENSEARCH_CONF_FILE = null;
+        assertThat(securitySettingsConfigurer.isSecurityPluginIsConfiguredWithDemoCerts(), is(false));
+
+        installer.OPENSEARCH_CONF_FILE = installer.OPENSEARCH_CONF_DIR + "missing.yml";
+        assertThat(securitySettingsConfigurer.isSecurityPluginIsConfiguredWithDemoCerts(), is(false));
+    }
+
+    @Test
     public void testSecurityPluginAlreadyConfigured() {
         securitySettingsConfigurer.writeSecurityConfigToOpenSearchYML();
         String expectedMessage = installer.OPENSEARCH_CONF_FILE + " seems to be already configured for Security. Quit.";
@@ -497,6 +540,31 @@ public class SecuritySettingsConfigurerTests {
 
     void verifyStdOutDoesNotContainString(String s) {
         assertThat(outContent.toString(), not(containsString(s)));
+    }
+
+    /**
+     * An admin hash that the configured hasher cannot read: PBKDF2 when the demo configuration hashes with BCrypt, and the
+     * shipped BCrypt hash when it hashes with PBKDF2 in FIPS mode.
+     */
+    private static String adminHashOfTheOtherAlgorithm() {
+        if (FipsMode.isEnabled()) {
+            return "$2a$12$VcCDgh2NDk07JGN0rjGbM.Ad41qVR/YFJcgHp0UGns5JDymv..TOG";
+        }
+        return "$3$2576980377600256$NfdR6dcLbtCLR74+zKBYmHXG5cU595rwzDRMEKe1ILvztgaxsSXpLGmIXX7J7PfWWZgtAwqZEzlxN6UX1h+HXOKFQBGrpMpdxcgzHHLALETBxfiuWbr386n5DnsQcddYr7bPYbtAYaX42bfoV2jQGI313U+r5cOTz/WEmQICGVY=$CxnUIa4fuF+6L/rkj6j1mf5MZtRs0PVpUpe/BS8e3j0=";
+    }
+
+    private String internalUsersFile() {
+        return installer.OPENSEARCH_CONF_DIR + "opensearch-security" + File.separator + "internal_users.yml";
+    }
+
+    private void writeInternalUsers(final String... users) throws IOException {
+        final List<String> content = new ArrayList<>(List.of("_meta:", "  type: \"internalusers\"", "  config_version: 2"));
+        content.addAll(List.of(users));
+        Files.write(Paths.get(internalUsersFile()), content, StandardCharsets.UTF_8);
+    }
+
+    private static PasswordHasher fixtureHasher() {
+        return PasswordHasherFactory.createPasswordHasher(fixtureHasherSettings());
     }
 
     private static Settings fixtureHasherSettings() {

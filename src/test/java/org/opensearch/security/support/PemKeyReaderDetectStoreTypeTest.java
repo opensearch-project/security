@@ -52,6 +52,12 @@ public class PemKeyReaderDetectStoreTypeTest extends LuceneTestCase {
     }
 
     @Test
+    public void detectsJceks() throws Exception {
+        File file = jceksHeaderFile();
+        assertThat(PemKeyReader.extractStoreType(file.getAbsolutePath(), null), equalTo(PemKeyReader.JCEKS));
+    }
+
+    @Test
     public void explicitTypeSkipsDetection() throws Exception {
         // file content is irrelevant when type is explicitly provided
         File file = tempDir.newFile("irrelevant.bin");
@@ -96,6 +102,33 @@ public class PemKeyReaderDetectStoreTypeTest extends LuceneTestCase {
         assertNotNull(ks);
         assertThat(ks.getType(), equalTo(DEFAULT_STORE_TYPE));
         assertThat(ks.size(), equalTo(0));
+    }
+
+    // Detection reads only the header: a JKS store starts with the magic number 0xFEEDFEED.
+    File jksHeaderFile() throws Exception {
+        File file = tempDir.newFile("store.jks");
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(new byte[] { (byte) 0xFE, (byte) 0xED, (byte) 0xFE, (byte) 0xED, 0x00, 0x00, 0x00, 0x02 });
+        }
+        return file;
+    }
+
+    // Detection reads only the header: a PKCS12 store is a SEQUENCE that starts with the INTEGER version 3.
+    File pkcs12HeaderFile() throws Exception {
+        File file = tempDir.newFile("store.p12");
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(new byte[] { 0x30, 0x03, 0x02, 0x01, 0x03 });
+        }
+        return file;
+    }
+
+    // Detection reads only the header: a JCEKS store starts with the magic number 0xCECECECE.
+    File jceksHeaderFile() throws Exception {
+        File file = tempDir.newFile("store.jceks");
+        try (FileOutputStream fos = new FileOutputStream(file)) {
+            fos.write(new byte[] { (byte) 0xCE, (byte) 0xCE, (byte) 0xCE, (byte) 0xCE, 0x00, 0x00, 0x00, 0x02 });
+        }
+        return file;
     }
 
     File storeFile(String type) throws Exception {

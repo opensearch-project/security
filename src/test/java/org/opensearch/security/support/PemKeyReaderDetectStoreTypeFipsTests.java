@@ -14,7 +14,6 @@ package org.opensearch.security.support;
 import java.io.File;
 import java.io.FileOutputStream;
 
-import org.junit.Ignore;
 import org.junit.Test;
 
 import static org.hamcrest.Matchers.equalTo;
@@ -33,7 +32,9 @@ public class PemKeyReaderDetectStoreTypeFipsTests extends PemKeyReaderDetectStor
     @Override
     @Test
     public void detectsJks() throws Exception {
-        File file = storeFile("JKS");
+        // Writing a JKS store depends on the JDK's SUN provider, which a FIPS-compliant JDK may not offer, so the file holds
+        // only its header.
+        File file = jksHeaderFile();
         IllegalArgumentException ex = assertThrows(
             IllegalArgumentException.class,
             () -> PemKeyReader.extractStoreType(file.getAbsolutePath(), null)
@@ -43,8 +44,26 @@ public class PemKeyReaderDetectStoreTypeFipsTests extends PemKeyReaderDetectStor
 
     @Override
     @Test
-    @Ignore("A PKCS12 store cannot even be written under FIPS: HmacPBESHA256 is unavailable")
-    public void detectsPkcs12() {}
+    public void detectsJceks() throws Exception {
+        File file = jceksHeaderFile();
+        IllegalArgumentException ex = assertThrows(
+            IllegalArgumentException.class,
+            () -> PemKeyReader.extractStoreType(file.getAbsolutePath(), null)
+        );
+        assertThat(ex.getMessage(), equalTo("JCEKS keystores / truststores are not supported in FIPS mode - use BCFKS or PKCS#11"));
+    }
+
+    @Override
+    @Test
+    public void detectsPkcs12() throws Exception {
+        // A PKCS12 store cannot be written under FIPS (HmacPBESHA256 is unavailable), so the file holds only its header.
+        File file = pkcs12HeaderFile();
+        IllegalArgumentException ex = assertThrows(
+            IllegalArgumentException.class,
+            () -> PemKeyReader.extractStoreType(file.getAbsolutePath(), null)
+        );
+        assertThat(ex.getMessage(), equalTo("PKCS12 keystores / truststores are not supported in FIPS mode - use BCFKS or PKCS#11"));
+    }
 
     @Override
     @Test
