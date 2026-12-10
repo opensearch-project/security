@@ -54,10 +54,8 @@ public interface ResourceProvider {
     /**
      * Returns the name of the field representing the parent resource ID in the child resource document.
      *
-     * <p>The sharing record follows this field on every write of the document, so a write that changes it moves the
-     * resource, and a write without it removes the parent. A child inherits its parent's sharees, so a move changes who
-     * can access the child. A provider MUST NOT let a caller change this field on an ordinary update: a move goes through
-     * a path that authorizes the caller on the child and on the new parent.
+     * <p>The sharing record follows this field on every write, and a child inherits its parent's sharees, so a provider
+     * MUST NOT let a caller change it on an ordinary update; a move must authorize the caller on the child and the new parent.
      *
      * @return the field name containing the parent id
      */

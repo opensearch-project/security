@@ -619,7 +619,7 @@ public class ResourceSharingIndexHandler {
                     resourceId,
                     parentIdField,
                     parentType,
-                    parentId,
+                    StringUtils.defaultIfEmpty(parentId, null),
                     1,
                     false,
                     sharingRecord,
@@ -666,11 +666,8 @@ public class ResourceSharingIndexHandler {
 
     /**
      * Sets a sharing record's {@code parent_id} to the parent that the resource document holds now.
-     * <p>
-     * A parent check reads the record's {@code parent_id}, so a record that keeps an old parent grants the old parent's
-     * sharees access and denies the new parent's. Each attempt reads the record, then the document, and writes guarded by
-     * the record's version. After a write it reads both again, so the record ends on the parent of the newest document even
-     * when two moves race. A record that does not exist yet is retried, because it is created asynchronously.
+     * Each write is guarded by the record's version and followed by a fresh read of the record and the document, so two
+     * moves that race end on the newer document's parent.
      *
      * @param resourceIndex the index that holds the resource
      * @param resourceId    the resource that was written
@@ -692,7 +689,7 @@ public class ResourceSharingIndexHandler {
             resourceId,
             parentIdField,
             parentType,
-            parentId,
+            StringUtils.defaultIfEmpty(parentId, null),
             1,
             false,
             ActionListener.notifyOnce(listener)
@@ -732,12 +729,10 @@ public class ResourceSharingIndexHandler {
     /**
      * Applies one parent reconcile attempt to a sharing record that has been read.
      * <p>
-     * A reconcile that finds nothing to change writes nothing, so it cannot fail the compare-and-set of a slower write
-     * derived from an older document read. Every write is therefore followed by another attempt that reads the record and
-     * the document again: the last writer always compares its write with the document it was meant to follow.
+     * A reconcile that changes nothing cannot fail the version check of a slower write, so each write is re-checked by
+     * another attempt.
      *
-     * @param written {@code true} once this reconcile has written the record; the next attempt then reads the document
-     *                even when the record already holds the operation's parent, and the result is {@code true}
+     * @param written whether this reconcile has written the record; such an attempt always reads the document
      */
     private void reconcileParentFromRecord(
         String resourceIndex,
@@ -755,7 +750,7 @@ public class ResourceSharingIndexHandler {
             return;
         }
         // Most updates do not move the resource, so the common case costs no read beyond the shared record read
-        if (!written && Objects.equals(sharingRecord.sharing().getParentId(), blankToNull(parentId))) {
+        if (!written && Objects.equals(sharingRecord.sharing().getParentId(), parentId)) {
             listener.onResponse(false);
             return;
         }
@@ -769,7 +764,7 @@ public class ResourceSharingIndexHandler {
                     return;
                 }
                 Object current = XContentMapValues.extractValue(parentIdField, document.getSourceAsMap());
-                String currentParentId = current == null ? null : blankToNull(current.toString());
+                String currentParentId = current == null ? null : StringUtils.defaultIfEmpty(current.toString(), null);
                 if (Objects.equals(sharingRecord.sharing().getParentId(), currentParentId)) {
                     restoring.onResponse(written);
                     return;
@@ -862,10 +857,6 @@ public class ResourceSharingIndexHandler {
             );
             listener.onResponse(written);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isEmpty() ? null : value;
     }
 
     /** Restores the principals allowed by the sharing record only when the resource document's set differs. */
