@@ -40,7 +40,12 @@ public class DlsFilterLevelSuggestionTest {
     static final User ADMIN = new User("admin").roles(ALL_ACCESS);
     static final User DLS = new User("dls").roles(
         new Role("dls").clusterPermissions("cluster_composite_ops_ro").indexPermissions("read").dls("""
-            {"term":{"tenant":"visible"}}""").on(INDEX)
+            {
+              "term": {
+                "tenant": "visible"
+              }
+            }
+            """).on(INDEX)
     );
 
     @ClassRule
@@ -60,28 +65,80 @@ public class DlsFilterLevelSuggestionTest {
 
     static void createSuggestionIndex(TestRestClient client) {
         assertEquals(200, client.putJson(INDEX, """
-            {"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{
-              "tenant":{"type":"keyword"},"title":{"type":"text"},"name":{"type":"completion"}}}}
+            {
+              "settings": {
+                "number_of_shards": 1,
+                "number_of_replicas": 0
+              },
+              "mappings": {
+                "properties": {
+                  "tenant": {
+                    "type": "keyword"
+                  },
+                  "title": {
+                    "type": "text"
+                  },
+                  "name": {
+                    "type": "completion"
+                  }
+                }
+              }
+            }
             """).getStatusCode());
         assertEquals(201, client.putJson(INDEX + "/_doc/1?refresh=true", """
-            {"tenant":"visible","title":"ordinary","name":"ordinaryname"}
+            {
+              "tenant": "visible",
+              "title": "ordinary",
+              "name": "ordinaryname"
+            }
             """).getStatusCode());
         assertEquals(201, client.putJson(INDEX + "/_doc/2?refresh=true", """
-            {"tenant":"hidden","title":"confidentialword","name":"confidentialname"}
+            {
+              "tenant": "hidden",
+              "title": "confidentialword",
+              "name": "confidentialname"
+            }
             """).getStatusCode());
     }
 
     static String completionSuggestion() {
         return """
-            {"size":0,"suggest":{"names":{"prefix":"confid","completion":{"field":"name"}}}}
+            {
+              "size": 0,
+              "suggest": {
+                "names": {
+                  "prefix": "confid",
+                  "completion": {
+                    "field": "name"
+                  }
+                }
+              }
+            }
             """;
     }
 
     static String termSuggestion() {
         return """
-            {"size":0,"suggest":{"spelling":{"text":"confidentialwore","term":{
-              "field":"title","suggest_mode":"always","min_doc_freq":0,"max_term_freq":1}}}}
+            {
+              "size": 0,
+              "suggest": {
+                "spelling": {
+                  "text": "confidentialwore",
+                  "term": {
+                    "field": "title",
+                    "suggest_mode": "always",
+                    "min_doc_freq": 0,
+                    "max_term_freq": 1
+                  }
+                }
+              }
+            }
             """;
+    }
+
+    /** Multi-search bodies are newline-delimited, so each JSON document must be on a single line. */
+    static String singleLine(String json) {
+        return json.strip().replaceAll("\\s*\\n\\s*", "");
     }
 
     @Test
@@ -105,7 +162,7 @@ public class DlsFilterLevelSuggestionTest {
     @Test
     public void multiSearchRejectsTheSuggestionItem() {
         try (TestRestClient client = cluster.getRestClient(DLS)) {
-            var response = client.postJson(INDEX + "/_msearch", "{}\n" + completionSuggestion().strip() + "\n");
+            var response = client.postJson(INDEX + "/_msearch", "{}\n" + singleLine(completionSuggestion()) + "\n");
             assertEquals(response.getBody(), 200, response.getStatusCode());
             assertThat(response.getBody(), containsString("\"status\":403"));
             assertThat(response.getBody(), not(containsString(HIDDEN_NAME)));
@@ -116,7 +173,11 @@ public class DlsFilterLevelSuggestionTest {
     public void searchesWithoutSuggestionsStillApplyDls() {
         try (TestRestClient client = cluster.getRestClient(DLS)) {
             var response = client.postJson(INDEX + "/_search", """
-                {"query":{"match_all":{}}}
+                {
+                  "query": {
+                    "match_all": {}
+                  }
+                }
                 """);
             assertEquals(response.getBody(), 200, response.getStatusCode());
             assertThat(response.getBody(), containsString("ordinaryname"));

@@ -243,9 +243,7 @@ public class DlsFilterLevelActionHandler {
     }
 
     private boolean handle(SearchRequest searchRequest) {
-        if (queryHandling == QueryHandling.HYBRID_FILTER_LEVEL
-            && searchRequest.source() != null
-            && searchRequest.source().suggest() != null) {
+        if (queryHandling == QueryHandling.HYBRID_FILTER_LEVEL && SuggestionUtils.containsSuggestion(searchRequest)) {
             listener.onFailure(new OpenSearchSecurityException("Suggestions are not supported for hybrid queries with filter-level DLS"));
             return false;
         }

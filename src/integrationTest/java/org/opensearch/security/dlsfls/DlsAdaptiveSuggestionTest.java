@@ -38,17 +38,26 @@ public class DlsAdaptiveSuggestionTest {
 
     static final User ADMIN = new User("admin").roles(ALL_ACCESS);
     static final User TERMS_LOOKUP_DLS = new User("terms_lookup_dls").roles(
-        new Role("terms_lookup_dls").clusterPermissions("cluster_composite_ops_ro")
-            .indexPermissions("read")
-            .dls("""
-                {"terms":{"tenant":{"index":"allowed_tenants","id":"1","path":"tenants"}}}""")
-            .on(INDEX)
-            .indexPermissions("read")
-            .on(LOOKUP_INDEX)
+        new Role("terms_lookup_dls").clusterPermissions("cluster_composite_ops_ro").indexPermissions("read").dls("""
+            {
+              "terms": {
+                "tenant": {
+                  "index": "allowed_tenants",
+                  "id": "1",
+                  "path": "tenants"
+                }
+              }
+            }
+            """).on(INDEX).indexPermissions("read").on(LOOKUP_INDEX)
     );
     static final User LUCENE_LEVEL_DLS = new User("lucene_level_dls").roles(
         new Role("lucene_level_dls").clusterPermissions("cluster_composite_ops_ro").indexPermissions("read").dls("""
-            {"term":{"tenant":"visible"}}""").on(INDEX)
+            {
+              "term": {
+                "tenant": "visible"
+              }
+            }
+            """).on(INDEX)
     );
 
     @ClassRule
@@ -63,7 +72,11 @@ public class DlsAdaptiveSuggestionTest {
         try (TestRestClient client = cluster.getRestClient(ADMIN)) {
             createSuggestionIndex(client);
             assertEquals(201, client.putJson(LOOKUP_INDEX + "/_doc/1?refresh=true", """
-                {"tenants":["visible"]}
+                {
+                  "tenants": [
+                    "visible"
+                  ]
+                }
                 """).getStatusCode());
         }
     }
