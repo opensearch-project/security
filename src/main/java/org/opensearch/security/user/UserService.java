@@ -20,7 +20,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
-import java.util.stream.Collectors;
 
 import com.google.common.collect.ImmutableList;
 import org.apache.logging.log4j.LogManager;
@@ -45,6 +44,7 @@ import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.support.SecurityIndexIdentity;
 import org.opensearch.security.support.SecurityJsonNode;
+import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.transport.client.Client;
 
 import tools.jackson.databind.node.ObjectNode;
@@ -63,7 +63,8 @@ public class UserService {
 
     User tokenUser;
     final static String NO_PASSWORD_OR_HASH_MESSAGE = "Please specify either 'hash' or 'password' when creating a new internal user.";
-    final static String RESTRICTED_CHARACTER_USE_MESSAGE = "A restricted character(s) was detected in the account name. Please remove: ";
+    final static String RESTRICTED_CHARACTER_USE_MESSAGE =
+        "The account name must not contain ':', '*' or '?', and must not start and end with '/'.";
 
     final static String SERVICE_ACCOUNT_PASSWORD_MESSAGE =
         "A password cannot be provided for a service account. Failed to register service account: ";
@@ -112,13 +113,10 @@ public class UserService {
     }
 
     public static Optional<String> restrictedFromUsername(final String accountName) {
-        final var foundRestrictedContents = RESTRICTED_FROM_USERNAME.stream()
-            .filter(r -> URLDecoder.decode(accountName, StandardCharsets.UTF_8).contains(r))
-            .collect(Collectors.toList());
-        if (!foundRestrictedContents.isEmpty()) {
-            return Optional.of(
-                RESTRICTED_CHARACTER_USE_MESSAGE + foundRestrictedContents.stream().map(s -> "'" + s + "'").collect(Collectors.joining(","))
-            );
+        final var decodedName = URLDecoder.decode(accountName, StandardCharsets.UTF_8);
+        // Role mapping "users" entries are WildcardMatcher patterns: a name that is not an exact pattern would match other users.
+        if (RESTRICTED_FROM_USERNAME.stream().anyMatch(decodedName::contains) || !WildcardMatcher.isExactPattern(decodedName)) {
+            return Optional.of(RESTRICTED_CHARACTER_USE_MESSAGE);
         }
         return Optional.empty();
     }

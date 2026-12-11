@@ -876,6 +876,30 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     }
 
     @Test
+    public void usernamesThatArePatternsInRoleMappingsAreRejected() throws Exception {
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            // '*' and '?' are wildcards, and a name starting and ending with '/' is a regular expression, in a role mapping "users" entry.
+            for (final var username : List.of("ab*cd", "ab?cd", "/abc/", "//", "/", "ab%2Acd")) {
+                assertThat(
+                    client.putJson(
+                        apiPath(URLEncoder.encode(username, StandardCharsets.UTF_8)),
+                        internalUserWithPassword(randomAsciiAlphanumOfLength(10))
+                    ),
+                    isBadRequest("/message", "must not contain")
+                );
+                assertThat(
+                    // In a JSON Patch path, '/' inside a key is written '~1'.
+                    client.patch(
+                        apiPath(),
+                        patch(addOp(username.replace("/", "~1"), internalUserWithPassword(randomAsciiAlphanumOfLength(10))))
+                    ),
+                    isBadRequest("/message", "must not contain")
+                );
+            }
+        }
+    }
+
+    @Test
     public void serviceUsers() throws Exception {
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             // Add enabled service account then get it

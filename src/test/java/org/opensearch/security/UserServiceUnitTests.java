@@ -14,6 +14,7 @@ package org.opensearch.security;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.Optional;
 
 import com.carrotsearch.randomizedtesting.annotations.ThreadLeakScope;
@@ -111,11 +112,17 @@ public class UserServiceUnitTests {
 
     @Test
     public void restrictedFromUsername() {
+        final var restricted = Optional.of("The account name must not contain ':', '*' or '?', and must not start and end with '/'.");
         assertThat(UserService.restrictedFromUsername("aaaa"), is(Optional.empty()));
-        assertThat(
-            UserService.restrictedFromUsername("aaaa:bbb"),
-            is(Optional.of("A restricted character(s) was detected in the account name. Please remove: ':'"))
-        );
+        // ':' and the names that are patterns in a role mapping "users" entry: wildcards, and a name enclosed in '/' (a regular
+        // expression). A lone "/" is included because it fails to compile as a regular expression. Encoded forms are decoded first.
+        for (final String name : List.of("aaaa:bbb", "aaaa*", "aa?aa", "/aaaa/", "/a.b+/", "//", "/", "aaaa%2A", "aaaa%3Abbb")) {
+            assertThat(UserService.restrictedFromUsername(name), is(restricted));
+        }
+        // A '/' that does not both start and end the name, and regex characters without the enclosing slashes, are ordinary.
+        for (final String name : List.of("a/b", "/aaaa", "aaaa/", "a.b+c")) {
+            assertThat(UserService.restrictedFromUsername(name), is(Optional.empty()));
+        }
     }
 
     @Test
