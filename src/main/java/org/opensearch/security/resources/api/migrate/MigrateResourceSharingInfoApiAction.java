@@ -14,6 +14,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -22,6 +23,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -396,10 +398,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         }
 
         migrateDocs(sourceInfo, withOwner, Collections.emptyMap(), counters);
-        for (List<SourceDoc> round : parentFirstRounds(
-            inheritingOwner,
-            type -> resourcePluginInfo.getResourceProvider(type).parentType()
-        )) {
+        for (List<SourceDoc> round : parentFirstRounds(inheritingOwner, resourcePluginInfo::getParentType)) {
             migrateDocs(sourceInfo, round, fetchParentRecords(round), counters);
         }
 
@@ -427,11 +426,15 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
 
     /** Whether the document has no owner of its own and declares a parent to take the owner from. */
     private boolean inheritsOwnerFromParent(SourceDoc doc) {
-        if (doc.type == null || doc.type.isEmpty() || doc.parentId == null || (doc.username != null && !doc.username.isEmpty())) {
-            return false;
-        }
-        ResourceProvider provider = resourcePluginInfo.getResourceProvider(doc.type);
-        return provider != null && provider.parentType() != null;
+        return doc.type != null
+            && !doc.type.isEmpty()
+            && doc.parentId != null
+            && !hasOwnOwner(doc)
+            && resourcePluginInfo.getParentType(doc.type) != null;
+    }
+
+    private static boolean hasOwnOwner(SourceDoc doc) {
+        return doc.username != null && !doc.username.isEmpty();
     }
 
     /**
@@ -447,13 +450,11 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         String sourceIndex,
         Predicate<String> hasSharingIndex
     ) {
-        for (SourceDoc doc : docs) {
-            String parentType = resourcePluginInfo.getResourceProvider(doc.type).parentType();
+        for (String type : docs.stream().map(doc -> doc.type).collect(Collectors.toCollection(LinkedHashSet::new))) {
+            String parentType = resourcePluginInfo.getParentType(type);
             String parentIndex = resourcePluginInfo.indexByType(parentType);
             if (parentIndex == null) {
-                throw new IllegalStateException(
-                    "Parent type [" + parentType + "] of resource type [" + doc.type + "] has no registered index"
-                );
+                throw new IllegalStateException("Parent type [" + parentType + "] of resource type [" + type + "] has no registered index");
             }
             if (!parentIndex.equals(sourceIndex) && !hasSharingIndex.test(parentIndex)) {
                 return parentIndex;
@@ -472,13 +473,13 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     static List<List<SourceDoc>> parentFirstRounds(List<SourceDoc> docs, Function<String, String> parentTypeOf) {
         Map<String, SourceDoc> waiting = new LinkedHashMap<>();
         for (SourceDoc doc : docs) {
-            waiting.put(doc.type + "/" + doc.resourceId, doc);
+            waiting.put(key(doc.type, doc.resourceId), doc);
         }
         List<List<SourceDoc>> rounds = new ArrayList<>();
         while (!waiting.isEmpty()) {
             List<SourceDoc> round = new ArrayList<>();
             for (SourceDoc doc : waiting.values()) {
-                if (!waiting.containsKey(parentTypeOf.apply(doc.type) + "/" + doc.parentId)) {
+                if (!waiting.containsKey(key(parentTypeOf.apply(doc.type), doc.parentId))) {
                     round.add(doc);
                 }
             }
@@ -486,11 +487,15 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 round.addAll(waiting.values());
             }
             for (SourceDoc doc : round) {
-                waiting.remove(doc.type + "/" + doc.resourceId);
+                waiting.remove(key(doc.type, doc.resourceId));
             }
             rounds.add(round);
         }
         return rounds;
+    }
+
+    private static String key(String type, String id) {
+        return type + "/" + id;
     }
 
     /**
@@ -500,7 +505,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     private Map<String, Map<String, ResourceSharing>> fetchParentRecords(List<SourceDoc> docs) throws IOException {
         Map<String, Set<String>> parentIdsByType = new HashMap<>();
         for (SourceDoc doc : docs) {
-            String parentType = resourcePluginInfo.getResourceProvider(doc.type).parentType();
+            String parentType = resourcePluginInfo.getParentType(doc.type);
             parentIdsByType.computeIfAbsent(parentType, t -> new HashSet<>()).add(doc.parentId);
         }
         Map<String, Map<String, ResourceSharing>> parentRecords = new HashMap<>();
@@ -566,8 +571,8 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 ResourceSharing parentRecord = provider.parentType() == null
                     ? null
                     : parentRecords.getOrDefault(provider.parentType(), Collections.emptyMap()).get(doc.parentId);
-                boolean ownerFromParent = (doc.username == null || doc.username.isEmpty()) && parentRecord != null;
-                if (doc.username != null && !doc.username.isEmpty()) {
+                boolean ownerFromParent = !hasOwnOwner(doc) && parentRecord != null;
+                if (hasOwnOwner(doc)) {
                     createdBy = new CreatedBy(doc.username);
                 } else if (ownerFromParent) {
                     createdBy = parentRecord.getCreatedBy();

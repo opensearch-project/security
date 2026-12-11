@@ -45,6 +45,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.opensearch.sample.resource.TestUtils.RESOURCE_SHARING_MIGRATION_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.SAMPLE_RESOURCE_CREATE_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.SAMPLE_RESOURCE_GET_ENDPOINT;
@@ -882,7 +883,7 @@ public class MigrateApiTests {
         String resourceId = createSampleResourceWithGroup(groupId, false);
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
             // Keep the group's record, created live with MIGRATION_USER as owner, and remove only the child's
-            client.delete(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true").assertStatusCode(HttpStatus.SC_OK);
+            deleteSharingRecord(client, resourceId);
 
             TestRestClient.HttpResponse migrateResponse = client.postJson(
                 RESOURCE_SHARING_MIGRATION_ENDPOINT,
@@ -899,7 +900,7 @@ public class MigrateApiTests {
             JsonNode record = sharingRecord(client, resourceId);
             assertThat(record.at("/created_by/user").asString(), equalTo(MIGRATION_USER.getName()));
             assertThat(record.get("parent_id").asString(), equalTo(groupId));
-            assertThat("A child takes its parent's sharees through parent_id, not a copy", record.get("share_with") == null);
+            assertThat("A child takes its parent's sharees through parent_id, not a copy", record.get("share_with"), nullValue());
         }
     }
 
@@ -909,7 +910,7 @@ public class MigrateApiTests {
         String resourceId = createSampleResourceWithGroup(groupId, false);
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
             setRecordOwner(client, groupId, "group_owner", "team_a");
-            client.delete(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true").assertStatusCode(HttpStatus.SC_OK);
+            deleteSharingRecord(client, resourceId);
 
             client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid_withParent(groupId))
                 .assertStatusCode(HttpStatus.SC_OK);
@@ -926,7 +927,7 @@ public class MigrateApiTests {
         String resourceId = createSampleResourceWithGroup(groupId, true);
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
             setRecordOwner(client, groupId, "group_owner", "team_a");
-            client.delete(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true").assertStatusCode(HttpStatus.SC_OK);
+            deleteSharingRecord(client, resourceId);
 
             TestRestClient.HttpResponse migrateResponse = client.postJson(
                 RESOURCE_SHARING_MIGRATION_ENDPOINT,
@@ -937,7 +938,7 @@ public class MigrateApiTests {
 
             JsonNode record = sharingRecord(client, resourceId);
             assertThat(record.at("/created_by/user").asString(), equalTo(MIGRATION_USER.getName()));
-            assertThat(record.get("tenant") == null, equalTo(true));
+            assertThat(record.get("tenant"), nullValue());
         }
     }
 
@@ -957,15 +958,6 @@ public class MigrateApiTests {
             );
             assertThat(migrateResponse.bodyAsMap().get("resourcesWithParentOwner"), equalTo(List.of()));
         }
-    }
-
-    /** Rewrites the owner and tenant of a sharing record, as if another user in another tenant had created it. */
-    private static void setRecordOwner(TestRestClient client, String resourceId, String owner, String tenant) {
-        ObjectNode record = (ObjectNode) sharingRecord(client, resourceId);
-        ((ObjectNode) record.get("created_by")).put("user", owner);
-        record.put("tenant", tenant);
-        client.putJson(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true", record.toString())
-            .assertStatusCode(HttpStatus.SC_OK);
     }
 
     @Test
@@ -1011,6 +1003,19 @@ public class MigrateApiTests {
         TestRestClient.HttpResponse response = client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId);
         response.assertStatusCode(HttpStatus.SC_OK);
         return response.bodyAsJsonNode().get("_source");
+    }
+
+    private static void deleteSharingRecord(TestRestClient client, String resourceId) {
+        client.delete(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true").assertStatusCode(HttpStatus.SC_OK);
+    }
+
+    /** Rewrites the owner and tenant of a sharing record, as if another user in another tenant had created it. */
+    private static void setRecordOwner(TestRestClient client, String resourceId, String owner, String tenant) {
+        ObjectNode record = (ObjectNode) sharingRecord(client, resourceId);
+        ((ObjectNode) record.get("created_by")).put("user", owner);
+        record.put("tenant", tenant);
+        client.putJson(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true", record.toString())
+            .assertStatusCode(HttpStatus.SC_OK);
     }
 
     private String createSampleResourceGroup() {

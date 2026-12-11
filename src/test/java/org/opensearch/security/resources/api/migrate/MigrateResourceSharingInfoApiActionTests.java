@@ -26,6 +26,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.opensearch.security.resources.ResourceProviderFixtures.ALERTING_INDEX;
 import static org.opensearch.security.resources.ResourceProviderFixtures.alertingExtension;
+import static org.opensearch.security.resources.ResourceProviderFixtures.childProvider;
 import static org.opensearch.security.resources.ResourceProviderFixtures.extension;
 import static org.opensearch.security.resources.ResourceProviderFixtures.provider;
 import static org.junit.Assert.assertEquals;
@@ -223,29 +224,5 @@ public class MigrateResourceSharingInfoApiActionTests {
 
     private static SourceDoc doc(String id, String type, String parentId) {
         return new SourceDoc(id, null, List.of(), type, parentId, Set.of(), new ResourceVersion(0, 1));
-    }
-
-    private static ResourceProvider childProvider(String type, String index, String parentType) {
-        return new ResourceProvider() {
-            @Override
-            public String resourceType() {
-                return type;
-            }
-
-            @Override
-            public String resourceIndexName() {
-                return index;
-            }
-
-            @Override
-            public String parentType() {
-                return parentType;
-            }
-
-            @Override
-            public String parentIdField() {
-                return "parent_id";
-            }
-        };
     }
 }
