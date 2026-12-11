@@ -28,7 +28,7 @@ buildscript {
         open_saml_version = '4.3.2'
         one_login_java_saml = '2.9.0'
         jjwt_version = '0.12.6'
-        guava_version = '33.4.0-jre'
+        guava_version = '33.8.0-jre'
         jaxb_version = '2.3.9'
 
         if (buildVersionQualifier) {
@@ -670,7 +670,7 @@ dependencies {
 
     implementation "com.nulab-inc:zxcvbn:1.9.0"
 
-    runtimeOnly 'com.google.guava:failureaccess:1.0.2'
+    runtimeOnly 'com.google.guava:failureaccess:1.0.3'
     runtimeOnly 'org.apache.commons:commons-text:1.15.0'
     runtimeOnly "org.glassfish.jaxb:jaxb-runtime:${jaxb_version}"
     runtimeOnly 'com.google.j2objc:j2objc-annotations:2.8'
