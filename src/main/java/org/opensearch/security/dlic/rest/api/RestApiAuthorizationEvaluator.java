@@ -85,6 +85,8 @@ public class RestApiAuthorizationEvaluator {
 
     }
 
+    public static final String API_TOKEN_DENIED_MESSAGE = "API tokens cannot be used to call the Security REST API";
+
     public static final Map<Endpoint, PermissionBuilder> ENDPOINTS_WITH_PERMISSIONS = ImmutableMap.<Endpoint, PermissionBuilder>builder()
         .put(Endpoint.ACTIONGROUPS, action -> buildEndpointPermission(Endpoint.ACTIONGROUPS))
         .put(Endpoint.ALLOWLIST, action -> buildEndpointPermission(Endpoint.ALLOWLIST))
@@ -209,6 +211,13 @@ public class RestApiAuthorizationEvaluator {
             return null;
         }
 
+        // An API token is a bearer credential for the data plane. It must not manage the Security configuration or issue new
+        // tokens, whether it holds restapi:admin permissions or its user name was mapped to a role in restapi.roles_enabled.
+        if (isCurrentUserApiToken()) {
+            logger.info("API token {} was denied access to the Security REST API endpoint {}", currentUserName(), endpoint.name());
+            return API_TOKEN_DENIED_MESSAGE;
+        }
+
         final String roleBasedAccessFailureReason = checkRoleBasedAccessPermissions(request, endpoint);
         if (roleBasedAccessFailureReason == null) {
             return null;
@@ -268,6 +277,9 @@ public class RestApiAuthorizationEvaluator {
         if (adminDNs.isAdmin(userAndRemoteAddress.getLeft())) {
             return true;
         }
+        if (userAndRemoteAddress.getLeft().isApiTokenRequest()) {
+            return false;
+        }
         if (ENDPOINTS_WITH_PERMISSIONS.containsKey(endpoint) == false) {
             logger.debug("No permission found for {} endpoint", endpoint);
             return false;
@@ -293,6 +305,16 @@ public class RestApiAuthorizationEvaluator {
             );
         }
         return hasAccess && restapiAdminEnabled;
+    }
+
+    public boolean isCurrentUserApiToken() {
+        final User user = Utils.userAndRemoteAddressFrom(threadContext).getLeft();
+        return user != null && user.isApiTokenRequest();
+    }
+
+    private String currentUserName() {
+        final User user = Utils.userAndRemoteAddressFrom(threadContext).getLeft();
+        return user == null ? null : user.getName();
     }
 
     public boolean isCurrentUserSuperAdmin() {
