@@ -9,6 +9,7 @@
 package org.opensearch.security.resources.api.migrate;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 
 import org.junit.Before;
@@ -16,6 +17,8 @@ import org.junit.Test;
 
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.resources.ResourcePluginInfo;
+import org.opensearch.security.resources.ResourceVersion;
+import org.opensearch.security.resources.api.migrate.MigrateResourceSharingInfoApiAction.SourceDoc;
 import org.opensearch.security.spi.resources.ResourceProvider;
 
 import tools.jackson.databind.JsonNode;
@@ -160,4 +163,89 @@ public class MigrateResourceSharingInfoApiActionTests {
         assertEquals("role_b", backendRoles.get(1).asText());
     }
 
+    @Test
+    public void parentFirstRoundsMigratesEachParentBeforeItsChild() {
+        // c's parent is b, b's parent is a, and a's parent is not in the call
+        SourceDoc a = doc("a", "folder", "root");
+        SourceDoc b = doc("b", "folder", "a");
+        SourceDoc c = doc("c", "folder", "b");
+        List<List<SourceDoc>> rounds = MigrateResourceSharingInfoApiAction.parentFirstRounds(List.of(c, b, a), type -> "folder");
+        assertEquals(List.of(List.of(a), List.of(b), List.of(c)), rounds);
+    }
+
+    @Test
+    public void parentFirstRoundsPutsACycleInOneRound() {
+        SourceDoc x = doc("x", "folder", "y");
+        SourceDoc y = doc("y", "folder", "x");
+        SourceDoc free = doc("free", "folder", "root");
+        List<List<SourceDoc>> rounds = MigrateResourceSharingInfoApiAction.parentFirstRounds(List.of(x, y, free), type -> "folder");
+        assertEquals(List.of(List.of(free), List.of(x, y)), rounds);
+    }
+
+    @Test
+    public void parentFirstRoundsMatchesTheParentByTypeAndId() {
+        // The same id in another type is not the parent
+        SourceDoc child = doc("p1", "model", "g1");
+        SourceDoc unrelated = doc("g1", "model", "g0");
+        List<List<SourceDoc>> rounds = MigrateResourceSharingInfoApiAction.parentFirstRounds(List.of(child, unrelated), type -> "group");
+        assertEquals(List.of(List.of(child, unrelated)), rounds);
+    }
+
+    @Test
+    public void unmigratedParentIndexNamesAParentIndexWithNoSharingIndex() {
+        resourcePluginInfo.setResourceSharingExtensions(
+            Set.of(extension(provider("group", ".groups", null), childProvider("model", ".models", "group")))
+        );
+        List<SourceDoc> docs = List.of(doc("m1", "model", "g1"));
+
+        assertEquals(
+            ".groups",
+            MigrateResourceSharingInfoApiAction.unmigratedParentIndex(docs, resourcePluginInfo, ".models", index -> false)
+        );
+        assertNull(MigrateResourceSharingInfoApiAction.unmigratedParentIndex(docs, resourcePluginInfo, ".models", index -> true));
+        // A parent in the source index gets its record in the same call
+        assertNull(MigrateResourceSharingInfoApiAction.unmigratedParentIndex(docs, resourcePluginInfo, ".groups", index -> false));
+    }
+
+    @Test
+    public void unmigratedParentIndexRejectsAParentTypeWithNoIndex() {
+        resourcePluginInfo.setResourceSharingExtensions(Set.of(extension(childProvider("model", ".models", "group"))));
+        assertThrows(
+            IllegalStateException.class,
+            () -> MigrateResourceSharingInfoApiAction.unmigratedParentIndex(
+                List.of(doc("m1", "model", "g1")),
+                resourcePluginInfo,
+                ".models",
+                index -> true
+            )
+        );
+    }
+
+    private static SourceDoc doc(String id, String type, String parentId) {
+        return new SourceDoc(id, null, List.of(), type, parentId, Set.of(), new ResourceVersion(0, 1));
+    }
+
+    private static ResourceProvider childProvider(String type, String index, String parentType) {
+        return new ResourceProvider() {
+            @Override
+            public String resourceType() {
+                return type;
+            }
+
+            @Override
+            public String resourceIndexName() {
+                return index;
+            }
+
+            @Override
+            public String parentType() {
+                return parentType;
+            }
+
+            @Override
+            public String parentIdField() {
+                return "parent_id";
+            }
+        };
+    }
 }

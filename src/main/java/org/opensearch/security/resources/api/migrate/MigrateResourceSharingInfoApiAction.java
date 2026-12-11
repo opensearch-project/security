@@ -13,12 +13,15 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -72,6 +75,7 @@ import tools.jackson.databind.JsonNode;
 import static org.opensearch.rest.RestRequest.Method.POST;
 import static org.opensearch.security.dlic.rest.api.Responses.badRequestMessage;
 import static org.opensearch.security.dlic.rest.api.Responses.ok;
+import static org.opensearch.security.dlic.rest.api.Responses.payload;
 import static org.opensearch.security.dlic.rest.api.Responses.response;
 import static org.opensearch.security.dlic.rest.api.RestApiAuthorizationEvaluator.RESOURCE_MIGRATE_ACTION;
 import static org.opensearch.security.dlic.rest.support.Utils.addRoutesPrefix;
@@ -353,8 +357,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
      * Creates a sharing record for each source document and answers the migration statistics.
      * <p>
      * A child document with no owner of its own takes {@code created_by} and the tenant from its parent's record, as a
-     * child written under a plugin subject does. Such children are migrated after every other document, so that a
-     * parent in the same index has its record first. A child whose parent has no record falls back to the default owner.
+     * child written under a plugin subject does. Such children are migrated after every other document, and a child
+     * whose parent is such a child in the same call is migrated in a later round, so each parent has its record first.
+     * A child whose parent has no record falls back to the default owner.
      */
     private ValidationResult<MigrationStats> createNewSharingRecords(ValidationResultArg sourceInfo) throws IOException {
         MigrationCounters counters = new MigrationCounters();
@@ -364,9 +369,38 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             (inheritsOwnerFromParent(doc) ? inheritingOwner : withOwner).add(doc);
         }
 
+        // A child of a parent that is not migrated yet would get the default owner for good, because a rerun does not
+        // change an existing record
+        String unmigratedParentIndex;
+        try {
+            unmigratedParentIndex = unmigratedParentIndex(
+                inheritingOwner,
+                resourcePluginInfo,
+                sourceInfo.sourceIndex,
+                index -> clusterService.state().metadata().hasIndex(ResourceSharingIndexHandler.getSharingIndex(index))
+            );
+        } catch (IllegalStateException e) {
+            return ValidationResult.error(RestStatus.INTERNAL_SERVER_ERROR, payload(RestStatus.INTERNAL_SERVER_ERROR, e.getMessage()));
+        }
+        if (unmigratedParentIndex != null) {
+            return ValidationResult.error(
+                RestStatus.BAD_REQUEST,
+                badRequestMessage(
+                    "Migrate "
+                        + unmigratedParentIndex
+                        + " first: resources in "
+                        + sourceInfo.sourceIndex
+                        + " take their owner from its records"
+                )
+            );
+        }
+
         migrateDocs(sourceInfo, withOwner, Collections.emptyMap(), counters);
-        if (!inheritingOwner.isEmpty()) {
-            migrateDocs(sourceInfo, inheritingOwner, fetchParentRecords(inheritingOwner), counters);
+        for (List<SourceDoc> round : parentFirstRounds(
+            inheritingOwner,
+            type -> resourcePluginInfo.getResourceProvider(type).parentType()
+        )) {
+            migrateDocs(sourceInfo, round, fetchParentRecords(round), counters);
         }
 
         // Record writes force no refresh; one refresh at the end makes the records searchable when migrate answers
@@ -401,6 +435,65 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     }
 
     /**
+     * The parent index of {@code docs} that is not {@code sourceIndex} and has no sharing records yet, or {@code null}.
+     * Package-private for testability.
+     *
+     * @param hasSharingIndex whether a resource index has a sharing index
+     * @throws IllegalStateException if a parent type has no registered index
+     */
+    static String unmigratedParentIndex(
+        List<SourceDoc> docs,
+        ResourcePluginInfo resourcePluginInfo,
+        String sourceIndex,
+        Predicate<String> hasSharingIndex
+    ) {
+        for (SourceDoc doc : docs) {
+            String parentType = resourcePluginInfo.getResourceProvider(doc.type).parentType();
+            String parentIndex = resourcePluginInfo.indexByType(parentType);
+            if (parentIndex == null) {
+                throw new IllegalStateException(
+                    "Parent type [" + parentType + "] of resource type [" + doc.type + "] has no registered index"
+                );
+            }
+            if (!parentIndex.equals(sourceIndex) && !hasSharingIndex.test(parentIndex)) {
+                return parentIndex;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Splits {@code docs} into rounds so that a document whose parent is also in {@code docs} comes in a later round than
+     * its parent. Documents in a parent cycle come in the last round. Package-private for testability.
+     *
+     * @param parentTypeOf the parent type of a resource type
+     * @return the rounds, in the order to migrate them
+     */
+    static List<List<SourceDoc>> parentFirstRounds(List<SourceDoc> docs, Function<String, String> parentTypeOf) {
+        Map<String, SourceDoc> waiting = new LinkedHashMap<>();
+        for (SourceDoc doc : docs) {
+            waiting.put(doc.type + "/" + doc.resourceId, doc);
+        }
+        List<List<SourceDoc>> rounds = new ArrayList<>();
+        while (!waiting.isEmpty()) {
+            List<SourceDoc> round = new ArrayList<>();
+            for (SourceDoc doc : waiting.values()) {
+                if (!waiting.containsKey(parentTypeOf.apply(doc.type) + "/" + doc.parentId)) {
+                    round.add(doc);
+                }
+            }
+            if (round.isEmpty()) {
+                round.addAll(waiting.values());
+            }
+            for (SourceDoc doc : round) {
+                waiting.remove(doc.type + "/" + doc.resourceId);
+            }
+            rounds.add(round);
+        }
+        return rounds;
+    }
+
+    /**
      * Reads the sharing records of the parents of {@code docs}, keyed by parent type and then parent id. A parent with no
      * record is absent from the result.
      */
@@ -413,15 +506,11 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         Map<String, Map<String, ResourceSharing>> parentRecords = new HashMap<>();
         for (Map.Entry<String, Set<String>> entry : parentIdsByType.entrySet()) {
             String parentIndex = resourcePluginInfo.indexByType(entry.getKey());
-            if (parentIndex == null) {
-                LOGGER.warn("Parent type {} has no registered resource index, so its children get the default owner", entry.getKey());
-                continue;
-            }
             Map<String, ResourceSharing> records = new HashMap<>();
             List<String> ids = new ArrayList<>(entry.getValue());
             for (int from = 0; from < ids.size(); from += PARENT_FETCH_BATCH_SIZE) {
                 PlainActionFuture<Map<String, ResourceSharing>> future = new PlainActionFuture<>();
-                sharingIndexHandler.fetchSharingInfoForIds(
+                sharingIndexHandler.fetchExistingSharingInfoForIds(
                     parentIndex,
                     ids.subList(from, Math.min(from + PARENT_FETCH_BATCH_SIZE, ids.size())),
                     future
@@ -477,12 +566,12 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 ResourceSharing parentRecord = provider.parentType() == null
                     ? null
                     : parentRecords.getOrDefault(provider.parentType(), Collections.emptyMap()).get(doc.parentId);
+                boolean ownerFromParent = (doc.username == null || doc.username.isEmpty()) && parentRecord != null;
                 if (doc.username != null && !doc.username.isEmpty()) {
                     createdBy = new CreatedBy(doc.username);
-                } else if (parentRecord != null) {
+                } else if (ownerFromParent) {
                     createdBy = parentRecord.getCreatedBy();
                     tenant = parentRecord.getTenant();
-                    counters.resourcesWithParentOwner.add(doc.resourceId);
                 } else {
                     LOGGER.debug(
                         "Record {} without associated user, creating a sharing entry with default owner: {}",
@@ -517,6 +606,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                             sourceInfo.sourceIndex
                         );
                         counters.migrated.getAndIncrement();
+                        if (ownerFromParent) {
+                            counters.resourcesWithParentOwner.add(resourceId);
+                        }
                         migrationStatsLatch.countDown();
                     } else {
                         // Record already exists: reconcile its workspaces to exactly match the source doc (adds and
