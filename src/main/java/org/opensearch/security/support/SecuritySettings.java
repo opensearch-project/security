@@ -17,6 +17,7 @@ import java.util.function.Function;
 
 import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.xcontent.XContentConstraints;
 import org.opensearch.security.auditlog.config.AuditConfig;
 
 public class SecuritySettings {
@@ -100,6 +101,20 @@ public class SecuritySettings {
         ConfigConstants.SECURITY_RESTAPI_BULK_MAX_ENTRIES_DEFAULT,
         ConfigConstants.SECURITY_RESTAPI_BULK_MAX_ENTRIES_MIN,
         ConfigConstants.SECURITY_RESTAPI_BULK_MAX_ENTRIES_MAX,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic,
+        Setting.Property.Filtered,
+        Setting.Property.Sensitive
+    );
+
+    // Longest string a Security REST API request body may carry. Dynamic so an operator can change it without a rolling
+    // restart; Sensitive so only callers holding a plugins.security.restapi.roles_enabled role may change it.
+    public static final Setting<Integer> RESTAPI_MAX_STRING_LENGTH = Setting.intSetting(
+        ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH,
+        // A JVM property can set the XContent limit below the default; the default must stay within the bounds.
+        Math.min(ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT, XContentConstraints.DEFAULT_MAX_STRING_LEN),
+        1,
+        XContentConstraints.DEFAULT_MAX_STRING_LEN,
         Setting.Property.NodeScope,
         Setting.Property.Dynamic,
         Setting.Property.Filtered,

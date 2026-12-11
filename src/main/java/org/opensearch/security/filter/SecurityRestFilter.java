@@ -400,7 +400,8 @@ public class SecurityRestFilter {
             return;
         }
 
-        if (!SecurityRestUtils.shouldSkipAuthentication(requestChannel)) {
+        // A SuperAdmin certificate is always recognized, including on endpoints that skip authentication (whoami, health)
+        if (!SecurityRestUtils.shouldSkipAuthentication(requestChannel) || registry.hasSuperAdminCertificate()) {
             if (!registry.authenticate(requestChannel)) {
                 // another roundtrip
                 org.apache.logging.log4j.ThreadContext.remove("user");
