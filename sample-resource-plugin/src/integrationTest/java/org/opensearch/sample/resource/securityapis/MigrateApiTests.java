@@ -58,6 +58,7 @@ import static org.opensearch.sample.resource.TestUtils.migrationPayload_missingU
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_valid;
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_valid_withParent;
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_valid_withSpecifiedAccessLevel;
+import static org.opensearch.sample.resource.TestUtils.migrationPayload_withQuery;
 import static org.opensearch.sample.utils.Constants.RESOURCE_GROUP_TYPE;
 import static org.opensearch.sample.utils.Constants.RESOURCE_INDEX_NAME;
 import static org.opensearch.sample.utils.Constants.RESOURCE_TYPE;
@@ -919,10 +920,7 @@ public class MigrateApiTests {
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
             TestRestClient.HttpResponse first = client.postJson(
                 RESOURCE_SHARING_MIGRATION_ENDPOINT,
-                migrationPayload_withQuery(
-                    "{\"ids\": {\"values\": [\"" + publicResource + "\"]}}",
-                    ", \"general_access\": {\"sample-resource\": \"sample_read_only\"}"
-                )
+                migrationPayload_withQuery("{\"ids\": {\"values\": [\"" + publicResource + "\"]}}", "sample_read_only")
             );
             first.assertStatusCode(HttpStatus.SC_OK);
             TestRestClient.HttpResponse rest = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid());
@@ -947,7 +945,7 @@ public class MigrateApiTests {
             // The record was created when the resource was written, so the migration leaves it as it is
             TestRestClient.HttpResponse migrateResponse = client.postJson(
                 RESOURCE_SHARING_MIGRATION_ENDPOINT,
-                migrationPayload_withQuery("{\"match_all\": {}}", ", \"general_access\": {\"sample-resource\": \"sample_read_only\"}")
+                migrationPayload_withQuery("{\"match_all\": {}}", "sample_read_only")
             );
             migrateResponse.assertStatusCode(HttpStatus.SC_OK);
             assertThat(migrateResponse.bodyAsMap().get("existingWithoutGeneralAccess"), equalTo(List.of(resourceId)));
@@ -979,10 +977,7 @@ public class MigrateApiTests {
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
             client.postJson(
                 RESOURCE_SHARING_MIGRATION_ENDPOINT,
-                migrationPayload_withQuery(
-                    "{\"ids\": {\"values\": [\"" + publicResource + "\"]}}",
-                    ", \"general_access\": {\"sample-resource\": \"sample_read_only\"}"
-                )
+                migrationPayload_withQuery("{\"ids\": {\"values\": [\"" + publicResource + "\"]}}", "sample_read_only")
             ).assertStatusCode(HttpStatus.SC_OK);
             client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid()).assertStatusCode(HttpStatus.SC_OK);
             assertThat(
@@ -1002,7 +997,7 @@ public class MigrateApiTests {
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
             TestRestClient.HttpResponse migrateResponse = client.postJson(
                 RESOURCE_SHARING_MIGRATION_ENDPOINT,
-                migrationPayload_withQuery("{\"match_all\": {}}", ", \"general_access\": {\"sample-resource\": \"sample_full_access\"}")
+                migrationPayload_withQuery("{\"match_all\": {}}", "sample_full_access")
             );
             migrateResponse.assertStatusCode(HttpStatus.SC_BAD_REQUEST);
             assertThat(migrateResponse.getBody(), containsString("includes share permission"));
@@ -1032,7 +1027,7 @@ public class MigrateApiTests {
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
             TestRestClient.HttpResponse migrateResponse = client.postJson(
                 RESOURCE_SHARING_MIGRATION_ENDPOINT,
-                migrationPayload_withQuery("{\"match_all\": {}}", ", \"general_access\": {\"sample-resource\": \"no_such_level\"}")
+                migrationPayload_withQuery("{\"match_all\": {}}", "no_such_level")
             );
             migrateResponse.assertStatusCode(HttpStatus.SC_BAD_REQUEST);
             assertThat(migrateResponse.getBody(), containsString("Invalid access level no_such_level"));
@@ -1043,25 +1038,6 @@ public class MigrateApiTests {
         TestRestClient.HttpResponse response = client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId);
         response.assertStatusCode(HttpStatus.SC_OK);
         return response.bodyAsJsonNode().get("_source");
-    }
-
-    private static String migrationPayload_withQuery(String query) {
-        return migrationPayload_withQuery(query, "");
-    }
-
-    private static String migrationPayload_withQuery(String query, String extraFields) {
-        return """
-            {
-              "source_index": "%s",
-              "username_path": "user/name",
-              "backend_roles_path": "user/backend_roles",
-              "default_owner": "some_user",
-              "default_access_level": {
-                "sample-resource": "sample_read_only"
-              },
-              "query": %s%s
-            }
-            """.formatted(RESOURCE_INDEX_NAME, query, extraFields);
     }
 
     private String createSampleResourceGroup() {
