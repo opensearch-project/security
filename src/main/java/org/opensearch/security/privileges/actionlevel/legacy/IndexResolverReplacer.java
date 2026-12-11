@@ -60,7 +60,6 @@ import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest.AliasActi
 import org.opensearch.action.admin.indices.create.CreateIndexRequest;
 import org.opensearch.action.admin.indices.datastream.CreateDataStreamAction;
 import org.opensearch.action.admin.indices.mapping.put.PutMappingRequest;
-import org.opensearch.action.admin.indices.resolve.ResolveIndexAction;
 import org.opensearch.action.admin.indices.rollover.RolloverRequest;
 import org.opensearch.action.admin.indices.shrink.ResizeRequest;
 import org.opensearch.action.admin.indices.template.put.PutComponentTemplateAction;
@@ -68,7 +67,6 @@ import org.opensearch.action.bulk.BulkRequest;
 import org.opensearch.action.bulk.BulkShardRequest;
 import org.opensearch.action.delete.DeleteRequest;
 import org.opensearch.action.fieldcaps.FieldCapabilitiesIndexRequest;
-import org.opensearch.action.fieldcaps.FieldCapabilitiesRequest;
 import org.opensearch.action.get.MultiGetRequest;
 import org.opensearch.action.get.MultiGetRequest.Item;
 import org.opensearch.action.index.IndexRequest;
@@ -387,9 +385,9 @@ public class IndexResolverReplacer {
         @Override
         public String[] provide(String[] original, Object localRequest, boolean supportsReplace) {
             final IndicesOptions indicesOptions = indicesOptionsFrom(localRequest);
-            final boolean enableCrossClusterResolution = localRequest instanceof FieldCapabilitiesRequest
-                || localRequest instanceof SearchRequest
-                || localRequest instanceof ResolveIndexAction.Request;
+            // The request says whether its names can be indices of other clusters (remote:index), as for a search.
+            final boolean enableCrossClusterResolution = localRequest instanceof IndicesRequest indicesRequest
+                && indicesRequest.supportsRemoteIndices();
             // skip the whole thing if we have seen this exact resolveIndexPatterns request
             final AlreadyResolvedKey alreadyResolvedKey;
             if (original != null) {
