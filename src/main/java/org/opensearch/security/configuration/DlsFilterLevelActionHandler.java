@@ -44,6 +44,7 @@ import org.opensearch.common.document.DocumentField;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.util.concurrent.ThreadContext.StoredContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexService;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.index.mapper.MapperService;
@@ -112,6 +113,16 @@ public class DlsFilterLevelActionHandler {
         if (request instanceof MultiSearchRequest) {
             // Let it pass; DLS will be handled on a lower level
             return true;
+        }
+
+        if (request instanceof SearchRequest && SuggestionUtils.containsSuggestion((SearchRequest) request)) {
+            listener.onFailure(
+                new OpenSearchSecurityException(
+                    "Suggestions are not supported when document-level security is applied at filter level",
+                    RestStatus.FORBIDDEN
+                )
+            );
+            return false;
         }
 
         return new DlsFilterLevelActionHandler(
