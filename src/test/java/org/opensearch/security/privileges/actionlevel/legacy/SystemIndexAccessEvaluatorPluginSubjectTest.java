@@ -42,6 +42,7 @@ import org.opensearch.security.user.User;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -58,11 +59,14 @@ import static org.mockito.Mockito.verify;
 public class SystemIndexAccessEvaluatorPluginSubjectTest {
 
     private static final String PLUGIN = "org.opensearch.security.test.OwnerPlugin";
+    private static final String OTHER_PLUGIN = "org.opensearch.security.test.OtherPlugin";
     private static final String OWN_INDEX = ".owner-index";
+    private static final String OTHER_PLUGIN_INDEX = ".other-plugin-index";
     private static final String REGULAR_INDEX = "regular-index";
     private static final String SECURITY_INDEX = ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX;
     private static final String GET_ACTION = "indices:data/read/get";
     private static final String SEARCH_ACTION = "indices:data/read/search";
+    private static final String INDEX_ACTION = "indices:data/write/index";
     private static final Settings PROTECTION_DISABLED = Settings.builder()
         .put(ConfigConstants.SECURITY_SYSTEM_INDICES_ENABLED_KEY, false)
         .build();
@@ -133,7 +137,45 @@ public class SystemIndexAccessEvaluatorPluginSubjectTest {
 
         PrivilegesEvaluatorResponse response = evaluateOnce(evaluator(PROTECTION_DISABLED), resolved(OWN_INDEX));
 
-        assertThat(response != null && response.isAllowed(), is(true));
+        assertThat(response, is(notNullValue()));
+        assertThat(response.isAllowed(), is(true));
+    }
+
+    @Test
+    public void wildcardOrAliasResolvingToOwnSystemIndicesIsAllowedWhenProtectionIsDisabled() {
+        registerPluginIndexPatterns(OWN_INDEX);
+
+        PrivilegesEvaluatorResponse wildcard = evaluateOnce(evaluator(PROTECTION_DISABLED), resolved(Set.of(".owner-*"), OWN_INDEX));
+        assertThat(wildcard, is(notNullValue()));
+        assertThat(wildcard.isAllowed(), is(true));
+
+        PrivilegesEvaluatorResponse alias = evaluateOnce(evaluator(PROTECTION_DISABLED), resolvedAlias("owner-alias", OWN_INDEX));
+        assertThat(alias, is(notNullValue()));
+        assertThat(alias.isAllowed(), is(true));
+    }
+
+    @Test
+    public void otherPluginsSystemIndexIsLeftToDeclaredPermissionsWhenProtectionIsDisabled() {
+        new SystemIndices(
+            Map.of(
+                PLUGIN,
+                List.of(new SystemIndexDescriptor(OWN_INDEX, "test")),
+                OTHER_PLUGIN,
+                List.of(new SystemIndexDescriptor(OTHER_PLUGIN_INDEX, "test"))
+            )
+        );
+
+        assertThat(evaluateOnce(evaluator(PROTECTION_DISABLED), resolved(OTHER_PLUGIN_INDEX)), is(nullValue()));
+    }
+
+    @Test
+    public void securityIndexWriteIsRefusedWhenProtectionIsDisabled() {
+        registerPluginIndexPatterns(OWN_INDEX);
+
+        PrivilegesEvaluatorResponse response = evaluateOnce(evaluator(PROTECTION_DISABLED), resolved(SECURITY_INDEX), INDEX_ACTION);
+
+        assertThat(response, is(notNullValue()));
+        assertThat(response.isAllowed(), is(false));
     }
 
     @Test
@@ -201,11 +243,15 @@ public class SystemIndexAccessEvaluatorPluginSubjectTest {
     }
 
     private PrivilegesEvaluatorResponse evaluateOnce(SystemIndexAccessEvaluator evaluator, Resolved resolved) {
+        return evaluateOnce(evaluator, resolved, SEARCH_ACTION);
+    }
+
+    private PrivilegesEvaluatorResponse evaluateOnce(SystemIndexAccessEvaluator evaluator, Resolved resolved, String action) {
         IndexNameExpressionResolver resolver = new IndexNameExpressionResolver(new ThreadContext(Settings.EMPTY));
         PrivilegesEvaluationContext context = new PrivilegesEvaluationContext(
             pluginUser,
             ImmutableSet.of(),
-            SEARCH_ACTION,
+            action,
             searchRequest,
             ActionRequestMetadata.empty(),
             null,
@@ -215,7 +261,7 @@ public class SystemIndexAccessEvaluatorPluginSubjectTest {
             ActionPrivileges.EMPTY,
             List.of()
         );
-        return evaluator.evaluate(searchRequest, null, SEARCH_ACTION, resolved, context, ActionPrivileges.EMPTY, pluginUser);
+        return evaluator.evaluate(searchRequest, null, action, resolved, context, ActionPrivileges.EMPTY, pluginUser);
     }
 
     private void verifyRealtimeAndRequestCacheOff() {
@@ -225,6 +271,17 @@ public class SystemIndexAccessEvaluatorPluginSubjectTest {
 
     private static Resolved resolved(String... indices) {
         return resolved(Set.of(indices), indices);
+    }
+
+    private static Resolved resolvedAlias(String alias, String... indices) {
+        return new Resolved(
+            ImmutableSet.of(alias),
+            ImmutableSet.copyOf(indices),
+            ImmutableSet.of(alias),
+            ImmutableSet.of(),
+            Map.of(),
+            IndicesOptions.STRICT_EXPAND_OPEN
+        );
     }
 
     private static Resolved resolved(Set<String> originalRequested, String... indices) {

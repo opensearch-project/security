@@ -27,6 +27,7 @@ import org.opensearch.test.framework.cluster.TestRestClient.HttpResponse;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.opensearch.security.support.ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_RESTAPI_ROLES_ENABLED;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_SYSTEM_INDICES_ENABLED_KEY;
 import static org.opensearch.security.systemindex.sampleplugin.SystemIndexPlugin1.SYSTEM_INDEX_1;
@@ -41,9 +42,11 @@ public class SystemIndexDisabledTests {
 
     public static final AuthcDomain AUTHC_DOMAIN = new AuthcDomain("basic", 0).httpAuthenticatorWithChallenge("basic").backend("internal");
 
+    // do_not_fail_on_forbidden is off, so a search the plugin is not permitted gets 403 instead of an empty result.
     @ClassRule
     public static final LocalCluster cluster = new LocalCluster.Builder().clusterManager(ClusterManager.SINGLENODE)
         .anonymousAuth(false)
+        .doNotFailOnForbidden(false)
         .authc(AUTHC_DOMAIN)
         .users(USER_ADMIN)
         .plugin(SystemIndexPlugin1.class, SystemIndexPlugin2.class)
@@ -58,8 +61,8 @@ public class SystemIndexDisabledTests {
         .build();
 
     /**
-     * With system index protection disabled, a plugin still writes only to its own system index: the item for the
-     * other plugin's system index is refused.
+     * With system index protection disabled, the item for the other plugin's system index is refused, because the
+     * plugin's declared permissions do not cover it.
      */
     @Test
     public void testPluginCannotIndexIntoAnotherPluginsSystemIndexWhenProtectionIsDisabled() {
@@ -131,6 +134,22 @@ public class SystemIndexDisabledTests {
 
             response.assertStatusCode(RestStatus.OK.getStatus());
             assertThat(response.getBooleanFromJsonBody("/found"), equalTo(true));
+        }
+    }
+
+    /**
+     * With system index protection disabled, a plugin subject cannot write to the security index.
+     */
+    @Test
+    public void testPluginCannotUpdateTheSecurityIndexWhenProtectionIsDisabled() {
+        try (TestRestClient client = cluster.getRestClient(USER_ADMIN)) {
+            HttpResponse response = client.put("update-on-system-index/" + OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX + "/no-such-doc");
+
+            response.assertStatusCode(RestStatus.FORBIDDEN.getStatus());
+            assertThat(
+                response.getBody(),
+                containsString("User [name=plugin:org.opensearch.security.systemindex.sampleplugin.SystemIndexPlugin1")
+            );
         }
     }
 }
