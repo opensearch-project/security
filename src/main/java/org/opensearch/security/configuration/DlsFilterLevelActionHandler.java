@@ -48,6 +48,7 @@ import org.opensearch.common.document.DocumentField;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.util.concurrent.ThreadContext.StoredContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexService;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.index.mapper.MapperService;
@@ -135,6 +136,18 @@ public class DlsFilterLevelActionHandler {
         if (request instanceof MultiSearchRequest) {
             // Let it pass; DLS will be handled on a lower level
             return true;
+        }
+
+        if (queryHandling != QueryHandling.HYBRID_WITH_READER_DLS
+            && request instanceof SearchRequest searchRequest
+            && SuggestionUtils.containsSuggestion(searchRequest)) {
+            listener.onFailure(
+                new OpenSearchSecurityException(
+                    "Suggestions are not supported when document-level security is applied at filter level",
+                    RestStatus.FORBIDDEN
+                )
+            );
+            return false;
         }
 
         return new DlsFilterLevelActionHandler(
@@ -243,11 +256,6 @@ public class DlsFilterLevelActionHandler {
     }
 
     private boolean handle(SearchRequest searchRequest) {
-        if (queryHandling == QueryHandling.HYBRID_FILTER_LEVEL && SuggestionUtils.containsSuggestion(searchRequest)) {
-            listener.onFailure(new OpenSearchSecurityException("Suggestions are not supported for hybrid queries with filter-level DLS"));
-            return false;
-        }
-
         if (documentAllowlist != null) {
             documentAllowlist.applyTo(threadContext);
         }

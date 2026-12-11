@@ -295,21 +295,6 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 }
             }
 
-            if (doFilterLevelDls
-                && hasDlsRestrictions
-                && request instanceof SearchRequest searchRequest
-                && SuggestionUtils.containsSuggestion(searchRequest)) {
-                // Filter-level DLS applies document restrictions through the search query, and suggesters do not use the query,
-                // so suggestions cannot honor the restrictions in this mode.
-                listener.onFailure(
-                    new OpenSearchSecurityException(
-                        "Suggestions are not supported when document-level security is applied at filter level",
-                        RestStatus.FORBIDDEN
-                    )
-                );
-                return false;
-            }
-
             if (DlsFlsLegacyHeaders.possiblyRequired(clusterService)) {
                 DlsFlsLegacyHeaders.prepare(threadContext, context, config, clusterService.state().metadata(), doFilterLevelDls);
             }
