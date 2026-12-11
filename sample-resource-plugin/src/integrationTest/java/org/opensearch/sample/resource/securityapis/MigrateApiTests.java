@@ -44,6 +44,7 @@ import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
+import static org.hamcrest.Matchers.not;
 import static org.opensearch.sample.resource.TestUtils.RESOURCE_SHARING_MIGRATION_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.SAMPLE_RESOURCE_CREATE_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.SAMPLE_RESOURCE_GET_ENDPOINT;
@@ -875,6 +876,78 @@ public class MigrateApiTests {
         }
     }
 
+    @Test
+    public void testMigrateGivesAChildWithNoOwnerItsParentsOwner() {
+        String groupId = createSampleResourceGroup();
+        String resourceId = createSampleResourceWithGroup(groupId, false);
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            // Keep the group's record, created live with MIGRATION_USER as owner, and remove only the child's
+            client.delete(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true").assertStatusCode(HttpStatus.SC_OK);
+
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_valid_withParent(groupId)
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(
+                migrateResponse.bodyAsMap().get("summary"),
+                equalTo("Migration complete. migrated 1; backfilledExisting 0; skippedNoType 0; skippedExisting 1; failed 0")
+            );
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithParentOwner"), equalTo(List.of(resourceId)));
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithDefaultOwner").toString(), not(containsString(resourceId)));
+
+            JsonNode record = sharingRecord(client, resourceId);
+            assertThat(record.at("/created_by/user").asString(), equalTo(MIGRATION_USER.getName()));
+            assertThat(record.get("parent_id").asString(), equalTo(groupId));
+            assertThat("A child takes its parent's sharees through parent_id, not a copy", record.get("share_with") == null);
+        }
+    }
+
+    @Test
+    public void testMigrateWritesAParentRecordBeforeAChildTakesItsOwner() {
+        String groupId = createSampleResourceGroup();
+        String resourceId = createSampleResourceWithGroup(groupId, false);
+        clearResourceSharingEntries();
+
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_valid_withParent(groupId)
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(
+                migrateResponse.bodyAsMap().get("summary"),
+                equalTo("Migration complete. migrated 2; backfilledExisting 0; skippedNoType 0; skippedExisting 0; failed 0")
+            );
+            // The group has no owner field, so it gets the default owner, and the child takes the group's owner
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithDefaultOwner"), equalTo(List.of(groupId)));
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithParentOwner"), equalTo(List.of(resourceId)));
+        }
+    }
+
+    @Test
+    public void testMigrateGivesTheDefaultOwnerToAChildWhoseParentHasNoRecord() {
+        String resourceId = createSampleResourceWithGroup("nonexistent-group-id", false);
+        clearResourceSharingEntries();
+
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_valid_withParent("nonexistent-group-id")
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithDefaultOwner"), equalTo(List.of(resourceId)));
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithParentOwner"), equalTo(List.of()));
+            assertThat(sharingRecord(client, resourceId).at("/created_by/user").asString(), equalTo("some_user"));
+        }
+    }
+
+    private static JsonNode sharingRecord(TestRestClient client, String resourceId) {
+        TestRestClient.HttpResponse response = client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId);
+        response.assertStatusCode(HttpStatus.SC_OK);
+        return response.bodyAsJsonNode().get("_source");
+    }
+
     private String createSampleResourceGroup() {
         try (TestRestClient client = cluster.getRestClient(MIGRATION_USER)) {
             String sampleGroup = """
@@ -893,14 +966,18 @@ public class MigrateApiTests {
     }
 
     private String createSampleResourceWithGroup(String groupId) {
+        return createSampleResourceWithGroup(groupId, true);
+    }
+
+    private String createSampleResourceWithGroup(String groupId, boolean storeUser) {
         try (TestRestClient client = cluster.getRestClient(MIGRATION_USER)) {
             String sampleResource = """
                 {
                     "name":"sample_with_group",
                     "group_id":"%s",
-                    "store_user": true
+                    "store_user": %s
                 }
-                """.formatted(groupId);
+                """.formatted(groupId, storeUser);
             TestRestClient.HttpResponse response = client.putJson(SAMPLE_RESOURCE_CREATE_ENDPOINT, sampleResource);
             response.assertStatusCode(HttpStatus.SC_OK);
             String resourceId = response.getTextFromJsonBody("/message").split(":")[1].trim();

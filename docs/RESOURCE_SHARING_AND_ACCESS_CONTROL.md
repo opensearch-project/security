@@ -631,6 +631,10 @@ Read documents from a plugin’s index and migrate ownership and backend role-ba
 | `default_owner`        | string | yes      | Name of the user to be used as owner for resource without owner information                                                                         |
 | `default_access_level` | object | yes      | Default access level to assign migrated backend_roles. Must be one from the available action-groups for this type. See `resource-access-levels.yml`. |
 
+**Owner of a child resource**
+
+When a document has no value at its owner path and its provider declares `parentType()` and `parentIdField()`, the migrated record takes `created_by` and the tenant from the parent's sharing record, as a child written under a plugin subject does. The child gets no `share_with` of its own: the parent's recipients reach it through `parent_id` when its access is checked, so a later change to the parent's sharing also applies to the child. Migrate the parent type first. In one call, documents that take their owner from a parent are migrated after the other documents, so a parent in the same index is migrated first. When the parent has no record, the child gets `default_owner`. The response lists children that took their owner from a parent in `resourcesWithParentOwner`.
+
 **Example Request**
 `POST /_plugins/_security/api/resources/migrate`
 **Request Body:**
@@ -653,6 +657,7 @@ Read documents from a plugin’s index and migrate ownership and backend role-ba
 {
   "summary": "Migration complete. migrated 10; skippedNoType 1; skippedExisting 0; failed 1",
   "resourcesWithDefaultOwner": ["doc-17"],
+  "resourcesWithParentOwner": ["doc-31"],
   "skippedResources": ["doc-22"]
 }
 ```
