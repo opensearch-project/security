@@ -256,6 +256,7 @@ import org.opensearch.security.transport.InterClusterRequestEvaluator;
 import org.opensearch.security.transport.InterClusterRequestEvaluatorFactory;
 import org.opensearch.security.transport.RemoteClusterIdentityPolicy;
 import org.opensearch.security.transport.SecurityInterceptor;
+import org.opensearch.security.user.PasswordAuditFields;
 import org.opensearch.security.user.User;
 import org.opensearch.security.user.UserFactory;
 import org.opensearch.security.user.UserService;
@@ -1858,6 +1859,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         builder.put(super.additionalSettings());
 
         builder.put(LegacyRolesClaimFormat.nodeAttributeSettings(settings));
+        builder.put(PasswordAuditFields.nodeAttributeSettings(settings));
 
         if (!sslConfig.isSslOnlyMode()) {
             builder.put(NetworkModule.TRANSPORT_TYPE_KEY, "org.opensearch.security.ssl.http.netty.SecuritySSLNettyTransport");
