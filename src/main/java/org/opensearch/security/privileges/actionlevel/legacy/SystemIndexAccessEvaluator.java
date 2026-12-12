@@ -134,6 +134,8 @@ public class SystemIndexAccessEvaluator {
     private static List<String> deniedActionPatterns() {
         final List<String> securityIndexDeniedActionPatternsList = new ArrayList<>();
         securityIndexDeniedActionPatternsList.add("indices:data/write*");
+        // Also covers auto-create, which is evaluated as indices:admin/create
+        securityIndexDeniedActionPatternsList.add("indices:admin/create");
         securityIndexDeniedActionPatternsList.add("indices:admin/delete*");
         securityIndexDeniedActionPatternsList.add("indices:admin/mapping/delete*");
         securityIndexDeniedActionPatternsList.add("indices:admin/mapping/put*");
