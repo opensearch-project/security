@@ -13,6 +13,11 @@ package org.opensearch.security.privileges.dlsfls;
 import java.util.Arrays;
 import java.util.Collections;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.core.config.Configurator;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
@@ -30,6 +35,8 @@ import org.opensearch.security.securityconf.impl.v7.RoleV7;
 import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.util.MockPrivilegeEvaluationContextBuilder;
 import org.opensearch.test.framework.TestSecurityConfig;
+import org.opensearch.test.framework.log.LogCapturingAppender;
+import org.opensearch.test.framework.log.LogsRule;
 
 import static org.opensearch.security.util.MockIndexMetadataBuilder.indices;
 import static org.junit.Assert.assertEquals;
@@ -41,8 +48,53 @@ import static org.junit.Assert.assertTrue;
  * and FieldMasking.FieldMaskingRule are tested in the correspondingly named inner test suites.
  */
 @RunWith(Suite.class)
-@Suite.SuiteClasses({ FieldPrivilegesTest.Basic.class, FieldPrivilegesTest.FlsRule.class, FieldPrivilegesTest.FlsPattern.class })
+@Suite.SuiteClasses({
+    FieldPrivilegesTest.Basic.class,
+    FieldPrivilegesTest.FlsRule.class,
+    FieldPrivilegesTest.FlsPattern.class,
+    FieldPrivilegesTest.NullFieldName.class })
 public class FieldPrivilegesTest {
+    public static class NullFieldName {
+        @Rule
+        public LogsRule logsRule = new LogsRule(FieldPrivileges.class.getName());
+
+        @Before
+        public void enableDebugLogging() {
+            Configurator.setLevel(FieldPrivileges.class.getName(), Level.DEBUG);
+        }
+
+        @After
+        public void restoreLogLevel() {
+            Configurator.setLevel(FieldPrivileges.class.getName(), Level.INFO);
+        }
+
+        @Test
+        public void nullFieldName_isNormalizedAndLoggedWithCallerStackTrace() {
+            assertEquals("__null__", FieldPrivileges.normalizeFieldName(null));
+
+            logsRule.assertThatContain("A null field name was passed to a field-level security check");
+            logsRule.assertThatStackTraceContain(
+                "FieldPrivilegesTest$NullFieldName.nullFieldName_isNormalizedAndLoggedWithCallerStackTrace"
+            );
+        }
+
+        @Test
+        public void nullFieldName_isNotLoggedWhenDebugIsOff() {
+            Configurator.setLevel(FieldPrivileges.class.getName(), Level.INFO);
+
+            assertEquals("__null__", FieldPrivileges.normalizeFieldName(null));
+
+            assertEquals(0, LogCapturingAppender.getLogMessagesAsString().size());
+        }
+
+        @Test
+        public void nonNullFieldName_isNotLogged() {
+            assertEquals("field", FieldPrivileges.normalizeFieldName("field.keyword"));
+
+            assertEquals(0, LogCapturingAppender.getLogMessagesAsString().size());
+        }
+    }
+
     public static class Basic {
         final static Metadata INDEX_METADATA = //
             indices("index_a1", "index_a2", "index_b1", "index_b2")//

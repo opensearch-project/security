@@ -21,6 +21,8 @@ import java.util.SortedMap;
 import java.util.regex.PatternSyntaxException;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import org.opensearch.cluster.metadata.IndexAbstraction;
 import org.opensearch.common.settings.Settings;
@@ -41,6 +43,8 @@ import org.opensearch.security.support.WildcardMatcher;
  * Instances of this class are managed by DlsFlsProcessedConfig.
  */
 public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges.FlsRule, FieldPrivileges.FlsRule> {
+    private static final Logger log = LogManager.getLogger(FieldPrivileges.class);
+
     public FieldPrivileges(CompiledRoles compiledRoles, SortedMap<String, IndexAbstraction> indexMetadata, Settings settings) {
         super(compiledRoles, indexMetadata, (indexPermissions) -> indexPermissions.fls, settings);
     }
@@ -428,12 +432,28 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
             // has full access, we let the reading proceed as normal.
             // See https://github.com/opensearch-project/OpenSearch-Dashboards/issues/9873 and
             // https://github.com/opensearch-project/security/pull/5504#issuecomment-3114304553
+            logNullFieldName();
             return "__null__";
         } else if (field.endsWith(".keyword")) {
             // See https://github.com/opensearch-project/security/pull/2375
             return field.substring(0, field.length() - ".keyword".length());
         } else {
             return field;
+        }
+    }
+
+    /**
+     * Logs, at debug level, that a null field name reached a field-level security check. Such a call is handled safely,
+     * but it shows that some code passed a null field name to a LeafReader method. The stack trace shows which method
+     * received it and which code sent it. The exception is only built when debug logging is enabled for this class, so
+     * this costs almost nothing by default.
+     */
+    private static void logNullFieldName() {
+        if (log.isDebugEnabled()) {
+            log.debug(
+                "A null field name was passed to a field-level security check and was handled as \"__null__\"",
+                new Exception("Stack trace of the caller that passed a null field name")
+            );
         }
     }
 
