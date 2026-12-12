@@ -48,7 +48,6 @@ import static org.opensearch.security.dlic.rest.validation.RequestContentValidat
 import static org.opensearch.security.dlic.rest.validation.RequestContentValidator.ValidationError.INVALID_PASSWORD_TOO_SHORT;
 import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigurer.DEFAULT_ADMIN_PASSWORD;
 import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigurer.DEFAULT_PASSWORD_MIN_LENGTH;
-import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigurer.REST_ENABLED_ROLES;
 import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigurer.isKeyPresentInYMLFile;
 import static org.opensearch.security.tools.democonfig.util.DemoConfigHelperUtil.createDirectory;
 import static org.opensearch.security.tools.democonfig.util.DemoConfigHelperUtil.createFile;
@@ -276,7 +275,7 @@ public class SecuritySettingsConfigurerTests {
         assertThat(actual.get("plugins.security.audit.type"), equalTo("internal_opensearch"));
         assertThat(actual.get("plugins.security.enable_snapshot_restore_privilege"), equalTo(true));
         assertThat(actual.get("plugins.security.check_snapshot_restore_write_privileges"), equalTo(true));
-        assertThat(actual.get("plugins.security.restapi.roles_enabled"), equalTo(REST_ENABLED_ROLES));
+        assertThat(actual.get("plugins.security.restapi.roles_enabled"), equalTo(List.of("all_access")));
         assertThat(actual.get("plugins.security.system_indices.enabled"), equalTo(true));
         assertThat(actual.get("node.max_local_storage_nodes"), equalTo(3));
 
