@@ -216,6 +216,9 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
             }
             return true;
         }
+        if (!DlsFlsBaseContext.usesRoleBasedRestrictions(context.getUser())) {
+            return true;
+        }
         DlsFlsProcessedConfig config = this.dlsFlsBaseContext.config();
 
         DocumentAllowList documentAllowList = DocumentAllowList.get(threadContext);
