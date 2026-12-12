@@ -822,13 +822,11 @@ public class IndexAuthorizationReadWriteIntTests {
 
             if (clusterConfig.systemIndexPrivilegeEnabled && user.reference(CREATE_INDEX).covers(system_index_plugin_not_existing)) {
                 assertThat(httpResponse, isOk());
-            } else if (user == SUPER_UNLIMITED_USER
-                || (clusterConfig == ClusterConfig.LEGACY_PRIVILEGES_EVALUATION
-                    && (user == UNLIMITED_USER || user == LIMITED_USER_B_SYSTEM_INDEX_MANAGE))) {
-                        assertThat(httpResponse, isOk());
-                    } else {
-                        assertThat(httpResponse, isForbidden());
-                    }
+            } else if (user == SUPER_UNLIMITED_USER) {
+                assertThat(httpResponse, isOk());
+            } else {
+                assertThat(httpResponse, isForbidden());
+            }
         } finally {
             delete(system_index_plugin_not_existing);
         }
