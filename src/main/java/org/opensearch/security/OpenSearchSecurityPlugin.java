@@ -120,8 +120,10 @@ import org.opensearch.identity.PluginSubject;
 import org.opensearch.identity.Subject;
 import org.opensearch.index.IndexModule;
 import org.opensearch.index.cache.query.QueryCache;
+import org.opensearch.index.security.ReadAccessPolicyProvider;
 import org.opensearch.indices.IndicesService;
 import org.opensearch.indices.SystemIndexDescriptor;
+import org.opensearch.plugins.AccessPolicyProviderPlugin;
 import org.opensearch.plugins.ClusterPlugin;
 import org.opensearch.plugins.ExtensiblePlugin;
 import org.opensearch.plugins.ExtensionAwarePlugin;
@@ -205,6 +207,7 @@ import org.opensearch.security.privileges.RestLayerPrivilegesEvaluator;
 import org.opensearch.security.privileges.RoleMapper;
 import org.opensearch.security.privileges.actionlevel.RoleBasedActionPrivileges;
 import org.opensearch.security.privileges.dlsfls.DlsFlsBaseContext;
+import org.opensearch.security.privileges.dlsfls.ReadAccessPolicyProviderImpl;
 import org.opensearch.security.resources.PluginDefaultRolesHelper;
 import org.opensearch.security.resources.ResourceAccessControlClient;
 import org.opensearch.security.resources.ResourceAccessHandler;
@@ -298,7 +301,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         MapperPlugin,
         IdentityPlugin,
         ExtensionAwarePlugin,
-        ExtensiblePlugin
+        ExtensiblePlugin,
+        AccessPolicyProviderPlugin
 
 {
 
@@ -319,6 +323,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     private volatile InterClusterRequestEvaluator nodeCertificateEvaluator;
     private volatile SecurityInterceptor si;
     private volatile PrivilegesConfiguration privilegesConfiguration;
+    private volatile ReadAccessPolicyProvider readAccessPolicyProvider;
     private volatile RoleMapper roleMapper;
     private volatile UserService userService;
     private volatile RestLayerPrivilegesEvaluator restLayerEvaluator;
@@ -363,6 +368,16 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     @SuppressLoggerChecks(reason = "Forwards the caller's format string and argument to the action trace logger")
     public static void traceAction(String message, Object p0) {
         actionTrace.trace(message, p0);
+    }
+
+    @Override
+    public ReadAccessPolicyProvider getReadAccessPolicyProvider() {
+        ReadAccessPolicyProvider readAccessPolicyProvider = this.readAccessPolicyProvider;
+        if (readAccessPolicyProvider == null) {
+            // Fail instead of returning no restrictions, so that a changed initialization order cannot disable DLS/FLS
+            throw new IllegalStateException("getReadAccessPolicyProvider() was called before createComponents()");
+        }
+        return readAccessPolicyProvider;
     }
 
     @Override
@@ -1533,6 +1548,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     ) {
         sslConfig.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
         if (sslConfig.isSslOnlyMode()) {
+            // In SSL-only mode, Security applies no DLS/FLS/field masking, like the DLS/FLS valve and reader wrapper
+            readAccessPolicyProvider = ReadAccessPolicyProvider.unrestricted();
             initStandaloneAuditIfEnabled(localClient, threadPool, clusterService, environment);
             return super.createComponents(
                 localClient,
@@ -1556,6 +1573,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         final List<Object> components = new ArrayList<Object>();
 
         if (client || disabled) {
+            // Without an active Security plugin, there are no DLS/FLS/field masking restrictions
+            readAccessPolicyProvider = ReadAccessPolicyProvider.unrestricted();
             if (disabled) {
                 initStandaloneAuditIfEnabled(localClient, threadPool, clusterService, environment);
             }
@@ -1663,6 +1682,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         this.privilegesConfiguration = privilegesConfiguration;
 
         dlsFlsBaseContext = new DlsFlsBaseContext(privilegesConfiguration, threadPool.getThreadContext(), adminDns);
+        readAccessPolicyProvider = new ReadAccessPolicyProviderImpl(dlsFlsBaseContext);
 
         if (sslConfig.isSslOnlyMode()) {
             dlsFlsValve = new DlsFlsRequestValve.NoopDlsFlsRequestValve();

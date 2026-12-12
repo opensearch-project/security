@@ -16,6 +16,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.regex.PatternSyntaxException;
@@ -24,6 +25,7 @@ import com.google.common.collect.ImmutableList;
 
 import org.opensearch.cluster.metadata.IndexAbstraction;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.index.security.IndexReadAccessPolicy;
 import org.opensearch.security.privileges.CompiledRoles;
 import org.opensearch.security.privileges.PrivilegesConfigurationValidationException;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
@@ -63,7 +65,7 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
     /**
      * Represents a set of FlsPatterns for a specific index.
      */
-    public static class FlsRule extends AbstractRuleBasedPrivileges.Rule {
+    public static class FlsRule extends AbstractRuleBasedPrivileges.Rule implements IndexReadAccessPolicy.FieldLevel.Rule {
         static FlsRule of(String... rules) throws PrivilegesConfigurationValidationException {
             return from(FlsPattern.parse(Arrays.asList(rules)), ImmutableList.of());
         }
@@ -119,6 +121,7 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
         final ImmutableList<FlsPattern> objectOnlyPatterns;
         final boolean allowAll;
         final boolean excluding;
+        private final int hashCode;
 
         FlsRule(
             Collection<FlsPattern> patterns,
@@ -175,6 +178,7 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
             }
 
             this.objectOnlyPatterns = ImmutableList.copyOf(flsPatternsIncludingObjectsOnly);
+            this.hashCode = Objects.hash(this.patterns, this.objectOnlyPatterns);
         }
 
         /**
@@ -282,6 +286,27 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
             return allowAll;
         }
 
+        /**
+         * Rules are equal if they consist of equal patterns in the same order, regardless of the roles they come from, so
+         * that indices with equal rules can be grouped. The order is part of the equality, so that rules stay distinct
+         * should the order of patterns become significant.
+         */
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof FlsRule other) || hashCode != other.hashCode) {
+                return false;
+            }
+            return patterns.equals(other.patterns) && objectOnlyPatterns.equals(other.objectOnlyPatterns);
+        }
+
+        @Override
+        public int hashCode() {
+            return hashCode;
+        }
+
         @Override
         public String toString() {
             if (isAllowAll()) {
@@ -298,6 +323,17 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
         @Override
         public boolean isUnrestricted() {
             return this.isAllowAll();
+        }
+
+        @Override
+        public boolean hasRestrictions() {
+            return isUnrestricted() == false;
+        }
+
+        /** Evaluates {@code field} like {@link #isAllowedRecursive(String)}, including rules on parent objects. */
+        @Override
+        public boolean isFieldAllowed(String field) {
+            return isAllowedRecursive(field);
         }
     }
 

@@ -14,21 +14,27 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.regex.PatternSyntaxException;
 import java.util.stream.Collectors;
 
 import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.lucene.util.BytesRef;
 import org.bouncycastle.util.encoders.Hex;
 
 import org.opensearch.cluster.metadata.IndexAbstraction;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.index.security.FieldValueTransformation;
+import org.opensearch.index.security.IndexReadAccessPolicy;
 import org.opensearch.security.configuration.Salt;
 import org.opensearch.security.privileges.CompiledRoles;
 import org.opensearch.security.privileges.PrivilegesConfigurationValidationException;
@@ -82,7 +88,9 @@ public class FieldMasking extends AbstractRuleBasedPrivileges<FieldMasking.Field
         return new FieldMaskingRule.MultiRole(rules);
     }
 
-    public static abstract class FieldMaskingRule extends AbstractRuleBasedPrivileges.Rule {
+    public static abstract class FieldMaskingRule extends AbstractRuleBasedPrivileges.Rule
+        implements
+            IndexReadAccessPolicy.FieldValueTransformations.Rule {
         public static final FieldMaskingRule ALLOW_ALL = new SimpleRule(ImmutableList.of());
 
         public static FieldMaskingRule of(FieldMasking.Config fieldMaskingConfig, String... rules)
@@ -108,6 +116,26 @@ public class FieldMasking extends AbstractRuleBasedPrivileges<FieldMasking.Field
             return this.isAllowAll();
         }
 
+        @Override
+        public boolean hasRestrictions() {
+            return isUnrestricted() == false;
+        }
+
+        @Override
+        public FieldValueTransformation resolve(String mappedLeafField) {
+            Field field = get(mappedLeafField);
+            return field == null ? FieldValueTransformation.none() : field.toFieldValueTransformation();
+        }
+
+        @Override
+        public Map<String, FieldValueTransformation> resolve(Set<String> mappedLeafFields) {
+            ImmutableMap.Builder<String, FieldValueTransformation> resolved = ImmutableMap.builderWithExpectedSize(mappedLeafFields.size());
+            for (String field : mappedLeafFields) {
+                resolved.put(field, resolve(field));
+            }
+            return resolved.build();
+        }
+
         public abstract List<String> getSource();
 
         /**
@@ -117,16 +145,36 @@ public class FieldMasking extends AbstractRuleBasedPrivileges<FieldMasking.Field
 
             final RoleV7.Index sourceIndex;
             final ImmutableList<FieldMaskingRule.Field> expressions;
+            private final int hashCode;
 
             public SimpleRule(RoleV7.Index sourceIndex, FieldMasking.Config fieldMaskingConfig)
                 throws PrivilegesConfigurationValidationException {
                 this.sourceIndex = sourceIndex;
                 this.expressions = parseExpressions(sourceIndex, fieldMaskingConfig);
+                this.hashCode = expressions.hashCode();
             }
 
             SimpleRule(ImmutableList<Field> expressions) {
                 this.sourceIndex = null;
                 this.expressions = expressions;
+                this.hashCode = expressions.hashCode();
+            }
+
+            /**
+             * Rules are equal if they consist of equal fields in the same order, regardless of the role they come from. The
+             * order matters, because the first matching field defines the masking.
+             */
+            @Override
+            public boolean equals(Object o) {
+                if (this == o) {
+                    return true;
+                }
+                return o instanceof SimpleRule other && hashCode == other.hashCode && expressions.equals(other.expressions);
+            }
+
+            @Override
+            public int hashCode() {
+                return hashCode;
             }
 
             public Field get(String field) {
@@ -177,9 +225,29 @@ public class FieldMasking extends AbstractRuleBasedPrivileges<FieldMasking.Field
             final ImmutableList<SimpleRule> parts;
             final boolean allowAll;
 
+            private final int hashCode;
+
             MultiRole(Collection<SimpleRule> parts) {
                 this.parts = ImmutableList.copyOf(parts);
                 this.allowAll = this.parts.stream().anyMatch(SimpleRule::isAllowAll);
+                this.hashCode = this.parts.hashCode();
+            }
+
+            /**
+             * Rules are equal if they consist of equal parts in the same order. The order matters, because the first part
+             * with a matching field defines the masking.
+             */
+            @Override
+            public boolean equals(Object o) {
+                if (this == o) {
+                    return true;
+                }
+                return o instanceof MultiRole other && hashCode == other.hashCode && parts.equals(other.parts);
+            }
+
+            @Override
+            public int hashCode() {
+                return hashCode;
             }
 
             public Field get(String field) {
@@ -263,6 +331,60 @@ public class FieldMasking extends AbstractRuleBasedPrivileges<FieldMasking.Field
                 }
 
                 return new BytesRef(apply(BytesRef.deepCopyOf(value).bytes));
+            }
+
+            FieldValueTransformation toFieldValueTransformation() {
+                if (expression.getRegexReplacements() != null) {
+                    List<FieldValueTransformation.RegexReplacement> replacements = expression.getRegexReplacements()
+                        .stream()
+                        .map(
+                            replacement -> new FieldValueTransformation.RegexReplacement(
+                                replacement.getRegex().pattern(),
+                                replacement.getReplacement()
+                            )
+                        )
+                        .toList();
+                    return new FieldValueTransformation.RegexReplace(replacements);
+                }
+                if (useLegacyDefaultAlgorithm) {
+                    return new FieldValueTransformation.Hash(FieldValueTransformation.HashAlgorithm.BLAKE2B_256_PERSONALIZED, saltBytes);
+                }
+                if (hashAlgorithm == null) {
+                    return new FieldValueTransformation.Hash(FieldValueTransformation.HashAlgorithm.BLAKE2B_256_SALTED, saltBytes);
+                }
+                if ("SHA-256".equalsIgnoreCase(hashAlgorithm)) {
+                    return new FieldValueTransformation.Hash(FieldValueTransformation.HashAlgorithm.SHA_256, new byte[0]);
+                }
+                if ("SHA-512".equalsIgnoreCase(hashAlgorithm)) {
+                    return new FieldValueTransformation.Hash(FieldValueTransformation.HashAlgorithm.SHA_512, new byte[0]);
+                }
+                throw new IllegalArgumentException(
+                    "Field masking algorithm ["
+                        + hashAlgorithm
+                        + "] is not supported for pluggable data formats; supported algorithms are "
+                        + "[BLAKE2B_256_PERSONALIZED, BLAKE2B_256_SALTED, SHA-256, SHA-512]"
+                );
+            }
+
+            /**
+             * Fields are equal if they have the same expression and hash configuration, so that they mask values the same
+             * way.
+             */
+            @Override
+            public boolean equals(Object o) {
+                if (this == o) {
+                    return true;
+                }
+                return o instanceof Field other
+                    && expression.equals(other.expression)
+                    && Objects.equals(hashAlgorithm, other.hashAlgorithm)
+                    && Arrays.equals(saltBytes, other.saltBytes)
+                    && useLegacyDefaultAlgorithm == other.useLegacyDefaultAlgorithm;
+            }
+
+            @Override
+            public int hashCode() {
+                return Objects.hash(expression, hashAlgorithm, Arrays.hashCode(saltBytes), useLegacyDefaultAlgorithm);
             }
 
             @Override

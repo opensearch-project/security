@@ -32,11 +32,15 @@ import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.util.MockPrivilegeEvaluationContextBuilder;
 import org.opensearch.test.framework.TestSecurityConfig;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.opensearch.security.privileges.dlsfls.FieldMasking.Config.BLAKE2B_LEGACY_DEFAULT;
 import static org.opensearch.security.util.MockIndexMetadataBuilder.indices;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -126,6 +130,17 @@ public class FieldMaskingTest {
      * Unit tests on the FieldMasking.FieldMaskingRule.Field class.
      */
     public static class Field {
+        @Test
+        public void rejectsUnsupportedAlgorithmForPluggableDataFormats() throws Exception {
+            FieldMasking.FieldMaskingRule.Field field = new FieldMasking.FieldMaskingRule.Field(
+                new FieldMasking.FieldMaskingExpression("secret::MD5"),
+                FieldMaskingTestHelper.DEFAULT
+            );
+
+            IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, field::toFieldValueTransformation);
+            assertThat(exception.getMessage(), containsString("algorithm [MD5] is not supported for pluggable data formats"));
+        }
+
         @Test
         public void simple() throws Exception {
             FieldMasking.FieldMaskingExpression expression = new FieldMasking.FieldMaskingExpression("field_*");
@@ -238,6 +253,35 @@ public class FieldMaskingTest {
      * Unit tests on the FieldMasking.FieldMaskingRule class.
      */
     public static class FieldMaskingRule {
+        @Test
+        public void equalityRespectsOrderAndHashConfiguration() throws Exception {
+            FieldMasking.Config otherSalt = FieldMasking.Config.fromSettings(
+                Settings.builder().put("plugins.security.compliance.salt", "abcdefghijklmnop").build()
+            );
+
+            assertEquals(
+                FieldMasking.FieldMaskingRule.of(FieldMaskingTestHelper.DEFAULT, "a*::SHA-256", "ab::SHA-512"),
+                FieldMasking.FieldMaskingRule.of(FieldMaskingTestHelper.DEFAULT, "a*::SHA-256", "ab::SHA-512")
+            );
+            assertEquals(
+                FieldMasking.FieldMaskingRule.of(FieldMaskingTestHelper.DEFAULT, "a*::SHA-256", "ab::SHA-512").hashCode(),
+                FieldMasking.FieldMaskingRule.of(FieldMaskingTestHelper.DEFAULT, "a*::SHA-256", "ab::SHA-512").hashCode()
+            );
+            // The first matching field defines the masking, so the order matters
+            assertNotEquals(
+                FieldMasking.FieldMaskingRule.of(FieldMaskingTestHelper.DEFAULT, "a*::SHA-256", "ab::SHA-512"),
+                FieldMasking.FieldMaskingRule.of(FieldMaskingTestHelper.DEFAULT, "ab::SHA-512", "a*::SHA-256")
+            );
+            assertNotEquals(
+                FieldMasking.FieldMaskingRule.of(FieldMaskingTestHelper.DEFAULT, "a::SHA-256"),
+                FieldMasking.FieldMaskingRule.of(FieldMaskingTestHelper.DEFAULT, "a::SHA-512")
+            );
+            assertNotEquals(
+                FieldMasking.FieldMaskingRule.of(FieldMaskingTestHelper.DEFAULT, "a"),
+                FieldMasking.FieldMaskingRule.of(otherSalt, "a")
+            );
+        }
+
         @Test
         public void allowAll() {
             assertTrue(
