@@ -273,6 +273,8 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
     }
 
     @Override
+    @SuppressWarnings("removal")
+    // FIXME: This will be removed in OpenSAML 6.0, so it is still unclear what the replacement will be.
     public void destroy() {
         if (this.metadataResolver instanceof DestructableComponent) {
             ((DestructableComponent) this.metadataResolver).destroy();
