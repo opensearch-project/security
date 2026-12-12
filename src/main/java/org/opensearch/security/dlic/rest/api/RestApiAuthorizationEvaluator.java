@@ -85,6 +85,9 @@ public class RestApiAuthorizationEvaluator {
 
     }
 
+    public static final String API_TOKEN_DENIED_MESSAGE = "API tokens cannot be used to call the Security REST API";
+    public static final String INTERNAL_IDENTITY_DENIED_MESSAGE = "Internal identities cannot be used to call the Security REST API";
+
     public static final Map<Endpoint, PermissionBuilder> ENDPOINTS_WITH_PERMISSIONS = ImmutableMap.<Endpoint, PermissionBuilder>builder()
         .put(Endpoint.ACTIONGROUPS, action -> buildEndpointPermission(Endpoint.ACTIONGROUPS))
         .put(Endpoint.ALLOWLIST, action -> buildEndpointPermission(Endpoint.ALLOWLIST))
@@ -209,6 +212,16 @@ public class RestApiAuthorizationEvaluator {
             return null;
         }
 
+        // An API token is a bearer credential for the data plane. It must not manage the Security configuration or issue new
+        // tokens, whether it holds restapi:admin permissions or its user name was mapped to a role in restapi.roles_enabled.
+        // The same goes for the other internal identities with a reserved prefix, which no REST authentication can produce.
+        final User currentUser = Utils.userAndRemoteAddressFrom(threadContext).getLeft();
+        final String internalIdentityDenial = internalIdentityDenial(currentUser);
+        if (internalIdentityDenial != null) {
+            logger.info("{} was denied access to the Security REST API endpoint {}", currentUser.getName(), endpoint.name());
+            return internalIdentityDenial;
+        }
+
         final String roleBasedAccessFailureReason = checkRoleBasedAccessPermissions(request, endpoint);
         if (roleBasedAccessFailureReason == null) {
             return null;
@@ -268,6 +281,9 @@ public class RestApiAuthorizationEvaluator {
         if (adminDNs.isAdmin(userAndRemoteAddress.getLeft())) {
             return true;
         }
+        if (User.hasReservedPrefix(userAndRemoteAddress.getLeft().getName())) {
+            return false;
+        }
         if (ENDPOINTS_WITH_PERMISSIONS.containsKey(endpoint) == false) {
             logger.debug("No permission found for {} endpoint", endpoint);
             return false;
@@ -293,6 +309,21 @@ public class RestApiAuthorizationEvaluator {
             );
         }
         return hasAccess && restapiAdminEnabled;
+    }
+
+    /**
+     * @return why the current user may never call the Security REST API because it is an API token or another internal
+     * identity with a reserved prefix, or null if it is neither
+     */
+    public String internalIdentityDenial() {
+        return internalIdentityDenial(Utils.userAndRemoteAddressFrom(threadContext).getLeft());
+    }
+
+    static String internalIdentityDenial(final User user) {
+        if (user == null || User.hasReservedPrefix(user.getName()) == false) {
+            return null;
+        }
+        return user.isApiTokenRequest() ? API_TOKEN_DENIED_MESSAGE : INTERNAL_IDENTITY_DENIED_MESSAGE;
     }
 
     public boolean isCurrentUserSuperAdmin() {
