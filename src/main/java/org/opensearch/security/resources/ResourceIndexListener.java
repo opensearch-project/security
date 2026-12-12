@@ -109,6 +109,13 @@ public class ResourceIndexListener implements IndexingOperationListener {
             Set<String> currentWorkspaces = provider.workspacesField() == null
                 ? null
                 : ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index);
+            // The sharing record's parent follows the doc's current parent, so a moved child stops inheriting the old one
+            String parentIdField = provider.parentType() == null ? null : provider.parentIdField();
+            String parentId = parentIdField == null ? null : ResourcePluginInfo.extractFieldFromIndexOp(parentIdField, index);
+            ActionListener<Boolean> parentListener = ActionListener.wrap(
+                changed -> log.debug("postIndex: parent reconcile for {} changed={}", resourceId, changed),
+                e -> log.error("postIndex: failed to set the parent of {} in its sharing record to {}", resourceId, parentId, e)
+            );
             ResourceVersion written = result.getResultType() == Engine.Result.Type.SUCCESS
                 ? new ResourceVersion(result.getSeqNo(), result.getTerm())
                 : ResourceVersion.UNKNOWN;
@@ -120,8 +127,12 @@ public class ResourceIndexListener implements IndexingOperationListener {
                     written,
                     ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(ResourceSharingIndexHandler.ALL_SHARED_PRINCIPALS_FIELD, index),
                     currentWorkspaces,
+                    parentIdField,
+                    provider.parentType(),
+                    parentId,
                     listener,
-                    workspacesListener
+                    workspacesListener,
+                    parentListener
                 );
                 return;
             }
@@ -133,6 +144,16 @@ public class ResourceIndexListener implements IndexingOperationListener {
                     currentWorkspaces,
                     result.getSeqNo(),
                     workspacesListener
+                );
+            }
+            if (parentIdField != null) {
+                this.resourceSharingIndexHandler.reconcileParent(
+                    resourceIndex,
+                    resourceId,
+                    parentIdField,
+                    provider.parentType(),
+                    parentId,
+                    parentListener
                 );
             }
             return;

@@ -8,8 +8,11 @@
 
 package org.opensearch.sample.resourcegroup;
 
+import java.time.Duration;
+
 import com.carrotsearch.randomizedtesting.RandomizedRunner;
 import com.carrotsearch.randomizedtesting.annotations.ThreadLeakScope;
+import org.awaitility.Awaitility;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.ClassRule;
@@ -93,6 +96,40 @@ public class ResourceHierarchyTests {
 
         forbidden(() -> api.getResourceGroup(resourceGroupId, FULL_ACCESS_USER));
         forbidden(() -> api.getResource(resourceId, FULL_ACCESS_USER));
+    }
+
+    /** A child moved to another group inherits access from the new group only. */
+    @Test
+    public void testMovingAChildToAnotherGroupMovesItsInheritedAccess() throws Exception {
+        String otherGroupId = api.createSampleResourceGroupAs(USER_ADMIN);
+        api.awaitSharingEntry(otherGroupId);
+        ok(() -> api.shareResourceGroup(resourceGroupId, USER_ADMIN, FULL_ACCESS_USER, SAMPLE_GROUP_READ_ONLY));
+        ok(() -> api.getResource(resourceId, FULL_ACCESS_USER));
+
+        ok(() -> api.moveResourceToGroup(resourceId, otherGroupId));
+
+        // The record's parent is updated after the write returns
+        Awaitility.await()
+            .atMost(Duration.ofSeconds(10))
+            .untilAsserted(() -> forbidden(() -> api.getResource(resourceId, FULL_ACCESS_USER)));
+        ok(() -> api.shareResourceGroup(otherGroupId, USER_ADMIN, FULL_ACCESS_USER, SAMPLE_GROUP_READ_ONLY));
+        ok(() -> api.getResource(resourceId, FULL_ACCESS_USER));
+    }
+
+    @Test
+    public void testAnUpdateKeepsTheChildInItsGroup() throws Exception {
+        String otherGroupId = api.createSampleResourceGroupAs(USER_ADMIN);
+        api.awaitSharingEntry(otherGroupId);
+        ok(() -> api.shareResourceGroup(resourceGroupId, USER_ADMIN, FULL_ACCESS_USER, SAMPLE_GROUP_READ_ONLY));
+
+        ok(() -> api.updateResourceWithGroup(resourceId, USER_ADMIN, otherGroupId));
+        ok(() -> api.updateResource(resourceId, USER_ADMIN, "renamed"));
+
+        // Neither update changes the group, so the child still inherits the original group's share
+        Awaitility.await()
+            .during(Duration.ofSeconds(2))
+            .atMost(Duration.ofSeconds(5))
+            .untilAsserted(() -> ok(() -> api.getResource(resourceId, FULL_ACCESS_USER)));
     }
 
     @Test
