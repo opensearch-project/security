@@ -43,6 +43,33 @@ public class SecuritySettings {
         Setting.Property.Dynamic
     ); // Not filtered
 
+    /** Concurrent internal-user password verifications per node: -1 (default) = max(2, processors / 2), 0 = no limit. */
+    public static final Setting<Integer> MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING = Setting.intSetting(
+        ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS,
+        ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_AUTO,
+        ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_AUTO,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    ); // Not filtered
+
+    /** Minutes a failed internal-user credential check is remembered; 0 turns the cache off. */
+    public static final Setting<Integer> INCORRECT_CREDENTIAL_CACHE_TTL_SETTING = Setting.intSetting(
+        ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES,
+        ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES_DEFAULT,
+        0,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    ); // Not filtered
+
+    /** Maximum remembered failed internal-user credential checks; 0 turns the cache off. */
+    public static final Setting<Integer> INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING = Setting.intSetting(
+        ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE,
+        ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE_DEFAULT,
+        0,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    ); // Not filtered
+
     public static final Setting<Boolean> USER_ATTRIBUTE_SERIALIZATION_ENABLED_SETTING = Setting.boolSetting(
         ConfigConstants.USER_ATTRIBUTE_SERIALIZATION_ENABLED,
         ConfigConstants.USER_ATTRIBUTE_SERIALIZATION_ENABLED_DEFAULT,

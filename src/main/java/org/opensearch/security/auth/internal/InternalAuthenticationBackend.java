@@ -175,15 +175,6 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
         }
     }
 
-    @Override
-    public Optional<Boolean> userExists(String username) {
-        InternalUsersModel model = this.internalUsersModel;
-        if (model == null) {
-            return Optional.empty();
-        }
-        return Optional.of(model.exists(username));
-    }
-
     @Subscribe
     public void onInternalUsersModelChanged(InternalUsersModel ium) {
         this.internalUsersModel = ium;

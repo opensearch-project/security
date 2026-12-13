@@ -40,6 +40,7 @@ import java.util.SortedSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.google.common.base.Strings;
 import com.google.common.cache.Cache;
@@ -82,6 +83,7 @@ import org.greenrobot.eventbus.Subscribe;
 import static org.apache.http.HttpStatus.SC_BAD_REQUEST;
 import static org.apache.http.HttpStatus.SC_FORBIDDEN;
 import static org.apache.http.HttpStatus.SC_SERVICE_UNAVAILABLE;
+import static org.apache.http.HttpStatus.SC_TOO_MANY_REQUESTS;
 import static org.apache.http.HttpStatus.SC_UNAUTHORIZED;
 import static org.opensearch.security.auth.http.saml.HTTPSamlAuthenticator.SAML_TYPE;
 import static org.opensearch.security.http.HTTPBasicAuthenticator.BASIC_TYPE;
@@ -90,6 +92,7 @@ public class BackendRegistry {
 
     protected static final Logger log = LogManager.getLogger(BackendRegistry.class);
     private static final Set<String> GRPC_SUPPORTED_AUTH = Set.of("jwt", "basic", "proxy");
+    private static final long THROTTLE_LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
 
     private SortedSet<AuthDomain> restAuthDomains;
     private Set<AuthorizationBackend> restAuthorizers;
@@ -112,8 +115,11 @@ public class BackendRegistry {
     private final ClusterInfoHolder clusterInfoHolder;
     private int ttlInMin;
     private Cache<AuthCredentials, User> userCache; // rest standard
-    private Cache<AuthCredentials, Boolean> incorrectCredentialCache;
-    private volatile Semaphore bcryptSemaphore;
+    private volatile Cache<AuthCredentials, Boolean> incorrectCredentialCache;
+    private volatile Semaphore passwordVerificationPermits; // null when the limit is off
+    private volatile int maxConcurrentPasswordVerifications;
+    private final AtomicLong throttledSinceLastLog = new AtomicLong();
+    private final AtomicLong nextThrottleLogNanos = new AtomicLong(System.nanoTime());
     private Cache<String, User> restImpersonationCache; // used for rest impersonation
     private Cache<User, Set<String>> restRoleCache; //
 
@@ -127,33 +133,6 @@ public class BackendRegistry {
                 }
             })
             .build();
-
-        incorrectCredentialCache = CacheBuilder.newBuilder()
-            .expireAfterWrite(
-                opensearchSettings.getAsInt(
-                    ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES,
-                    ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES_DEFAULT
-                ),
-                TimeUnit.MINUTES
-            )
-            .maximumSize(
-                opensearchSettings.getAsInt(
-                    ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE,
-                    ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE_DEFAULT
-                )
-            )
-            .build();
-
-        int defaultMaxConcurrent = Math.max(1, Runtime.getRuntime().availableProcessors() / 4);
-        int maxConcurrentBcrypt = opensearchSettings.getAsInt(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_BCRYPT, defaultMaxConcurrent);
-        this.bcryptSemaphore = (maxConcurrentBcrypt > ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_BCRYPT_DISABLED)
-            ? new Semaphore(maxConcurrentBcrypt)
-            : null;
-        if (this.bcryptSemaphore != null) {
-            log.info("BCrypt concurrency limiter enabled with {} permits", maxConcurrentBcrypt);
-        } else {
-            log.info("BCrypt concurrency limiter disabled");
-        }
 
         restImpersonationCache = CacheBuilder.newBuilder()
             .expireAfterWrite(ttlInMin, TimeUnit.MINUTES)
@@ -183,6 +162,64 @@ public class BackendRegistry {
             ttlInMin = newTtlInMin;
             createCaches();
         });
+        clusterSettings.addSettingsUpdateConsumer(
+            SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING,
+            this::setMaxConcurrentPasswordVerifications
+        );
+        clusterSettings.addSettingsUpdateConsumer(
+            SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING,
+            SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING,
+            this::setIncorrectCredentialCache
+        );
+    }
+
+    void setMaxConcurrentPasswordVerifications(final int configured) {
+        final int permits = configured == ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_AUTO
+            ? defaultMaxConcurrentPasswordVerifications()
+            : configured;
+        // A check in flight releases the semaphore it acquired, so replacing the semaphore leaks no permit.
+        this.passwordVerificationPermits = permits > ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_DISABLED
+            ? new Semaphore(permits)
+            : null;
+        this.maxConcurrentPasswordVerifications = permits;
+        if (permits > ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_DISABLED) {
+            log.info("Concurrent password verification limit set to {}", permits);
+        } else {
+            log.info("Concurrent password verification limit disabled");
+        }
+    }
+
+    static int defaultMaxConcurrentPasswordVerifications() {
+        return Math.max(2, Runtime.getRuntime().availableProcessors() / 2);
+    }
+
+    void setIncorrectCredentialCache(final int ttlMinutes, final int maxSize) {
+        // A TTL or size of 0 makes Guava keep no entry, which turns the cache off.
+        this.incorrectCredentialCache = CacheBuilder.newBuilder()
+            .expireAfterWrite(ttlMinutes, TimeUnit.MINUTES)
+            .maximumSize(maxSize)
+            .build();
+        log.info("Incorrect-credential cache set to ttl {} minutes, max size {}", ttlMinutes, maxSize);
+    }
+
+    int getMaxConcurrentPasswordVerifications() {
+        return maxConcurrentPasswordVerifications;
+    }
+
+    private void logThrottled(final String username, final Object remoteAddress) {
+        throttledSinceLastLog.incrementAndGet();
+        final long now = System.nanoTime();
+        final long next = nextThrottleLogNanos.get();
+        if (now - next >= 0 && nextThrottleLogNanos.compareAndSet(next, now + THROTTLE_LOG_INTERVAL_NANOS)) {
+            log.warn(
+                "Authentication throttled by the concurrent password verification limit for {} from {} "
+                    + "({} throttled since last report, limit {})",
+                username,
+                remoteAddress,
+                throttledSinceLastLog.getAndSet(0),
+                maxConcurrentPasswordVerifications
+            );
+        }
     }
 
     public BackendRegistry(
@@ -209,6 +246,11 @@ public class BackendRegistry {
         this.injectedUserEnabled = opensearchSettings.getAsBoolean(ConfigConstants.SECURITY_UNSUPPORTED_INJECT_USER_ENABLED, false);
         initialized = this.injectedUserEnabled;
 
+        setMaxConcurrentPasswordVerifications(SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING.get(settings));
+        setIncorrectCredentialCache(
+            SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING.get(settings),
+            SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING.get(settings)
+        );
         createCaches();
     }
 
@@ -241,6 +283,10 @@ public class BackendRegistry {
             .stream()
             .filter(authCreds -> usernamesAsSet.contains(authCreds.getUsername()))
             .forEach(userCache::invalidate);
+
+        // Drop remembered failed checks too, so a user whose password was just set can log in at once.
+        final Cache<AuthCredentials, Boolean> incorrect = incorrectCredentialCache;
+        incorrect.asMap().keySet().removeIf(authCreds -> usernamesAsSet.contains(authCreds.getUsername()));
 
         // Invalidate entries in the restImpersonationCache directly since it uses the username as the key.
         restImpersonationCache.invalidateAll(usernamesAsSet);
@@ -343,7 +389,6 @@ public class BackendRegistry {
         /*
         Iterate through configured auth domains.
          */
-        boolean authenticationThrottled = false;
         for (final AuthDomain authDomain : restAuthDomains) {
             if (isDebugEnabled) {
                 log.debug(
@@ -499,31 +544,6 @@ public class BackendRegistry {
             Validates extracted credentials against an authentication backend.
             Populates associated roles for the authenticated user.
              */
-            // Pre-increment IP rate limiter for non-existent users before BCrypt runs
-            boolean earlyFailureNotified = false;
-            if (ac != null) {
-                Optional<Boolean> userExistsResult = authDomain.getBackend().userExists(ac.getUsername());
-                if (userExistsResult.isPresent() && !userExistsResult.get()) {
-                    if (isDebugEnabled) {
-                        log.debug(
-                            "User {} does not exist in backend {}, notifying failure listeners early",
-                            ac.getUsername(),
-                            authDomain.getBackend().getType()
-                        );
-                    }
-                    for (AuthFailureListener authFailureListener : this.authBackendFailureListeners.get(
-                        authDomain.getBackend().getClass().getName()
-                    )) {
-                        authFailureListener.onAuthFailure(
-                            request.getRemoteAddress().map(InetSocketAddress::getAddress).orElse(null),
-                            ac,
-                            request
-                        );
-                    }
-                    earlyFailureNotified = true;
-                }
-            }
-
             try {
                 authenticatedUser = authcz(userCache, restRoleCache, ac, authDomain.getBackend(), restAuthorizers);
             } catch (AuthBackendThrottledException throttled) {
@@ -535,12 +555,18 @@ public class BackendRegistry {
                         throttled.getMessage()
                     );
                 }
-                authenticationThrottled = true;
-                // continue (not break): subsequent auth domains (LDAP, SAML, etc.)
-                // do not run BCrypt and may still authenticate this user. The
-                // post-loop 503 handler only fires when authenticatedUser remains
-                // null, so a successful later domain harmlessly clears the throttle.
-                continue;
+                // Stop here. A later domain would answer its own 401 or challenge, and notify the failure
+                // listeners. A capacity rejection must not count against the client address or the user.
+                logThrottled(ac != null ? ac.getUsername() : null, remoteAddress);
+                // 429 + Retry-After: the request was not executed and is safe to retry.
+                request.queueForSending(
+                    new SecurityResponse(
+                        SC_TOO_MANY_REQUESTS,
+                        Map.of("Retry-After", "1"),
+                        "Authentication service temporarily unavailable, please retry later"
+                    )
+                );
+                return false;
             }
 
             /*
@@ -556,16 +582,14 @@ public class BackendRegistry {
                         restAuthDomains
                     );
                 }
-                if (!earlyFailureNotified) {
-                    for (AuthFailureListener authFailureListener : this.authBackendFailureListeners.get(
-                        authDomain.getBackend().getClass().getName()
-                    )) {
-                        authFailureListener.onAuthFailure(
-                            request.getRemoteAddress().map(InetSocketAddress::getAddress).orElse(null),
-                            ac,
-                            request
-                        );
-                    }
+                for (AuthFailureListener authFailureListener : this.authBackendFailureListeners.get(
+                    authDomain.getBackend().getClass().getName()
+                )) {
+                    authFailureListener.onAuthFailure(
+                        request.getRemoteAddress().map(InetSocketAddress::getAddress).orElse(null),
+                        ac,
+                        request
+                    );
                 }
                 continue;
             }
@@ -648,18 +672,6 @@ public class BackendRegistry {
             Handle anonymous auth.
             Populate thread context with anonymous user is anonymous login requested and no other credentials provided.
              */
-            if (authenticationThrottled) {
-                log.warn(
-                    "Authentication throttled due to BCrypt concurrency limit for {} from {}",
-                    authCredentials == null ? null : authCredentials.getUsername(),
-                    remoteAddress
-                );
-                request.queueForSending(
-                    new SecurityResponse(SC_SERVICE_UNAVAILABLE, "Authentication service temporarily unavailable, please retry later")
-                );
-                return false;
-            }
-
             if (authCredentials == null && anonymousAuthEnabled && isRequestForAnonymousLogin(request.params(), request.getHeaders())) {
                 if (gRPC) {
                     log.error("Anonymous auth not supported over gRPC");
@@ -895,9 +907,11 @@ public class BackendRegistry {
     }
 
     /**
-     * no auditlog, throw no exception, does also authz for all authorizers
+     * no auditlog, does also authz for all authorizers
      *
      * @return null if user cannot b authenticated
+     * @throws AuthBackendThrottledException if the concurrent password verification limit is reached;
+     *         this is not an authentication failure and the caller answers 429
      */
     private User authcz(
         final Cache<AuthCredentials, User> cache,
@@ -927,25 +941,26 @@ public class BackendRegistry {
             // InvalidCredentialsException (and therefore is the only backend that can
             // populate this cache). Reading it for other backends (LDAP, SAML, Kerberos)
             // would incorrectly reject users who exist there but not in internal_users.
-            if (authBackend instanceof InternalAuthenticationBackend && incorrectCredentialCache.getIfPresent(ac) != null) {
+            final Cache<AuthCredentials, Boolean> incorrect = incorrectCredentialCache;
+            if (authBackend instanceof InternalAuthenticationBackend && incorrect.getIfPresent(ac) != null) {
                 if (log.isDebugEnabled()) {
                     log.debug("Credentials for user {} found in incorrect-credential cache, rejecting", ac.getUsername());
                 }
                 return null;
             }
 
-            // Success cache hit — return without acquiring semaphore
+            // Success cache hit: return without taking a verification permit
             User cachedUser = cache.getIfPresent(ac);
             if (cachedUser != null) {
                 return cachedUser;
             }
 
-            // Delegate to the Guava cache to authenticate. The BCrypt semaphore is
-            // acquired INSIDE the Callable so only the thread actually running BCrypt
+            // Delegate to the Guava cache to authenticate. The verification permit is
+            // acquired INSIDE the Callable so only the thread actually verifying the password
             // holds a permit (Guava's cache-loading deduplication blocks concurrent
             // callers on the same key — acquiring before cache.get() would waste
             // permits on those waiting threads). It is also only applied to
-            // backends that actually perform BCrypt (InternalAuthenticationBackend);
+            // backends that verify a password hash (InternalAuthenticationBackend);
             // LDAP, SAML, Kerberos etc. are not throttled.
             try {
                 return cache.get(ac, new Callable<User>() {
@@ -958,11 +973,11 @@ public class BackendRegistry {
                                 authBackend.getType()
                             );
                         }
-                        final Semaphore semaphore = bcryptSemaphore;
+                        final Semaphore semaphore = passwordVerificationPermits;
                         final boolean shouldAcquire = (semaphore != null && authBackend instanceof InternalAuthenticationBackend);
                         if (shouldAcquire && !semaphore.tryAcquire()) {
-                            log.warn("BCrypt concurrency limit reached, rejecting auth for user {}", ac.getUsername());
-                            throw new AuthBackendThrottledException("BCrypt concurrency limit reached for user " + ac.getUsername());
+                            log.debug("Concurrent password verification limit reached, rejecting auth for user {}", ac.getUsername());
+                            throw new AuthBackendThrottledException("Concurrent password verification limit reached");
                         }
                         try {
                             // Narrow catch: only wrap authenticate(). authz() exceptions
@@ -975,7 +990,7 @@ public class BackendRegistry {
                                 // empty password) thrown only by InternalAuthenticationBackend.
                                 // Transient errors (e.g. "not configured" during startup/reload)
                                 // keep throwing plain OpenSearchSecurityException and are NOT cached.
-                                incorrectCredentialCache.put(ac, Boolean.TRUE);
+                                incorrect.put(ac, Boolean.TRUE);
                                 throw e;
                             }
                             return authz(context, authenticatedUser, roleCache, authorizers);
@@ -988,7 +1003,7 @@ public class BackendRegistry {
                 });
             } catch (UncheckedExecutionException e) {
                 // Guava wraps the Callable's RuntimeExceptions; unwrap so the
-                // throttle exception propagates to the caller for 503 handling
+                // throttle exception propagates to the caller for 429 handling
                 // and security exceptions follow the original null-return path.
                 if (e.getCause() instanceof AuthBackendThrottledException) {
                     throw (AuthBackendThrottledException) e.getCause();
@@ -999,7 +1014,7 @@ public class BackendRegistry {
                 throw e;
             }
         } catch (AuthBackendThrottledException t) {
-            // Propagate capacity rejection so the caller can respond with 503
+            // Propagate capacity rejection so the caller can respond with 429
             // and skip AuthFailureListener notification (do not penalize IP)
             throw t;
         } catch (Exception e) {

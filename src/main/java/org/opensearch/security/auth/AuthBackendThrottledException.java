@@ -9,12 +9,12 @@
 package org.opensearch.security.auth;
 
 /**
- * Thrown by BackendRegistry.authcz() when the BCrypt concurrency
- * limiter (semaphore) rejects an authentication attempt due to saturation.
+ * Thrown by BackendRegistry.authcz() when the limit on concurrent password
+ * verifications rejects an authentication attempt.
  *
  * <p>Callers MUST differentiate this from authentication failure so that:
  * <ul>
- *   <li>The caller responds with 503 SERVICE_UNAVAILABLE rather than 401.</li>
+ *   <li>The caller responds with 429 Too Many Requests rather than 401.</li>
  *   <li>The IP-based rate limiter is NOT incremented -- throttling is not a
  *       credential failure and must not lock out legitimate clients during
  *       load spikes.</li>

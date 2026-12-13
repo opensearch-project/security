@@ -19,8 +19,8 @@ public class AuthBackendThrottledExceptionTest {
 
     @Test
     public void messageIsPreserved() {
-        AuthBackendThrottledException ex = new AuthBackendThrottledException("BCrypt concurrency limit reached for user admin");
-        assertEquals("BCrypt concurrency limit reached for user admin", ex.getMessage());
+        AuthBackendThrottledException ex = new AuthBackendThrottledException("Concurrent password verification limit reached");
+        assertEquals("Concurrent password verification limit reached", ex.getMessage());
     }
 
     @Test
@@ -57,7 +57,7 @@ public class AuthBackendThrottledExceptionTest {
         // Crucial for caller logic: AuthBackendThrottledException must NOT be a
         // subclass of OpenSearchSecurityException, otherwise BackendRegistry's
         // generic catch(Exception) for security failures would absorb it instead of
-        // letting it propagate up to the 503 response handler.
+        // letting it propagate up to the 429 response handler.
         assertFalse(
             "must NOT inherit from OpenSearchSecurityException -- would be miscategorized as auth failure",
             org.opensearch.OpenSearchSecurityException.class.isAssignableFrom(AuthBackendThrottledException.class)

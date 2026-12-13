@@ -487,14 +487,21 @@ public class ConfigConstants {
     public static final List<String> OPENSEARCH_RESOURCE_SHARING_PROTECTED_TYPES_DEFAULT = List.of(); // defaults to no registered types as
                                                                                                       // protected
 
-    // ── DoS fix: incorrect-credential cache + bcrypt semaphore ──────────────────
-    public static final String SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES = "plugins.security.cache.incorrect_credential_ttl_minutes";
-    public static final int SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES_DEFAULT = 10;
-    public static final String SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE = "plugins.security.cache.incorrect_credential_max_size";
-    public static final int SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE_DEFAULT = 10_000;
-    public static final String SECURITY_AUTH_MAX_CONCURRENT_BCRYPT = "plugins.security.auth.max_concurrent_bcrypt";
-    public static final int SECURITY_AUTH_MAX_CONCURRENT_BCRYPT_DISABLED = 0;
     public static final String SECURITY_CCS_IGNORE_SOURCE_SECURITY_ROLES = SECURITY_SETTINGS_PREFIX + "ccs.ignore_source_security_roles";
+
+    // Internal-user password checks: concurrency limit and cache of failed credential checks (all dynamic)
+    // -1 (default) = max(2, processors / 2); 0 = no limit
+    public static final String SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS = SECURITY_SETTINGS_PREFIX
+        + "auth.max_concurrent_password_verifications";
+    public static final int SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_AUTO = -1;
+    public static final int SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_DISABLED = 0;
+    // 0 for either value turns the cache off
+    public static final String SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES = SECURITY_SETTINGS_PREFIX
+        + "cache.incorrect_credential_ttl_minutes";
+    public static final int SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES_DEFAULT = 10;
+    public static final String SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE = SECURITY_SETTINGS_PREFIX
+        + "cache.incorrect_credential_max_size";
+    public static final int SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE_DEFAULT = 10_000;
 
     public static Set<String> getSettingAsSet(
         final Settings settings,
