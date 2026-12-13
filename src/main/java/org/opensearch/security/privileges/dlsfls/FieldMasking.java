@@ -31,6 +31,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.lucene.util.BytesRef;
 import org.bouncycastle.util.encoders.Hex;
 
+import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.cluster.metadata.IndexAbstraction;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.index.security.FieldValueTransformation;
@@ -358,7 +359,7 @@ public class FieldMasking extends AbstractRuleBasedPrivileges<FieldMasking.Field
                 if ("SHA-512".equalsIgnoreCase(hashAlgorithm)) {
                     return new FieldValueTransformation.Hash(FieldValueTransformation.HashAlgorithm.SHA_512, new byte[0]);
                 }
-                throw new IllegalArgumentException(
+                throw new OpenSearchSecurityException(
                     "Field masking algorithm ["
                         + hashAlgorithm
                         + "] is not supported for pluggable data formats; supported algorithms are "
