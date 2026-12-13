@@ -61,7 +61,7 @@ public class SecuritySettingsConfigurer {
     public SecuritySettingsConfigurer(Installer installer) {
         this.installer = installer;
         this.passwordHasher = PasswordHasherFactory.createPasswordHasher(
-            Settings.builder().put(ConfigConstants.SECURITY_PASSWORD_HASHING_ALGORITHM, ConfigConstants.BCRYPT).build()
+            Settings.builder().put(PasswordHasherFactory.ALGORITHM.getKey(), PasswordHasherFactory.BCRYPT).build()
         );
     }
 
@@ -191,6 +191,8 @@ public class SecuritySettingsConfigurer {
         }
 
         try {
+            // Demo-only rules. Not plugins.security.restapi.password_* from opensearch.yml —
+            // this installer runs before those cluster settings are loaded.
             final PasswordValidator passwordValidator = PasswordValidator.of(
                 Settings.builder()
                     .put(

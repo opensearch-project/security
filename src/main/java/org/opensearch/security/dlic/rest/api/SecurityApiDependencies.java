@@ -17,13 +17,15 @@ import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ConfigurationRepository;
 import org.opensearch.security.privileges.PrivilegesConfiguration;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.SecurityIndexIdentity;
 
 public class SecurityApiDependencies {
     private AdminDNs adminDNs;
     private final ConfigurationRepository configurationRepository;
     private final RestApiAuthorizationEvaluator restApiAuthorizationEvaluator;
     private final AuditLog auditLog;
-    private final Settings settings;
+    private volatile Settings settings;
+    private final SecurityIndexIdentity securityIndex;
 
     private final PrivilegesConfiguration privilegesConfiguration;
 
@@ -41,6 +43,7 @@ public class SecurityApiDependencies {
         this.restApiAuthorizationEvaluator = restApiAuthorizationEvaluator;
         this.auditLog = auditLog;
         this.settings = settings;
+        this.securityIndex = new SecurityIndexIdentity(settings);
     }
 
     public AdminDNs adminDNs() {
@@ -67,7 +70,16 @@ public class SecurityApiDependencies {
         return settings;
     }
 
+    /**
+     * Applies a new value of the dynamic REST API string length limit to the settings that request validators read.
+     *
+     * @param maxStringLength the new limit in characters
+     */
+    public void updateRestApiMaxStringLength(final int maxStringLength) {
+        this.settings = Settings.builder().put(settings).put(ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH, maxStringLength).build();
+    }
+
     public String securityIndexName() {
-        return settings().get(ConfigConstants.SECURITY_CONFIG_INDEX_NAME, ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX);
+        return securityIndex.getName();
     }
 }

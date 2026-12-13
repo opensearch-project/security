@@ -35,6 +35,7 @@ import org.junit.Test;
 
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.security.auth.AuthenticationFailureReason;
 import org.opensearch.security.user.AuthCredentials;
 import org.opensearch.security.util.FakeRestRequest;
 
@@ -44,6 +45,7 @@ import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.security.Keys;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertEquals;
@@ -499,6 +501,64 @@ public class HTTPJwtAuthenticatorTest {
     }
 
     @Test
+    public void testPluginSubjectIsRejected() throws Exception {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            Settings.builder().put("signing_key", Base64.getEncoder().encodeToString(secretKeyBytes)),
+            Jwts.builder().setSubject("plugin:org.opensearch.example.Plugin")
+        );
+
+        Assert.assertNotNull(credentials);
+        Assert.assertTrue(credentials.isRejected());
+        Assert.assertFalse(credentials.isComplete());
+        assertThat(credentials.getAttemptedPrincipal(), is("plugin:org.opensearch.example.Plugin"));
+        assertThat(credentials.getFailureReason(), is(AuthenticationFailureReason.RESERVED_SUBJECT_PREFIX));
+    }
+
+    @Test
+    public void testApiTokenSubjectIsRejected() throws Exception {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            Settings.builder().put("signing_key", Base64.getEncoder().encodeToString(secretKeyBytes)),
+            Jwts.builder().setSubject("token:administrative-token")
+        );
+
+        Assert.assertNotNull(credentials);
+        Assert.assertTrue(credentials.isRejected());
+        Assert.assertFalse(credentials.isComplete());
+        assertThat(credentials.getAttemptedPrincipal(), is("token:administrative-token"));
+        assertThat(credentials.getFailureReason(), is(AuthenticationFailureReason.RESERVED_SUBJECT_PREFIX));
+    }
+
+    @Test
+    public void testReservedAlternativeSubjectIsRejected() throws Exception {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            Settings.builder().put("signing_key", Base64.getEncoder().encodeToString(secretKeyBytes)).put("subject_key", "asub"),
+            Jwts.builder().setSubject("Leonard McCoy").claim("asub", "plugin:org.opensearch.example.Plugin")
+        );
+
+        Assert.assertNotNull(credentials);
+        Assert.assertTrue(credentials.isRejected());
+        Assert.assertFalse(credentials.isComplete());
+        assertThat(credentials.getAttemptedPrincipal(), is("plugin:org.opensearch.example.Plugin"));
+        assertThat(credentials.getFailureReason(), is(AuthenticationFailureReason.RESERVED_SUBJECT_PREFIX));
+    }
+
+    @Test
+    public void testForbiddenSubjectIsRejected() throws Exception {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            Settings.builder()
+                .put("signing_key", Base64.getEncoder().encodeToString(secretKeyBytes))
+                .putList("forbidden_subjects", "admin"),
+            Jwts.builder().setSubject("admin")
+        );
+
+        Assert.assertNotNull(credentials);
+        Assert.assertTrue(credentials.isRejected());
+        Assert.assertFalse(credentials.isComplete());
+        assertThat(credentials.getAttemptedPrincipal(), is("admin"));
+        assertThat(credentials.getFailureReason(), is(AuthenticationFailureReason.FORBIDDEN_SUBJECT));
+    }
+
+    @Test
     public void testNonStringAlternativeSubject() throws Exception {
 
         final AuthCredentials credentials = extractCredentialsFromJwtHeader(
@@ -553,6 +613,175 @@ public class HTTPJwtAuthenticatorTest {
         );
 
         Assert.assertNull(credentials);
+    }
+
+    @Test
+    public void testRequireExpClaimRejectsTokenWithoutExp() {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            settingsRequiringClaims("exp"),
+            Jwts.builder().setSubject("Leonard McCoy")
+        );
+
+        Assert.assertNull(credentials);
+    }
+
+    @Test
+    public void testRequireExpClaimAcceptsTokenWithExp() {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            settingsRequiringClaims("exp"),
+            Jwts.builder().setSubject("Leonard McCoy").setExpiration(new Date(System.currentTimeMillis() + 3_600_000))
+        );
+
+        Assert.assertNotNull(credentials);
+        assertThat(credentials.getUsername(), is("Leonard McCoy"));
+    }
+
+    @Test
+    public void testRequireNbfClaimRejectsTokenWithoutNbf() {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            settingsRequiringClaims("nbf"),
+            Jwts.builder().setSubject("Leonard McCoy")
+        );
+
+        Assert.assertNull(credentials);
+    }
+
+    @Test
+    public void testRequireNbfClaimAcceptsTokenWithNbf() {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            settingsRequiringClaims("nbf"),
+            Jwts.builder().setSubject("Leonard McCoy").setNotBefore(new Date())
+        );
+
+        Assert.assertNotNull(credentials);
+        assertThat(credentials.getUsername(), is("Leonard McCoy"));
+    }
+
+    @Test
+    public void testRequireNbfClaimStillRejectsFutureNbf() {
+        // requiring nbf only adds a presence check; the existing not-before check still rejects a future nbf
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            settingsRequiringClaims("nbf"),
+            Jwts.builder().setSubject("Leonard McCoy").setNotBefore(new Date(System.currentTimeMillis() + 3_600_000))
+        );
+
+        Assert.assertNull(credentials);
+    }
+
+    @Test
+    public void testRequireBothClaimsRejectsTokenWithOnlyExp() {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            settingsRequiringClaims("exp", "nbf"),
+            Jwts.builder().setSubject("Leonard McCoy").setExpiration(new Date(System.currentTimeMillis() + 3_600_000))
+        );
+
+        Assert.assertNull(credentials);
+    }
+
+    @Test
+    public void testRequireNbfClaimRejectsMalformedNbf() {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            settingsRequiringClaims("nbf"),
+            Jwts.builder().setPayload("{\"sub\": \"Leonard McCoy\", \"nbf\": \"abc\"}")
+        );
+
+        Assert.assertNull(credentials);
+    }
+
+    @Test
+    public void testRequireExpClaimWithMultipleSigningKeys() {
+        final byte[] otherKeyBytes = new byte[64];
+        new SecureRandom().nextBytes(otherKeyBytes);
+        // The helper signs with secretKey, which is the second configured key; the first key will not match
+        final Settings.Builder settings = Settings.builder()
+            .putList("signing_key", Base64.getEncoder().encodeToString(otherKeyBytes), Base64.getEncoder().encodeToString(secretKeyBytes))
+            .putList("required_claims", "exp");
+
+        Assert.assertNotNull(
+            extractCredentialsFromJwtHeader(
+                settings,
+                Jwts.builder().setSubject("Leonard McCoy").setExpiration(new Date(System.currentTimeMillis() + 3_600_000))
+            )
+        );
+        Assert.assertNull(extractCredentialsFromJwtHeader(settings, Jwts.builder().setSubject("Leonard McCoy")));
+    }
+
+    @Test
+    public void testRequiredClaimsRejectsNullValuedClaim() {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            settingsRequiringClaims("exp"),
+            Jwts.builder().setPayload("{\"sub\": \"Leonard McCoy\", \"exp\": null}")
+        );
+
+        Assert.assertNull(credentials);
+    }
+
+    @Test
+    public void testRequiredClaimsSupportsCustomClaims() {
+        final Settings.Builder settings = settingsRequiringClaims("dept");
+
+        Assert.assertNull(extractCredentialsFromJwtHeader(settings, Jwts.builder().setSubject("Leonard McCoy")));
+        Assert.assertNotNull(extractCredentialsFromJwtHeader(settings, Jwts.builder().setSubject("Leonard McCoy").claim("dept", "eng")));
+    }
+
+    @Test
+    public void testRequiredClaimsAcceptsCommaSeparatedString() {
+        final Settings.Builder settings = Settings.builder()
+            .put("signing_key", Base64.getEncoder().encodeToString(secretKeyBytes))
+            .put("required_claims", "exp, nbf");
+        final Date inOneHour = new Date(System.currentTimeMillis() + 3_600_000);
+
+        Assert.assertNull(extractCredentialsFromJwtHeader(settings, Jwts.builder().setSubject("Leonard McCoy").setExpiration(inOneHour)));
+        Assert.assertNotNull(
+            extractCredentialsFromJwtHeader(
+                settings,
+                Jwts.builder().setSubject("Leonard McCoy").setExpiration(inOneHour).setNotBefore(new Date())
+            )
+        );
+    }
+
+    @Test
+    public void testRequiredClaimsDefaultsToNothingRequired() {
+        final AuthCredentials credentials = extractCredentialsFromJwtHeader(
+            Settings.builder().put("signing_key", Base64.getEncoder().encodeToString(secretKeyBytes)),
+            Jwts.builder().setSubject("Leonard McCoy")
+        );
+
+        Assert.assertNotNull(credentials);
+    }
+
+    @Test
+    public void testRequiredClaimsAsMapIsRejected() {
+        final Settings settings = Settings.builder()
+            .put("signing_key", Base64.getEncoder().encodeToString(secretKeyBytes))
+            .put("required_claims.exp", false)
+            .build();
+
+        final IllegalArgumentException e = Assert.assertThrows(
+            IllegalArgumentException.class,
+            () -> new HTTPJwtAuthenticator(settings, null)
+        );
+        assertThat(e.getMessage(), containsString("must be a list"));
+    }
+
+    @Test
+    public void testRequiredClaimsWithBlankEntryIsRejected() {
+        for (String requiredClaims : new String[] { "exp, ,nbf", "exp,,nbf", ",exp" }) {
+            final Settings settings = Settings.builder()
+                .put("signing_key", Base64.getEncoder().encodeToString(secretKeyBytes))
+                .put("required_claims", requiredClaims)
+                .build();
+
+            final IllegalArgumentException e = Assert.assertThrows(
+                IllegalArgumentException.class,
+                () -> new HTTPJwtAuthenticator(settings, null)
+            );
+            assertThat(e.getMessage(), containsString("non-empty"));
+        }
+    }
+
+    private static Settings.Builder settingsRequiringClaims(final String... claims) {
+        return Settings.builder().put("signing_key", Base64.getEncoder().encodeToString(secretKeyBytes)).putList("required_claims", claims);
     }
 
     @Test

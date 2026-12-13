@@ -38,8 +38,6 @@ import com.google.common.collect.ImmutableSet;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.security.auditlog.impl.AuditCategory;
 
-import com.password4j.types.Hmac;
-
 public class ConfigConstants {
 
     public static final String OPENDISTRO_SECURITY_CONFIG_PREFIX = "_opendistro_security_";
@@ -163,8 +161,24 @@ public class ConfigConstants {
         ))
     );
 
+    /**
+     * @deprecated in favor of {@link #SECURITY_INTERCLUSTER_REQUEST_EVALUATOR}. Kept for
+     *     back-compat and now emits a deprecation warning when configured. See
+     *     <a href="https://github.com/opensearch-project/security/issues/6479">issue #6479</a>.
+     */
+    @Deprecated
     public static final String SECURITY_INTERCLUSTER_REQUEST_EVALUATOR_CLASS = SECURITY_SETTINGS_PREFIX
         + "cert.intercluster_request_evaluator_class";
+
+    /**
+     * Typed replacement for {@link #SECURITY_INTERCLUSTER_REQUEST_EVALUATOR_CLASS}.
+     * Accepts one of {@link #INTERCLUSTER_REQUEST_EVALUATOR_DEFAULT} or
+     * {@link #INTERCLUSTER_REQUEST_EVALUATOR_OID}.
+     */
+    public static final String SECURITY_INTERCLUSTER_REQUEST_EVALUATOR = SECURITY_SETTINGS_PREFIX + "cert.intercluster_request_evaluator";
+    public static final String INTERCLUSTER_REQUEST_EVALUATOR_DEFAULT = "default";
+    public static final String INTERCLUSTER_REQUEST_EVALUATOR_OID = "oid";
+
     public static final String OPENDISTRO_SECURITY_ACTION_NAME = OPENDISTRO_SECURITY_CONFIG_PREFIX + "action_name";
 
     public static final String SECURITY_AUTHCZ_ADMIN_DN = SECURITY_SETTINGS_PREFIX + "authcz.admin_dn";
@@ -174,43 +188,6 @@ public class ConfigConstants {
     public static final String SECURITY_AUTHCZ_REST_IMPERSONATION_USERS = SECURITY_SETTINGS_PREFIX + "authcz.rest_impersonation_user";
 
     public static final String SECURITY_PERFORM_PERMISSION_CHECK_PARAM = "perform_permission_check";
-
-    public static final String BCRYPT = "bcrypt";
-    public static final String PBKDF2 = "pbkdf2";
-    public static final String ARGON2 = "argon2";
-
-    public static final String SECURITY_PASSWORD_HASHING_BCRYPT_ROUNDS = SECURITY_SETTINGS_PREFIX + "password.hashing.bcrypt.rounds";
-    public static final int SECURITY_PASSWORD_HASHING_BCRYPT_ROUNDS_DEFAULT = 12;
-    public static final String SECURITY_PASSWORD_HASHING_BCRYPT_MINOR = SECURITY_SETTINGS_PREFIX + "password.hashing.bcrypt.minor";
-    public static final String SECURITY_PASSWORD_HASHING_BCRYPT_MINOR_DEFAULT = "Y";
-
-    public static final String SECURITY_PASSWORD_HASHING_ALGORITHM = SECURITY_SETTINGS_PREFIX + "password.hashing.algorithm";
-    public static final String SECURITY_PASSWORD_HASHING_ALGORITHM_DEFAULT = BCRYPT;
-
-    // PBKDF2 password hashing parameters
-    public static final String SECURITY_PASSWORD_HASHING_PBKDF2_ITERATIONS = SECURITY_SETTINGS_PREFIX
-        + "password.hashing.pbkdf2.iterations";
-    public static final int SECURITY_PASSWORD_HASHING_PBKDF2_ITERATIONS_DEFAULT = 600_000;
-    public static final String SECURITY_PASSWORD_HASHING_PBKDF2_LENGTH = SECURITY_SETTINGS_PREFIX + "password.hashing.pbkdf2.length";
-    public static final int SECURITY_PASSWORD_HASHING_PBKDF2_LENGTH_DEFAULT = 256;
-    public static final String SECURITY_PASSWORD_HASHING_PBKDF2_FUNCTION = SECURITY_SETTINGS_PREFIX + "password.hashing.pbkdf2.function";
-    public static final String SECURITY_PASSWORD_HASHING_PBKDF2_FUNCTION_DEFAULT = Hmac.SHA256.name();
-
-    // Argon2 password hashing parameters
-    public static final String SECURITY_PASSWORD_HASHING_ARGON2_ITERATIONS = SECURITY_SETTINGS_PREFIX
-        + "password.hashing.argon2.iterations";
-    public static final int SECURITY_PASSWORD_HASHING_ARGON2_ITERATIONS_DEFAULT = 3;
-    public static final String SECURITY_PASSWORD_HASHING_ARGON2_MEMORY = SECURITY_SETTINGS_PREFIX + "password.hashing.argon2.memory";
-    public static final int SECURITY_PASSWORD_HASHING_ARGON2_MEMORY_DEFAULT = 65536;
-    public static final String SECURITY_PASSWORD_HASHING_ARGON2_PARALLELISM = SECURITY_SETTINGS_PREFIX
-        + "password.hashing.argon2.parallelism";
-    public static final int SECURITY_PASSWORD_HASHING_ARGON2_PARALLELISM_DEFAULT = 1;
-    public static final String SECURITY_PASSWORD_HASHING_ARGON2_LENGTH = SECURITY_SETTINGS_PREFIX + "password.hashing.argon2.length";
-    public static final int SECURITY_PASSWORD_HASHING_ARGON2_LENGTH_DEFAULT = 32;
-    public static final String SECURITY_PASSWORD_HASHING_ARGON2_TYPE = SECURITY_SETTINGS_PREFIX + "password.hashing.argon2.type";
-    public static final String SECURITY_PASSWORD_HASHING_ARGON2_TYPE_DEFAULT = "argon2id";
-    public static final String SECURITY_PASSWORD_HASHING_ARGON2_VERSION = SECURITY_SETTINGS_PREFIX + "password.hashing.argon2.version";
-    public static final int SECURITY_PASSWORD_HASHING_ARGON2_VERSION_DEFAULT = 19;
 
     public static final String SECURITY_AUDIT_TYPE_DEFAULT = SECURITY_SETTINGS_PREFIX + "audit.type";
     public static final String SECURITY_AUDIT_ENABLE_STANDALONE = SECURITY_SETTINGS_PREFIX + "audit.enable_standalone";
@@ -229,14 +206,9 @@ public class ConfigConstants {
         "opendistro_security.audit.config.disabled_transport_categories";
     public static final String OPENDISTRO_SECURITY_AUDIT_CONFIG_DISABLED_REST_CATEGORIES =
         "opendistro_security.audit.config.disabled_rest_categories";
-    public static final List<String> OPENDISTRO_SECURITY_AUDIT_DISABLED_REST_CATEGORIES_DEFAULT = ImmutableList.of(
-        AuditCategory.AUTHENTICATED.toString(),
-        AuditCategory.GRANTED_PRIVILEGES.toString(),
-        AuditCategory.RESOURCE_ACCESS_GRANTED.toString(),
-        AuditCategory.RESOURCE_ACCESS_DENIED.toString(),
-        AuditCategory.RESOURCE_SHARING_CHANGED.toString()
-    );
-    public static final List<String> OPENDISTRO_SECURITY_AUDIT_DISABLED_TRANSPORT_CATEGORIES_DEFAULT = ImmutableList.of(
+    // Applied to disabled_categories only when none of disabled_categories, disabled_rest_categories
+    // and disabled_transport_categories is configured
+    public static final List<String> SECURITY_AUDIT_DISABLED_CATEGORIES_DEFAULT = ImmutableList.of(
         AuditCategory.AUTHENTICATED.toString(),
         AuditCategory.GRANTED_PRIVILEGES.toString(),
         AuditCategory.CLUSTER_SETTINGS_CHANGED.toString(),
@@ -266,6 +238,10 @@ public class ConfigConstants {
     // Internal / External OpenSearch
     public static final String SECURITY_AUDIT_OPENSEARCH_INDEX = "index";
     public static final String SECURITY_AUDIT_OPENSEARCH_TYPE = "type";
+
+    // Internal OpenSearch: create an index template with mappings for the audit log indices
+    // TODO: default to true in 4.0
+    public static final String SECURITY_AUDIT_OPENSEARCH_INDEX_TEMPLATE_ENABLED = "index_template.enabled";
 
     // External OpenSearch
     public static final String SECURITY_AUDIT_EXTERNAL_OPENSEARCH_HTTP_ENDPOINTS = "http_endpoints";
@@ -306,6 +282,12 @@ public class ConfigConstants {
     public static final String SECURITY_KERBEROS_ACCEPTOR_KEYTAB_FILEPATH = SECURITY_SETTINGS_PREFIX + "kerberos.acceptor_keytab_filepath";
     public static final String SECURITY_KERBEROS_ACCEPTOR_PRINCIPAL = SECURITY_SETTINGS_PREFIX + "kerberos.acceptor_principal";
     public static final String SECURITY_CERT_OID = SECURITY_SETTINGS_PREFIX + "cert.oid";
+    /**
+     * @deprecated Duplicate of {@link #SECURITY_INTERCLUSTER_REQUEST_EVALUATOR_CLASS}.
+     *     Retained for source compatibility; both constants resolve to the same setting key.
+     *     Prefer the typed replacement {@link #SECURITY_INTERCLUSTER_REQUEST_EVALUATOR}.
+     */
+    @Deprecated
     public static final String SECURITY_CERT_INTERCLUSTER_REQUEST_EVALUATOR_CLASS = SECURITY_SETTINGS_PREFIX
         + "cert.intercluster_request_evaluator_class";
     public static final String SECURITY_ADVANCED_MODULES_ENABLED = SECURITY_SETTINGS_PREFIX + "advanced_modules_enabled";
@@ -377,7 +359,13 @@ public class ConfigConstants {
     // Maximum allowed length for any string value in a Security REST API request body. Guards against oversized inputs
     // while remaining configurable, since free-form fields such as DLS/FLS queries can legitimately exceed the default.
     public static final String SECURITY_RESTAPI_MAX_STRING_LENGTH = SECURITY_SETTINGS_PREFIX + "restapi.max_string_length";
-    public static final int SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT = 4096;
+    public static final int SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT = 1_048_576;
+    // Maximum number of resources a single bulk PUT request to a Security REST API collection endpoint may carry. The whole
+    // request is validated synchronously before anything is written, so this bounds the work one request can demand.
+    public static final String SECURITY_RESTAPI_BULK_MAX_ENTRIES = SECURITY_SETTINGS_PREFIX + "restapi.bulk_max_entries";
+    public static final int SECURITY_RESTAPI_BULK_MAX_ENTRIES_DEFAULT = 1_000;
+    public static final int SECURITY_RESTAPI_BULK_MAX_ENTRIES_MIN = 1;
+    public static final int SECURITY_RESTAPI_BULK_MAX_ENTRIES_MAX = 100_000;
     // Illegal Opcodes from here on
     public static final String SECURITY_UNSUPPORTED_DISABLE_REST_AUTH_INITIALLY = SECURITY_SETTINGS_PREFIX
         + "unsupported.disable_rest_auth_initially";
@@ -392,6 +380,8 @@ public class ConfigConstants {
     public static final String SECURITY_UNSUPPORTED_INJECT_USER_ENABLED = SECURITY_SETTINGS_PREFIX + "unsupported.inject_user.enabled";
     public static final String SECURITY_UNSUPPORTED_INJECT_ADMIN_USER_ENABLED = SECURITY_SETTINGS_PREFIX
         + "unsupported.inject_user.admin.enabled";
+    public static final String SECURITY_ALLOW_NOW_IN_DLS = SECURITY_SETTINGS_PREFIX + "allow_now_in_dls";
+    // Deprecated: use SECURITY_ALLOW_NOW_IN_DLS. Retained as a fallback so existing configuration keeps working.
     public static final String SECURITY_UNSUPPORTED_ALLOW_NOW_IN_DLS = SECURITY_SETTINGS_PREFIX + "unsupported.allow_now_in_dls";
 
     public static final String SECURITY_UNSUPPORTED_RESTAPI_ALLOW_SECURITYCONFIG_MODIFICATION = SECURITY_SETTINGS_PREFIX
@@ -428,6 +418,24 @@ public class ConfigConstants {
     public static final Boolean SECURITY_SYSTEM_INDICES_PERMISSIONS_DEFAULT = false;
     public static final String SECURITY_SYSTEM_INDICES_KEY = SECURITY_SETTINGS_PREFIX + "system_indices.indices";
     public static final List<String> SECURITY_SYSTEM_INDICES_DEFAULT = Collections.emptyList();
+    public static final String SECURITY_SYSTEM_INDICES_RESTORE_INDICES_KEY = SECURITY_SETTINGS_PREFIX + "system_indices.restore.indices";
+    /**
+     * System indices that restore correctly onto a new cluster, covered by restore tests in each plugin's repo
+     * (same OpenSearch version).
+     */
+    public static final List<String> SECURITY_SYSTEM_INDICES_RESTORE_INDICES_DEFAULT = List.of(
+        ".opendistro-alerting-config",
+        ".opendistro-alerting-alerts",
+        ".opendistro-alerting-alert-history-*",
+        ".opendistro-alerting-config-sharing",
+        ".opensearch-alerting-finding-history-*",
+        ".opensearch-alerting-comments-history-*",
+        ".opendistro-ism-config",
+        ".ltrstore*"
+    );
+    public static final String SECURITY_SYSTEM_INDICES_RESTORE_DYNAMIC_ENABLED_KEY = SECURITY_SETTINGS_PREFIX
+        + "system_indices.restore.dynamic.enabled";
+    public static final boolean SECURITY_SYSTEM_INDICES_RESTORE_DYNAMIC_ENABLED_DEFAULT = false;
     public static final String SECURITY_MASKED_FIELDS_ALGORITHM_DEFAULT = SECURITY_SETTINGS_PREFIX + "masked_fields.algorithm.default";
 
     public static final String TENANCY_PRIVATE_TENANT_NAME = "private";
@@ -454,12 +462,27 @@ public class ConfigConstants {
 
     public static final String OPENSEARCH_API_TOKENS_INDEX = ".opensearch_security_api_tokens";
     // Resource sharing feature-flag
-    public static final String OPENSEARCH_RESOURCE_SHARING_ENABLED = "plugins.security.experimental.resource_sharing.enabled";
+    public static final String OPENSEARCH_RESOURCE_SHARING_ENABLED = "plugins.security.resource_sharing.enabled";
     public static final boolean OPENSEARCH_RESOURCE_SHARING_ENABLED_DEFAULT = false;
+
+    /**
+     * Pre-graduation name of {@link #OPENSEARCH_RESOURCE_SHARING_ENABLED}. Retained so that a cluster
+     * configured before the feature graduated keeps working; {@code RESOURCE_SHARING_ENABLED} falls back
+     * to it and a setting upgrader rewrites it in the cluster state.
+     */
+    @Deprecated
+    public static final String OPENSEARCH_LEGACY_RESOURCE_SHARING_ENABLED = "plugins.security.experimental.resource_sharing.enabled";
 
     // Protected resource types
     // Resource sharing will only apply to these types
-    public static final String OPENSEARCH_RESOURCE_SHARING_PROTECTED_TYPES =
+    public static final String OPENSEARCH_RESOURCE_SHARING_PROTECTED_TYPES = "plugins.security.resource_sharing.protected_types";
+
+    /**
+     * Pre-graduation name of {@link #OPENSEARCH_RESOURCE_SHARING_PROTECTED_TYPES}. See
+     * {@link #OPENSEARCH_LEGACY_RESOURCE_SHARING_ENABLED}.
+     */
+    @Deprecated
+    public static final String OPENSEARCH_LEGACY_RESOURCE_SHARING_PROTECTED_TYPES =
         "plugins.security.experimental.resource_sharing.protected_types";
     public static final List<String> OPENSEARCH_RESOURCE_SHARING_PROTECTED_TYPES_DEFAULT = List.of(); // defaults to no registered types as
                                                                                                       // protected

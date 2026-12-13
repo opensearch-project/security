@@ -17,7 +17,7 @@ import groovy.json.JsonBuilder
 
 buildscript {
     ext {
-        opensearch_version = System.getProperty("opensearch.version", "3.9.0-SNAPSHOT")
+        opensearch_version = System.getProperty("opensearch.version", "3.11.0-SNAPSHOT")
         isSnapshot = "true" == System.getProperty("build.snapshot", "true")
         buildVersionQualifier = System.getProperty("build.version_qualifier", "")
 
@@ -58,18 +58,22 @@ plugins {
     id 'idea'
     id 'jacoco'
     id 'maven-publish'
-    id 'com.diffplug.spotless' version '8.10.1'
+    id 'com.diffplug.spotless' version '8.12.0'
     id 'checkstyle'
     id 'com.netflix.nebula.ospackage' version "11.11.2"
-    id "org.gradle.test-retry" version "1.6.5"
+    id "org.gradle.test-retry" version "1.6.6"
     id 'eclipse'
-    id "com.github.spotbugs" version "6.5.11"
+    id "com.github.spotbugs" version "6.5.13"
     id "com.google.osdetector" version "1.7.3"
 }
 
 allprojects {
     group = "org.opensearch"
-    version = opensearch_build
+    version = rootProject.ext.opensearch_build
+
+    ext {
+        isFipsModeEnabled = FipsBuildParams::isFipsModeEnabled
+    }
 }
 
 apply plugin: 'opensearch.opensearchplugin'
@@ -77,6 +81,7 @@ apply plugin: 'opensearch.pluginzip'
 apply plugin: 'opensearch.rest-test'
 apply plugin: 'opensearch.testclusters'
 apply from: 'gradle/formatting.gradle'
+apply from: 'gradle/fips.gradle'
 
 licenseFile = rootProject.file('LICENSE.txt')
 noticeFile = rootProject.file('NOTICE.txt')
@@ -151,14 +156,18 @@ compileTestJava {
 
 
 licenseHeaders.enabled = true
+loggerUsageCheck {
+    enabled = true
+    // Resolve dependency-defined Throwable subtypes when checking trailing exception arguments.
+    classpath += sourceSets.main.runtimeClasspath + sourceSets.test.runtimeClasspath
+}
+filepermissions.enabled = true
 
 // The following check that have never be enabled in security
 dependencyLicenses.enabled = false
 thirdPartyAudit.enabled = false
-loggerUsageCheck.enabled = false
 forbiddenApisMain.enabled = false
 forbiddenApisTest.enabled = false
-filepermissions.enabled = false
 forbiddenPatterns.enabled = false
 testingConventions.enabled = false
 jarHell.enabled = true
@@ -235,6 +244,7 @@ tasks.register("listTasksAsJSON") {
         System.out.println(new JsonBuilder(["citest"] + taskNames))
     }
 }
+
 
 tasks.register('copyExtraTestResources', Copy) {
     dependsOn testClasses
@@ -460,6 +470,9 @@ sourceSets {
         resources {
             srcDir file('src/integrationTest/resources')
         }
+        // On the root integration test class path only, not in the source set output that the sample resource plugin's
+        // integration tests load, so it does not shadow that plugin's own plugin-additional-permissions.yml.
+        runtimeClasspath += files('src/integrationTest/plugin-permissions')
         processIntegrationTestResources {
             duplicatesStrategy = DuplicatesStrategy.INCLUDE
         }
@@ -489,6 +502,7 @@ configurations {
             force "com.fasterxml.jackson.core:jackson-annotations:${versions.jackson_annotations}"
             force "io.netty:netty-buffer:${versions.netty}"
             force "io.netty:netty-codec-base:${versions.netty}"
+            force "io.netty:netty-codec-compression:${versions.netty}"
             force "io.netty:netty-codec-http:${versions.netty}"
             force "io.netty:netty-codec-http2:${versions.netty}"
             force "io.netty:netty-codec-http3:${versions.netty}"
@@ -498,6 +512,8 @@ configurations {
             force "io.netty:netty-handler:${versions.netty}"
             force "io.netty:netty-resolver:${versions.netty}"
             force "io.netty:netty-transport:${versions.netty}"
+            force "io.netty:netty-transport-classes-epoll:${versions.netty}"
+            force "io.netty:netty-transport-native-epoll:${versions.netty}"
             force "io.netty:netty-transport-native-unix-common:${versions.netty}"
             force "com.github.luben:zstd-jni:${versions.zstd}"
             force libs.google.guava
@@ -511,29 +527,29 @@ configurations {
             force "org.apache.logging.log4j:log4j-core:${versions.log4j}"
 
             // for spotless transitive dependency CVE
-            force "org.eclipse.platform:org.eclipse.core.runtime:3.34.200"
-            force "org.eclipse.platform:org.eclipse.equinox.common:3.20.400"
+            force "org.eclipse.platform:org.eclipse.core.runtime:3.35.0"
+            force "org.eclipse.platform:org.eclipse.equinox.common:3.21.0"
             force "org.apache.httpcomponents.client5:httpclient5:${versions.httpclient5}"
             force "org.apache.httpcomponents.core5:httpcore5:${versions.httpcore5}"
             force "org.apache.httpcomponents.core5:httpcore5-h2:${versions.httpcore5}"
-            force "org.codehaus.plexus:plexus-utils:3.6.2"
+            force "org.codehaus.plexus:plexus-utils:3.6.4"
 
             // For integrationTest
             force "org.apache.httpcomponents:httpclient:4.5.14"
             force "org.apache.httpcomponents:httpcore:4.4.16"
             force "com.google.errorprone:error_prone_annotations:${versions.error_prone_annotations}"
             force "org.checkerframework:checker-qual:3.55.1"
-            force "ch.qos.logback:logback-classic:1.6.3"
+            force "ch.qos.logback:logback-classic:1.6.7"
             force "commons-io:commons-io:2.22.0"
-            force "com.carrotsearch.randomizedtesting:randomizedtesting-runner:2.9.1"
+            force "com.carrotsearch.randomizedtesting:randomizedtesting-runner:2.9.2"
             force "org.hamcrest:hamcrest:2.2"
-            force "org.mockito:mockito-core:5.23.0"
-            force "net.bytebuddy:byte-buddy:1.18.12"
+            force "org.mockito:mockito-core:5.24.0"
+            force "net.bytebuddy:byte-buddy:1.18.17"
             force "org.ow2.asm:asm:${versions.asm}"
 
             // For org.opensearch.plugin:transport-grpc
             force "com.google.guava:failureaccess:1.0.3"
-            force "org.scala-lang:scala3-library_3:3.9.0"
+            force "org.scala-lang:scala3-library_3:3.10.1"
 
             force "jakarta.json:jakarta.json-api:2.1.3"
         }
@@ -545,14 +561,17 @@ subprojects {
         dependencies {
             testImplementation 'org.hamcrest:hamcrest:2.2'
             testImplementation 'junit:junit:4.13.2'
-            testImplementation "org.opensearch:opensearch:${opensearch_version}"
-            testImplementation "org.mockito:mockito-core:5.23.0"
+            testImplementation "org.opensearch:opensearch:${rootProject.ext.opensearch_version}"
+            testImplementation "org.mockito:mockito-core:5.24.0"
         }
 
         afterEvaluate {
             if (project.configurations.findByName('integrationTestImplementation')) {
                 configurations.integrationTestImplementation.extendsFrom configurations.implementation
                 configurations.integrationTestRuntimeOnly.extendsFrom configurations.runtimeOnly
+            }
+            tasks.withType(Test).configureEach { t ->
+                rootProject.ext.configureFipsJvmArgs(t)
             }
         }
     }
@@ -584,45 +603,47 @@ allprojects {
 
     afterEvaluate {
         if (project.configurations.findByName('integrationTestImplementation')) {
+            def openSearchVersion = rootProject.ext.opensearch_version
             dependencies {
                 integrationTestImplementation 'junit:junit:4.13.2'
-                integrationTestImplementation("org.opensearch.plugin:reindex-client:${opensearch_version}") {
+                integrationTestImplementation("org.opensearch.plugin:reindex-client:${openSearchVersion}") {
                     exclude(group: 'org.slf4j', module: 'slf4j-api')
                 }
                 integrationTestImplementation "org.opensearch:protobufs:${versions.opensearchprotobufs}"
                 integrationTestImplementation "io.grpc:grpc-stub:${versions.grpc}"
                 integrationTestImplementation "io.grpc:grpc-netty-shaded:${versions.grpc}"
-                integrationTestImplementation "org.opensearch.plugin:transport-grpc:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:percolator-client:${opensearch_version}"
+                integrationTestImplementation "org.opensearch.plugin:transport-grpc:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:percolator-client:${openSearchVersion}"
                 integrationTestImplementation 'commons-io:commons-io:2.22.0'
                 integrationTestImplementation "org.apache.logging.log4j:log4j-core:${versions.log4j}"
                 integrationTestImplementation "org.apache.logging.log4j:log4j-jul:${versions.log4j}"
                 integrationTestImplementation 'org.hamcrest:hamcrest:2.2'
                 integrationTestImplementation "org.bouncycastle:bc-fips:${versions.bouncycastle_jce}"
+                integrationTestImplementation "org.bouncycastle:bctls-fips:${versions.bouncycastle_tls}"
                 integrationTestImplementation "org.bouncycastle:bcpkix-fips:${versions.bouncycastle_pkix}"
                 integrationTestImplementation "org.bouncycastle:bcutil-fips:${versions.bouncycastle_util}"
                 integrationTestImplementation('org.awaitility:awaitility:4.3.0') {
                     exclude(group: 'org.hamcrest', module: 'hamcrest')
                 }
                 integrationTestImplementation 'com.unboundid:unboundid-ldapsdk:4.0.14'
-                integrationTestImplementation "org.opensearch.plugin:mapper-size:${opensearch_version}"
+                integrationTestImplementation "org.opensearch.plugin:mapper-size:${openSearchVersion}"
                 integrationTestImplementation "org.apache.httpcomponents:httpclient-cache:4.5.14"
                 integrationTestImplementation "org.apache.httpcomponents:httpclient:4.5.14"
                 integrationTestImplementation "org.apache.httpcomponents:fluent-hc:4.5.14"
                 integrationTestImplementation "org.apache.httpcomponents:httpcore:4.4.16"
                 integrationTestImplementation "org.apache.httpcomponents:httpasyncclient:4.1.5"
-                integrationTestImplementation "org.mockito:mockito-core:5.23.0"
-                integrationTestImplementation "org.opensearch:opensearch:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:transport-netty4-client:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:aggs-matrix-stats-client:${opensearch_version}"
-                integrationTestImplementation "org.opensearch.plugin:parent-join-client:${opensearch_version}"
+                integrationTestImplementation "org.mockito:mockito-core:5.24.0"
+                integrationTestImplementation "org.opensearch:opensearch:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:transport-netty4-client:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:aggs-matrix-stats-client:${openSearchVersion}"
+                integrationTestImplementation "org.opensearch.plugin:parent-join-client:${openSearchVersion}"
                 integrationTestImplementation "com.password4j:password4j:${versions.password4j}"
                 integrationTestImplementation libs.google.guava
                 integrationTestImplementation "org.apache.commons:commons-lang3:${versions.commonslang}"
                 integrationTestImplementation "tools.jackson.core:jackson-databind:${versions.jackson3_databind}"
                 integrationTestImplementation 'org.greenrobot:eventbus-java:3.3.1'
                 integrationTestImplementation "org.apache.commons:commons-collections4:${versions.commonscollections4}"
-                integrationTestImplementation('io.github.vishwakarma:zjsonpatch:0.6.3') {
+                integrationTestImplementation('io.github.vishwakarma:zjsonpatch:0.6.4') {
                     exclude(group: 'com.fasterxml.jackson.core')
                     exclude(group: 'org.apache.commons', module: 'commons-collections4')
                 }
@@ -634,7 +655,6 @@ allprojects {
                 }
                 integrationTestImplementation "io.projectreactor.netty:reactor-netty-core:${versions.reactor_netty}"
                 integrationTestImplementation "io.projectreactor.netty:reactor-netty-http:${versions.reactor_netty}"
-                integrationTestImplementation 'org.opensearch.client:opensearch-java:3.10.0'
             }
         }
     }
@@ -661,6 +681,15 @@ tasks.register("integrationTest", Test) {
     description = 'Run integration tests.'
     group = 'verification'
     systemProperty "java.util.logging.manager", "org.apache.logging.log4j.jul.LogManager"
+    // required by the arrow-flight-rpc plugin used in Flight stream transport tests
+    systemProperty "io.netty.allocator.numDirectArenas", "1"
+    systemProperty "io.netty.noUnsafe", "false"
+    systemProperty "io.netty.tryUnsafe", "true"
+    systemProperty "io.netty.tryReflectionSetAccessible", "true"
+    // keep Netty on NIO as in a plugin installation: with native epoll on the test classpath, arrow-flight-rpc would
+    // pair epoll channels with its NIO event loops and fail to start on Linux
+    systemProperty "io.netty.transport.noNative", "true"
+    jvmArgs += ["--add-opens", "java.base/java.nio=ALL-UNNAMED"]
     testClassesDirs = sourceSets.integrationTest.output.classesDirs
     classpath = sourceSets.integrationTest.runtimeClasspath
     //run the integrationTest task after the test task
@@ -694,9 +723,15 @@ check.dependsOn integrationTest
 
 
 dependencies {
+    // Arrow Flight stream transport, used only by the root project's Flight integration tests
+    integrationTestImplementation "org.opensearch.plugin:arrow-base:${opensearch_version}"
+    integrationTestImplementation "org.opensearch.plugin:arrow-flight-rpc:${opensearch_version}"
+    integrationTestImplementation("org.apache.arrow:flight-core:${versions.arrow}") { transitive = false }
     implementation project(path: ":${rootProject.name}-spi", configuration: 'shadow')
     implementation "org.opensearch.plugin:transport-netty4-client:${opensearch_version}"
-    implementation "org.opensearch.client:opensearch-rest-high-level-client:${opensearch_version}"
+    implementation "org.opensearch.client:opensearch-rest-client:${opensearch_version}"
+    implementation "org.opensearch.plugin:lang-mustache-client:${opensearch_version}"
+    implementation 'org.opensearch.client:opensearch-java:3.11.0'
     implementation "org.apache.httpcomponents.client5:httpclient5-cache:${versions.httpclient5}"
     implementation "org.apache.httpcomponents:httpclient:${versions.httpclient}"
     implementation "org.apache.httpcomponents:httpcore:${versions.httpcore}"
@@ -705,18 +740,12 @@ dependencies {
 
     implementation 'org.greenrobot:eventbus-java:3.3.1'
     implementation 'commons-cli:commons-cli:1.11.0'
-    // When building with crypto.standard=FIPS-140-3 (set in gradle.properties), bcFips jars are provided by OpenSearch
-    if (FipsBuildParams.isInFipsMode()) {
-        compileOnly "org.bouncycastle:bc-fips:${versions.bouncycastle_jce}"
-        compileOnly "org.bouncycastle:bcpkix-fips:${versions.bouncycastle_pkix}"
-        compileOnly "org.bouncycastle:bcutil-fips:${versions.bouncycastle_util}"
-    } else {
-        implementation "org.bouncycastle:bc-fips:${versions.bouncycastle_jce}"
-        implementation "org.bouncycastle:bcpkix-fips:${versions.bouncycastle_pkix}"
-        implementation "org.bouncycastle:bcutil-fips:${versions.bouncycastle_util}"
-    }
+    compileOnly "org.bouncycastle:bc-fips:${versions.bouncycastle_jce}"
+    compileOnly "org.bouncycastle:bctls-fips:${versions.bouncycastle_tls}"
+    compileOnly "org.bouncycastle:bcpkix-fips:${versions.bouncycastle_pkix}"
+    compileOnly "org.bouncycastle:bcutil-fips:${versions.bouncycastle_util}"
     implementation 'org.ldaptive:ldaptive:1.2.3'
-    implementation 'com.nimbusds:nimbus-jose-jwt:10.9.1'
+    implementation 'com.nimbusds:nimbus-jose-jwt:10.10'
     implementation 'com.rfksystems:blake2b:2.0.0'
     implementation "com.password4j:password4j:${versions.password4j}"
     implementation "com.github.seancfoley:ipaddress:5.6.2"
@@ -734,12 +763,12 @@ dependencies {
     implementation "com.fasterxml.jackson.core:jackson-databind:${versions.jackson_databind}"
 
     // JSON patch
-    implementation 'io.github.vishwakarma:zjsonpatch:0.6.3'
+    implementation 'io.github.vishwakarma:zjsonpatch:0.6.4'
     implementation "org.apache.commons:commons-collections4:${versions.commonscollections4}"
 
     implementation "org.apache.kafka:kafka-clients:${kafka_version}"
 
-    runtimeOnly 'net.minidev:accessors-smart:2.6.0'
+    runtimeOnly 'net.minidev:accessors-smart:2.6.1'
 
     runtimeOnly 'com.sun.activation:jakarta.activation:1.2.2'
     runtimeOnly 'com.eclipsesource.minimal-json:minimal-json:0.9.5'
@@ -755,7 +784,7 @@ dependencies {
     //Onelogin OpenSaml
     implementation libs.bundles.onelogin.saml
     //OpenSAML
-    runtimeOnly "io.dropwizard.metrics:metrics-core:4.2.39"
+    runtimeOnly "io.dropwizard.metrics:metrics-core:4.2.40"
     implementation project(path: ':libs:opensaml', configuration: 'shadow')
 
     implementation "com.nulab-inc:zxcvbn:1.9.0"
@@ -771,9 +800,9 @@ dependencies {
     runtimeOnly libs.bundles.jaxb
 
     runtimeOnly "org.apache.logging.log4j:log4j-slf4j-impl:${versions.log4j}"
-    runtimeOnly 'org.codehaus.woodstox:stax2-api:4.3.0'
+    runtimeOnly 'org.codehaus.woodstox:stax2-api:4.3.2'
     runtimeOnly 'com.fasterxml.woodstox:woodstox-core:6.7.0'
-    runtimeOnly 'org.apache.ws.xmlschema:xmlschema-core:2.3.2'
+    runtimeOnly 'org.apache.ws.xmlschema:xmlschema-core:2.3.3'
     runtimeOnly 'org.apache.santuario:xmlsec:2.3.5'
     runtimeOnly "com.github.luben:zstd-jni:${versions.zstd}"
     testRuntimeOnly "com.google.guava:failureaccess:1.0.3"
@@ -798,7 +827,7 @@ dependencies {
     testImplementation 'com.unboundid:unboundid-ldapsdk:4.0.14'
     testImplementation 'org.apache.httpcomponents:fluent-hc:4.5.14'
     testImplementation "org.apache.httpcomponents.client5:httpclient5-fluent:${versions.httpclient5}"
-    testImplementation "com.google.re2j:re2j:1.8"
+    testImplementation "com.google.re2j:re2j:1.9"
     testImplementation "org.apache.kafka:kafka_2.13:${kafka_version}"
     testImplementation "org.apache.kafka:kafka-server:${kafka_version}"
     testImplementation "org.apache.kafka:kafka-server-common:${kafka_version}"
@@ -814,19 +843,19 @@ dependencies {
     testImplementation "org.apache.kafka:kafka-test-common-internal-api:${kafka_version}"
     testImplementation "org.apache.kafka:kafka-transaction-coordinator:${kafka_version}"
     testImplementation 'commons-validator:commons-validator:1.11.0'
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.4'
-    testImplementation 'org.junit.jupiter:junit-jupiter-api:5.14.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
+    testImplementation 'org.junit.jupiter:junit-jupiter-api:5.14.5'
     testImplementation('org.awaitility:awaitility:4.3.0') {
         exclude(group: 'org.hamcrest', module: 'hamcrest')
     }
     testImplementation "org.bouncycastle:bc-fips:${versions.bouncycastle_jce}"
+    testImplementation "org.bouncycastle:bctls-fips:${versions.bouncycastle_tls}"
     testImplementation "org.bouncycastle:bcpkix-fips:${versions.bouncycastle_pkix}"
     testImplementation "org.bouncycastle:bcutil-fips:${versions.bouncycastle_util}"
     // JUnit build requirement
     testCompileOnly 'org.apiguardian:apiguardian-api:1.1.2'
 
     testImplementation libs.springframework.beans
-    testImplementation 'org.opensearch.client:opensearch-java:3.10.0'
 
     testRuntimeOnly(libs.springframework.core) {
         exclude(group: 'org.springframework', module: 'spring-jcl')
@@ -844,7 +873,7 @@ dependencies {
     compileOnly "org.opensearch:opensearch:${opensearch_version}"
 
     //spotless
-    implementation('com.google.googlejavaformat:google-java-format:1.36.1') {
+    implementation('com.google.googlejavaformat:google-java-format:1.37.0') {
         exclude group: 'com.google.guava'
     }
 }
@@ -856,6 +885,18 @@ jar {
 tasks.register('testsJar', Jar) {
     archiveClassifier = 'tests'
     from(sourceSets.test.output)
+}
+
+def configureSecurityAdminBcFips(AbstractArchiveTask task) {
+    def bcFipsJars = configurations.detachedConfiguration(
+        dependencies.create("org.bouncycastle:bc-fips:${versions.bouncycastle_jce}"),
+        dependencies.create("org.bouncycastle:bctls-fips:${versions.bouncycastle_tls}"),
+        dependencies.create("org.bouncycastle:bcpkix-fips:${versions.bouncycastle_pkix}"),
+        dependencies.create("org.bouncycastle:bcutil-fips:${versions.bouncycastle_util}")
+    )
+    task.from(bcFipsJars) {
+        into 'deps/'
+    }
 }
 
 tasks.register("bundleSecurityAdminStandalone", Zip) {
@@ -874,6 +915,7 @@ tasks.register("bundleSecurityAdminStandalone", Zip) {
         into 'deps/securityconfig'
     }
 }
+configureSecurityAdminBcFips(bundleSecurityAdminStandalone)
 
 tasks.register("bundleSecurityAdminStandaloneTarGz", Tar) {
     dependsOn(jar)
@@ -893,6 +935,7 @@ tasks.register("bundleSecurityAdminStandaloneTarGz", Tar) {
         into 'deps/securityconfig'
     }
 }
+configureSecurityAdminBcFips(bundleSecurityAdminStandaloneTarGz)
 
 buildRpm {
     arch = 'NOARCH'

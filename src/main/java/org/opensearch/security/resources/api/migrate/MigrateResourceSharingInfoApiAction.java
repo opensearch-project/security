@@ -55,6 +55,7 @@ import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.resources.ResourceSharingIndexHandler;
+import org.opensearch.security.resources.ResourceVersion;
 import org.opensearch.security.resources.sharing.CreatedBy;
 import org.opensearch.security.resources.sharing.Recipient;
 import org.opensearch.security.resources.sharing.Recipients;
@@ -88,7 +89,7 @@ import static org.opensearch.security.dlic.rest.support.Utils.addRoutesPrefix;
  *          default_access_level: "<some-default-access-level>"     // optional: overrides the default access-level defined in resource-access-levels.yml
  *      }
  *   - Response:
- *      200 OK Migration Complete. migrated %d; skippedNoType %s; skippedExisting %s; failed %d // migrate -> successful migration count, skippedNoType -> records with no type, skippedExisting -> records that were already migrated, failed -> records that failed to migrate
+ *      200 OK Migration Complete. migrated %d; backfilledExisting %d; skippedNoType %s; skippedExisting %s; failed %d // migrate -> newly created records, backfilledExisting -> pre-existing records that gained workspace membership, skippedNoType -> records with no type, skippedExisting -> records already migrated with nothing to backfill, failed -> records that failed to migrate
  */
 public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
 
@@ -178,12 +179,6 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             ? Collections.emptyMap()
             : Utils.toMapOfStrings(defaultAccessNode);
 
-        // Collect the type-field JSON pointer for each registered type. When multiple providers
-        // share an index, each provider may declare a type-specific path (e.g. `monitor.type` /
-        // `workflow.type`); the per-doc classifier below tries each candidate and picks the
-        // first non-null value.
-        List<String> typePaths = new ArrayList<>();
-
         // Per-type owner paths. When a provider declares ownerNamePath()/ownerBackendRolesPath()
         // these take precedence over the request-level username_path/backend_roles_path so a
         // single migrate call can attribute owners for multiple types sharing one index.
@@ -195,17 +190,13 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             String type = entry.getKey();
             String defaultAccessLevelForType = entry.getValue();
 
-            // Validate resource type exists
-            ResourceProvider provider = resourcePluginInfo.getResourceProvider(type);
+            // Validate resource type exists and is protected; a registered but unprotected type gets no records
+            ResourceProvider provider = resourcePluginInfo.isProtectedType(type) ? resourcePluginInfo.getResourceProvider(type) : null;
             if (provider == null) {
-                // We do not expect this to be null, as validation check will already have been performed in request content validator
                 String message = String.format("resource_type be one of: %s", resourcePluginInfo.currentProtectedTypes());
                 return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(message));
             }
 
-            if (provider.typeField() != null) {
-                typePaths.add(provider.typeField());
-            }
             if (provider.ownerNamePath() != null) {
                 typeToOwnerNamePath.put(type, provider.ownerNamePath());
             }
@@ -246,7 +237,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             Scroll scroll = new Scroll(TimeValue.timeValueMinutes(1L));
             SearchRequest searchRequest = new SearchRequest(sourceIndex).scroll(scroll)
                 .source(
-                    new SearchSourceBuilder().query(QueryBuilders.matchAllQuery()).size(1_000)        // batch size per scroll “page”
+                    new SearchSourceBuilder().query(QueryBuilders.matchAllQuery())
+                        .size(1_000)                 // batch size per scroll “page”
+                        .seqNoAndPrimaryTerm(true)   // guards the workspace reconcile and the all_shared_principals write
                 );
 
             // 2) execute first search
@@ -267,7 +260,8 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                     // type-scoped via provider.ownerNamePath()/ownerBackendRolesPath(). A null
                     // type is not an error here: createNewSharingRecords records the id under
                     // MigrationStats#skippedNoType so the caller sees which docs were skipped.
-                    String type = classifyDocType(rec, typePaths, typeToDefaultAccessLevel, resourcePluginInfo, sourceIndex);
+                    ResourceProvider hitProvider = classifyDocType(rec, resourcePluginInfo, sourceIndex);
+                    String type = hitProvider == null ? null : hitProvider.resourceType();
 
                     // 2) Resolve owner paths: prefer per-provider (per-type) paths, fall back to
                     // the request-level paths. When type is null we can't pick a per-type path,
@@ -291,17 +285,31 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
 
                     // Extract parent ID if the provider declares a parentIdField
                     String parentId = null;
-                    if (type != null) {
-                        ResourceProvider hitProvider = resourcePluginInfo.getResourceProvider(type);
-                        if (hitProvider != null && hitProvider.parentIdField() != null) {
+                    // Workspace IDs, if the provider declares a workspaces field (see extractWorkspaces).
+                    Set<String> workspaces = Collections.emptySet();
+                    if (hitProvider != null) {
+                        if (hitProvider.parentIdField() != null) {
                             parentId = rec.at("/" + hitProvider.parentIdField().replace(".", "/")).asText(null);
                             if (parentId != null && parentId.isEmpty()) {
                                 parentId = null;
                             }
                         }
+                        if (hitProvider.workspacesField() != null) {
+                            workspaces = extractWorkspaces(rec, hitProvider.workspacesField());
+                        }
                     }
 
-                    results.add(new SourceDoc(id, username, backendRoles, type, parentId));
+                    results.add(
+                        new SourceDoc(
+                            id,
+                            username,
+                            backendRoles,
+                            type,
+                            parentId,
+                            workspaces,
+                            new ResourceVersion(hit.getSeqNo(), hit.getPrimaryTerm())
+                        )
+                    );
                 }
                 // 4) fetch next batch
                 SearchScrollRequest scrollRequest = new SearchScrollRequest(scrollId).scroll(scroll);
@@ -345,6 +353,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     private ValidationResult<MigrationStats> createNewSharingRecords(ValidationResultArg sourceInfo) throws IOException {
         AtomicInteger migratedCount = new AtomicInteger();
         AtomicInteger skippedExisting = new AtomicInteger();
+        AtomicInteger backfilledExisting = new AtomicInteger();
         AtomicInteger failureCount = new AtomicInteger();
 
         // Thread-safe sets that we can mutate directly from listeners
@@ -403,6 +412,8 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 }
 
                 // 5) index the new record
+                final Set<String> docWorkspaces = doc.workspaces;
+                final long docSeqNo = doc.version.seqNo();
                 ActionListener<ResourceSharing> listener = ActionListener.wrap(entry -> {
                     if (entry != null) {
                         LOGGER.debug(
@@ -412,17 +423,32 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                             sourceInfo.sourceIndex
                         );
                         migratedCount.getAndIncrement();
+                        migrationStatsLatch.countDown();
                     } else {
-                        LOGGER.debug(
-                            "Skipping migration of resource sharing record for resource {} within index {} as an entry already exists",
+                        // Record already exists: reconcile its workspaces to exactly match the source doc (adds and
+                        // removals), bringing pre-existing records up to date. The source doc's seq_no is the monotonic
+                        // guard, so a concurrent live update is never overwritten by this migration.
+                        sharingIndexHandler.reconcileWorkspaces(
+                            sourceInfo.sourceIndex,
                             resourceId,
-                            sourceInfo.sourceIndex
+                            docWorkspaces,
+                            docSeqNo,
+                            ActionListener.wrap(changed -> {
+                                if (Boolean.TRUE.equals(changed)) {
+                                    backfilledExisting.getAndIncrement();
+                                } else {
+                                    skippedExisting.getAndIncrement();
+                                }
+                                migrationStatsLatch.countDown();
+                            }, e -> {
+                                LOGGER.warn("Failed to reconcile workspaces for existing record [{}]: {}", resourceId, e.getMessage());
+                                failureCount.getAndIncrement();
+                                migrationStatsLatch.countDown();
+                            })
                         );
-                        skippedExisting.getAndIncrement();
                     }
-                    migrationStatsLatch.countDown();
                 }, e -> {
-                    LOGGER.debug(e.getMessage());
+                    LOGGER.warn("Failed to migrate resource sharing info for [{}]: {}", resourceId, e.getMessage());
                     failureCount.getAndIncrement();
                     migrationStatsLatch.countDown();
                 });
@@ -435,9 +461,14 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 if (doc.parentId != null && provider.parentType() != null) {
                     sharingBuilder.parentId(doc.parentId).parentType(provider.parentType());
                 }
+                // Carry the source doc's workspaces onto the record (used by the write-path fan-out).
+                if (doc.workspaces != null && !doc.workspaces.isEmpty()) {
+                    sharingBuilder.workspaces(doc.workspaces);
+                }
                 ResourceSharing sharingInfo = sharingBuilder.build();
 
-                sharingIndexHandler.indexResourceSharing(sourceInfo.sourceIndex, sharingInfo, listener);
+                // The scroll read this version before the record is written, so the field write can start from it
+                sharingIndexHandler.indexResourceSharing(sourceInfo.sourceIndex, sharingInfo, doc.version, listener);
             } catch (Exception e) {
                 LOGGER.warn("Failed indexing sharing info for [{}]: {}", resourceId, e.getMessage());
                 failureCount.getAndIncrement();
@@ -452,10 +483,18 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while waiting for migration to finish", ie);
         }
+        // Record writes force no refresh; one refresh at the end makes the records searchable when migrate answers
+        try {
+            sharingIndexHandler.refreshSharingIndex(sourceInfo.sourceIndex);
+        } catch (Exception e) {
+            // The records are written and a rerun skips them, so report the migration and leave the refresh to the schedule
+            LOGGER.warn("Failed to refresh the sharing index of {} after migration", sourceInfo.sourceIndex, e);
+        }
 
         String summary = String.format(
-            "Migration complete. migrated %d; skippedNoType %s; skippedExisting %s; failed %d",
+            "Migration complete. migrated %d; backfilledExisting %d; skippedNoType %s; skippedExisting %s; failed %d",
             migratedCount.get(),
+            backfilledExisting.get(),
             skippedNoType.size(),
             skippedExisting.get(),
             failureCount.get()
@@ -571,41 +610,46 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     }
 
     /**
-     * Determine a document's resource type using, in order:
-     * <ol>
-     *   <li>the JSON pointer at each registered type-field path (first non-null value wins);</li>
-     *   <li>the single key in {@code typeToDefaultAccessLevel} when no type paths are declared;</li>
-     *   <li>a single-type inference when neither of the above is available.</li>
-     * </ol>
-     * Returns {@code null} when the document can't be classified. Package-private for testability.
+     * Reads workspace IDs from a source document at {@code workspacesField} (a JSON array, or a single string).
+     * Blank ids are ignored. Package-private for testability.
+     *
+     * @param rec             the parsed source document
+     * @param workspacesField the provider-declared field path (dot-notation or JSON pointer)
+     * @return the workspace IDs, or empty if the field is absent/empty
      */
-    static String classifyDocType(
-        JsonNode rec,
-        List<String> typePaths,
-        Map<String, String> typeToDefaultAccessLevel,
-        ResourcePluginInfo resourcePluginInfo,
-        String sourceIndex
-    ) {
-        if (!typePaths.isEmpty()) {
-            for (String typePath : typePaths) {
-                String type = rec.at(jsonPointer(typePath)).asText(null);
-                if (type != null) {
-                    return type;
-                }
+    static Set<String> extractWorkspaces(JsonNode rec, String workspacesField) {
+        if (workspacesField == null) {
+            return Collections.emptySet();
+        }
+        JsonNode wsNode = rec.at(jsonPointer(workspacesField));
+        Set<String> workspaces = new HashSet<>();
+        if (wsNode.isArray()) {
+            for (JsonNode ws : wsNode) {
+                addIfPresent(workspaces, ws.asText(null));
             }
-            return null;
+        } else if (wsNode.isTextual()) {
+            addIfPresent(workspaces, wsNode.asText(null));
         }
-        if (!typeToDefaultAccessLevel.isEmpty()) {
-            return typeToDefaultAccessLevel.keySet().iterator().next();
-        }
-        return resourcePluginInfo.currentProtectedTypes()
-            .stream()
-            .filter(t -> sourceIndex.equals(resourcePluginInfo.indexByType(t)))
-            .findFirst()
-            .orElse(null);
+        return workspaces;
     }
 
-    record SourceDoc(String resourceId, String username, List<String> backendRoles, String type, String parentId) {
+    private static void addIfPresent(Set<String> set, String value) {
+        if (value != null && !value.isEmpty()) {
+            set.add(value);
+        }
+    }
+
+    /**
+     * The provider of the type to migrate a document as, or {@code null} to skip it. Every type on a protected index is
+     * protected, so every type the resolver recognises is migrated; {@code default_access_level} only overrides the
+     * access level a type is migrated with. Package-private for testability.
+     */
+    static ResourceProvider classifyDocType(JsonNode rec, ResourcePluginInfo resourcePluginInfo, String sourceIndex) {
+        return resourcePluginInfo.resolveResourceProvider(sourceIndex, field -> rec.at(jsonPointer(field)).asText(null));
+    }
+
+    record SourceDoc(String resourceId, String username, List<String> backendRoles, String type, String parentId, Set<String> workspaces,
+        ResourceVersion version) {
     }
 
     record ValidationResultArg(String sourceIndex, String defaultOwnerName, Map<String, String> typeToDefaultAccessLevel, List<

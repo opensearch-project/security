@@ -29,6 +29,7 @@ package org.opensearch.security.privileges.actionlevel.legacy;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -38,15 +39,19 @@ import org.apache.logging.log4j.Logger;
 
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.RealtimeRequest;
+import org.opensearch.action.admin.cluster.snapshots.restore.RestoreSnapshotRequest;
 import org.opensearch.action.search.SearchRequest;
+import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.indices.SystemIndexRegistry;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.privileges.ActionPrivileges;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.PrivilegesEvaluatorResponse;
+import org.opensearch.security.privileges.SystemIndexRestoreEligibilityHelper;
 import org.opensearch.security.privileges.actionlevel.legacy.IndexResolverReplacer.Resolved;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.SecurityIndexIdentity;
 import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 import org.opensearch.tasks.Task;
@@ -71,18 +76,23 @@ public class SystemIndexAccessEvaluator {
     private final WildcardMatcher systemIndexMatcher;
     private final WildcardMatcher superAdminAccessOnlyIndexMatcher;
     private final WildcardMatcher deniedActionsMatcher;
+    private final WildcardMatcher protectedIndexMatcher;
 
     private final boolean isSystemIndexEnabled;
     private final boolean isSystemIndexPermissionEnabled;
+    private final SystemIndexRestoreEligibilityHelper restoreEligibility;
     private final static ImmutableSet<String> SYSTEM_INDEX_PERMISSION_SET = ImmutableSet.of(ConfigConstants.SYSTEM_INDEX_PERMISSION);
 
-    public SystemIndexAccessEvaluator(final Settings settings, AuditLog auditLog, IndexResolverReplacer irr) {
-        this.securityIndex = settings.get(
-            ConfigConstants.SECURITY_CONFIG_INDEX_NAME,
-            ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX
-        );
+    public SystemIndexAccessEvaluator(
+        final Settings settings,
+        AuditLog auditLog,
+        IndexResolverReplacer irr,
+        ClusterSettings clusterSettings
+    ) {
+        this.securityIndex = new SecurityIndexIdentity(settings).getName();
         this.auditLog = auditLog;
         this.irr = irr;
+        this.restoreEligibility = new SystemIndexRestoreEligibilityHelper(settings, clusterSettings);
         this.filterSecurityIndex = settings.getAsBoolean(ConfigConstants.SECURITY_FILTER_SECURITYINDEX_FROM_ALL_REQUESTS, false);
         this.systemIndexMatcher = WildcardMatcher.from(
             settings.getAsList(ConfigConstants.SECURITY_SYSTEM_INDICES_KEY, ConfigConstants.SECURITY_SYSTEM_INDICES_DEFAULT)
@@ -111,6 +121,14 @@ public class SystemIndexAccessEvaluator {
             ConfigConstants.SECURITY_SYSTEM_INDICES_PERMISSIONS_ENABLED_KEY,
             ConfigConstants.SECURITY_SYSTEM_INDICES_PERMISSIONS_DEFAULT
         );
+        this.protectedIndexMatcher = settings.getAsBoolean(
+            ConfigConstants.SECURITY_PROTECTED_INDICES_ENABLED_KEY,
+            ConfigConstants.SECURITY_PROTECTED_INDICES_ENABLED_DEFAULT
+        )
+            ? WildcardMatcher.from(
+                settings.getAsList(ConfigConstants.SECURITY_PROTECTED_INDICES_KEY, ConfigConstants.SECURITY_PROTECTED_INDICES_DEFAULT)
+            )
+            : WildcardMatcher.NONE;
     }
 
     private static List<String> deniedActionPatterns() {
@@ -137,22 +155,47 @@ public class SystemIndexAccessEvaluator {
         final ActionPrivileges actionPrivileges,
         final User user
     ) {
-        PrivilegesEvaluatorResponse presponse = evaluateSystemIndicesAccess(
-            action,
-            requestedResolved,
-            request,
-            task,
-            context,
-            actionPrivileges,
-            user
-        );
+        final Set<String> systemIndicesToRestore = request instanceof RestoreSnapshotRequest
+            && restoreEligibility.isRestAdmin(context.getMappedRoles()) ? getAllSystemIndices(requestedResolved) : Set.of();
+
+        final Set<String> matchingPluginIndices = getMatchingPluginIndices(user, requestedResolved);
+        final PrivilegesEvaluatorResponse presponse;
+        if (!systemIndicesToRestore.isEmpty()) {
+            presponse = evaluateRestAdminRestore(
+                (RestoreSnapshotRequest) request,
+                systemIndicesToRestore,
+                action,
+                requestedResolved,
+                task,
+                context,
+                actionPrivileges,
+                user,
+                matchingPluginIndices
+            );
+        } else {
+            presponse = evaluateSystemIndicesAccess(
+                action,
+                requestedResolved,
+                request,
+                task,
+                context,
+                actionPrivileges,
+                user,
+                matchingPluginIndices
+            );
+        }
         if (presponse != null && !presponse.isAllowed()) {
             return presponse;
         }
 
+        // A realtime get of an unrefreshed document reads the translog, which the security index searcher wrappers do
+        // not filter, and the request cache key does not include the user. The wrappers do not filter a plugin's reads
+        // of its own system indices unless they are protected, so those reads keep realtime and the request cache.
+        final boolean ownUnprotectedSystemIndicesOnly = containsOnlyPluginSystemIndices(requestedResolved, matchingPluginIndices)
+            && !protectedIndexMatcher.matchAny(requestedResolved.getAllIndices());
         if (requestedResolved.isLocalAll()
             || requestedResolved.getAllIndices().contains(securityIndex)
-            || requestContainsAnySystemIndices(requestedResolved)) {
+            || (requestContainsAnySystemIndices(requestedResolved) && !ownUnprotectedSystemIndicesOnly)) {
 
             if (request instanceof SearchRequest) {
                 ((SearchRequest) request).requestCache(Boolean.FALSE);
@@ -167,6 +210,49 @@ public class SystemIndexAccessEvaluator {
                     log.debug("Disable realtime for this request");
                 }
             }
+        }
+        return presponse;
+    }
+
+    /**
+     * A REST admin may restore allowlisted system indices named explicitly in the request, without renaming. If the
+     * request does not meet those rules, the existing system index checks still apply (so a holder of
+     * {@code system:admin/system_index} keeps working as before); if those deny too, the denial carries the reason
+     * from {@link SystemIndexRestoreEligibilityHelper} so the caller knows what to change.
+     *
+     * @return null to continue with regular privilege evaluation, or a denial
+     */
+    private PrivilegesEvaluatorResponse evaluateRestAdminRestore(
+        final RestoreSnapshotRequest request,
+        final Set<String> systemIndices,
+        final String action,
+        final Resolved requestedResolved,
+        final Task task,
+        final PrivilegesEvaluationContext context,
+        final ActionPrivileges actionPrivileges,
+        final User user,
+        final Set<String> matchingPluginIndices
+    ) {
+        final Optional<String> denialReason = restoreEligibility.denialReason(request, systemIndices);
+        if (denialReason.isEmpty()) {
+            if (log.isDebugEnabled()) {
+                log.debug("REST admin restore of system indices {} allowed", systemIndices);
+            }
+            return null;
+        }
+        final PrivilegesEvaluatorResponse presponse = evaluateSystemIndicesAccess(
+            action,
+            requestedResolved,
+            request,
+            task,
+            context,
+            actionPrivileges,
+            user,
+            matchingPluginIndices
+        );
+        if (presponse != null && !presponse.isAllowed()) {
+            log.warn("{} denied for REST admin: {}", action, denialReason.get());
+            return PrivilegesEvaluatorResponse.insufficient(action).reason(denialReason.get());
         }
         return presponse;
     }
@@ -260,6 +346,16 @@ public class SystemIndexAccessEvaluator {
     }
 
     /**
+     * Checks whether every requested index is one of the plugin user's own registered system indices.
+     * @param requestedResolved request which contains indices to be matched
+     * @param matchingPluginIndices the requested indices that the plugin user registered as system indices
+     * @return true if the request names at least one index and all of them belong to the plugin
+     */
+    private static boolean containsOnlyPluginSystemIndices(final Resolved requestedResolved, final Set<String> matchingPluginIndices) {
+        return !matchingPluginIndices.isEmpty() && requestedResolved.getAllIndices().equals(matchingPluginIndices);
+    }
+
+    /**
      * Perform access check on requested indices and actions for those indices
      * @param action action to be performed on request indices
      * @param requestedResolved this object contains all indices this request is resolved to
@@ -268,6 +364,7 @@ public class SystemIndexAccessEvaluator {
      * @param context conveys information about user and mapped roles, etc.
      * @param actionPrivileges the up-to-date ActionPrivileges instance
      * @param user this user's permissions will be looked up
+     * @param matchingPluginIndices the requested indices that the plugin user registered as system indices
      */
     private PrivilegesEvaluatorResponse evaluateSystemIndicesAccess(
         final String action,
@@ -276,17 +373,15 @@ public class SystemIndexAccessEvaluator {
         final Task task,
         final PrivilegesEvaluationContext context,
         final ActionPrivileges actionPrivileges,
-        final User user
+        final User user,
+        final Set<String> matchingPluginIndices
     ) {
         // Perform access check is system index permissions are enabled
         boolean containsSystemIndex = requestContainsAnySystemIndices(requestedResolved);
         boolean containsRegularIndex = requestContainsAnyRegularIndices(requestedResolved);
         boolean serviceAccountUser = user.isServiceAccount();
 
-        // Calculate plugin-related information once for reuse
-        final Set<String> matchingPluginIndices = getMatchingPluginIndices(user, requestedResolved);
-        final boolean containsOnlyPluginSystemIndices = !matchingPluginIndices.isEmpty()
-            && requestedResolved.getAllIndices().equals(matchingPluginIndices);
+        final boolean containsOnlyPluginSystemIndices = containsOnlyPluginSystemIndices(requestedResolved, matchingPluginIndices);
 
         if (isSystemIndexPermissionEnabled) {
             if (serviceAccountUser && containsRegularIndex) {

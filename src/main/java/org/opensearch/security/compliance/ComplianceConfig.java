@@ -33,7 +33,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ExecutionException;
 import java.util.function.Supplier;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -56,6 +55,7 @@ import org.opensearch.core.common.Strings;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.SecurityIndexIdentity;
 import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.support.WildcardMatcher;
 
@@ -185,7 +185,7 @@ public class ComplianceConfig {
 
         this.readEnabledFieldsCache = CacheBuilder.newBuilder().maximumSize(CACHE_SIZE).build(new CacheLoader<String, WildcardMatcher>() {
             @Override
-            public WildcardMatcher load(String index) throws Exception {
+            public WildcardMatcher load(String index) {
                 return WildcardMatcher.from(getFieldsForIndex(index));
             }
         });
@@ -220,7 +220,7 @@ public class ComplianceConfig {
             logDiffsForWrite,
             watchedWriteIndicesPatterns,
             ignoredComplianceUsersForWrite,
-            settings.get(ConfigConstants.SECURITY_CONFIG_INDEX_NAME, ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX),
+            new SecurityIndexIdentity(settings).getName(),
             settings.get(ConfigConstants.SECURITY_AUDIT_TYPE_DEFAULT, null),
             settings.get(
                 ConfigConstants.SECURITY_AUDIT_CONFIG_DEFAULT_PREFIX + ConfigConstants.SECURITY_AUDIT_OPENSEARCH_INDEX,
@@ -527,16 +527,6 @@ public class ComplianceConfig {
             return Collections.emptySet();
         }
 
-        if (auditLogIndex != null && auditLogIndex.equalsIgnoreCase(index)) {
-            return Collections.emptySet();
-        }
-
-        if (auditLogPattern != null) {
-            if (index.equalsIgnoreCase(getExpandedIndexName(auditLogPattern, null))) {
-                return Collections.emptySet();
-            }
-        }
-
         return watchedReadState.readEnabledFields.entrySet()
             .stream()
             .filter(entry -> entry.getKey().test(index))
@@ -571,18 +561,24 @@ public class ComplianceConfig {
         if (this.securityIndicesMatcher.test(index)) {
             return logInternalConfig;
         }
-        // if the index is used for audit logging, return false
-        if (auditLogIndex != null && auditLogIndex.equalsIgnoreCase(index)) {
+        if (isCurrentAuditLogIndex(index)) {
             return false;
-        }
-        // if the index is used for audit logging (rolling index name), return false
-        if (auditLogPattern != null) {
-            if (index.equalsIgnoreCase(getExpandedIndexName(auditLogPattern, null))) {
-                return false;
-            }
         }
 
         return watchedWriteIndicesMatcher.test(index);
+    }
+
+    /**
+     * Checks whether the index is the audit log index, or for a rolling name, the audit log index of the current date.
+     * The result depends on the date, so it must not be cached.
+     * @param index index name
+     * @return true if audit events are currently written to this index
+     */
+    private boolean isCurrentAuditLogIndex(String index) {
+        if (auditLogIndex != null && auditLogIndex.equalsIgnoreCase(index)) {
+            return true;
+        }
+        return auditLogPattern != null && index.equalsIgnoreCase(getExpandedIndexName(auditLogPattern, null));
     }
 
     /**
@@ -599,12 +595,7 @@ public class ComplianceConfig {
         if (securityIndicesMatcher.test(index)) {
             return logInternalConfig;
         }
-        try {
-            return readEnabledFieldsCache.get(index) != WildcardMatcher.NONE;
-        } catch (ExecutionException e) {
-            log.warn("Failed to get index {} fields enabled for read from cache. Bypassing cache.", index, e);
-            return getFieldsForIndex(index).isEmpty();
-        }
+        return readEnabledFieldsCache.getUnchecked(index) != WildcardMatcher.NONE && !isCurrentAuditLogIndex(index);
     }
 
     /**
@@ -621,13 +612,7 @@ public class ComplianceConfig {
         if (securityIndicesMatcher.test(index)) {
             return logInternalConfig;
         }
-        WildcardMatcher matcher;
-        try {
-            matcher = readEnabledFieldsCache.get(index);
-        } catch (ExecutionException e) {
-            log.warn("Failed to get index {} fields enabled for read from cache. Bypassing cache.", index, e);
-            matcher = WildcardMatcher.from(getFieldsForIndex(index));
-        }
-        return matcher.test(field);
+        // the field check is a cache hit, so it runs before the date based audit index check
+        return readEnabledFieldsCache.getUnchecked(index).test(field) && !isCurrentAuditLogIndex(index);
     }
 }
