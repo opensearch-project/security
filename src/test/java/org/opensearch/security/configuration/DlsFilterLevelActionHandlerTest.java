@@ -1330,10 +1330,7 @@ public class DlsFilterLevelActionHandlerTest {
     @Test
     public void sourceLessSearchInHybridFilterLevelModeReceivesDlsQuery() {
         ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
-        // Exercise a search request that inherits getLocalClusterAlias() from SearchRequest.
-        SearchRequest request = new SearchRequest() {
-        };
-        request.indices("index");
+        SearchRequest request = new SearchRequest().indices("index");
         PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
         when(context.getAction()).thenReturn("indices:data/read/search");
         when(context.getRequest()).thenReturn(request);
