@@ -70,6 +70,7 @@ import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.engine.DocumentMissingException;
 import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.get.GetResult;
+import org.opensearch.security.resources.ResourceSharingIndexHandler.ResourceUpdate;
 import org.opensearch.security.resources.sharing.CreatedBy;
 import org.opensearch.security.resources.sharing.Recipient;
 import org.opensearch.security.resources.sharing.Recipients;
@@ -1214,15 +1215,12 @@ public class ResourceSharingIndexHandlerTests {
 
         List<Object> done = new ArrayList<>();
         handler.syncAfterResourceUpdate(
-            RESOURCE_INDEX,
-            "res-1",
-            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
-            Set.of(),
-            null,
+            new ResourceUpdate(RESOURCE_INDEX, "res-1", new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L), Set.of(), null, null, null, null),
             ActionListener.wrap(done::add, e -> {
                 fail(e.toString());
             }),
-            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString()))
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString())),
+            null
         );
 
         assertEquals(1, done.size());
@@ -1251,13 +1249,10 @@ public class ResourceSharingIndexHandlerTests {
 
         List<Object> done = new ArrayList<>();
         handler.syncAfterResourceUpdate(
-            RESOURCE_INDEX,
-            "res-1",
-            new ResourceVersion(RESOURCE_DOC_SEQ_NO - 1, 1L),
-            Set.of(),
-            null,
+            new ResourceUpdate(RESOURCE_INDEX, "res-1", new ResourceVersion(RESOURCE_DOC_SEQ_NO - 1, 1L), Set.of(), null, null, null, null),
             ActionListener.wrap(done::add, e -> fail(e.toString())),
-            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString()))
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString())),
+            null
         );
 
         assertEquals(1, done.size());
@@ -1323,15 +1318,12 @@ public class ResourceSharingIndexHandlerTests {
 
         List<Exception> failures = new ArrayList<>();
         handler.syncAfterResourceUpdate(
-            RESOURCE_INDEX,
-            "res-1",
-            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
-            Set.of(),
-            null,
+            new ResourceUpdate(RESOURCE_INDEX, "res-1", new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L), Set.of(), null, null, null, null),
             ActionListener.wrap(r -> {
                 fail("must not succeed");
             }, failures::add),
-            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString()))
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString())),
+            null
         );
 
         assertEquals(1, failures.size());
@@ -1350,13 +1342,19 @@ public class ResourceSharingIndexHandlerTests {
         List<Object> done = new ArrayList<>();
         List<Exception> workspaceFailures = new ArrayList<>();
         handler.syncAfterResourceUpdate(
-            RESOURCE_INDEX,
-            "res-1",
-            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
-            Set.of(),
-            Set.of("ws-a"),
+            new ResourceUpdate(
+                RESOURCE_INDEX,
+                "res-1",
+                new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+                Set.of(),
+                Set.of("ws-a"),
+                null,
+                null,
+                null
+            ),
             ActionListener.wrap(done::add, e -> fail(e.toString())),
-            ActionListener.wrap(changed -> fail("must not succeed"), workspaceFailures::add)
+            ActionListener.wrap(changed -> fail("must not succeed"), workspaceFailures::add),
+            null
         );
 
         assertEquals(List.of(failure), workspaceFailures);
@@ -1371,13 +1369,19 @@ public class ResourceSharingIndexHandlerTests {
 
         List<Object> done = new ArrayList<>();
         handler.syncAfterResourceUpdate(
-            RESOURCE_INDEX,
-            "res-1",
-            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
-            Set.of(),
-            Set.of("ws-a"),
+            new ResourceUpdate(
+                RESOURCE_INDEX,
+                "res-1",
+                new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+                Set.of(),
+                Set.of("ws-a"),
+                null,
+                null,
+                null
+            ),
             ActionListener.wrap(done::add, e -> fail(e.toString())),
-            ActionListener.wrap(changed -> fail("workspace retry is pending"), e -> fail(e.toString()))
+            ActionListener.wrap(changed -> fail("workspace retry is pending"), e -> fail(e.toString())),
+            null
         );
 
         assertEquals(1, done.size());
@@ -1463,6 +1467,16 @@ public class ResourceSharingIndexHandlerTests {
         assertEquals(List.of(parentWrite(null)), store.written);
     }
 
+    /** An empty parent id is no parent, on the record and on the document, so it needs no write. */
+    @Test
+    public void reconcileParent_treatsAnEmptyParentIdAsNone() {
+        ParentStore store = new ParentStore("", null);
+
+        assertEquals(List.of(false), reconcile(store, ""));
+        assertEquals(0, store.documentReads.get());
+        verify(client, never()).update(any(), any());
+    }
+
     /** The record is created asynchronously, so an update that arrives first retries until the record exists. */
     @Test
     public void reconcileParent_retriesUntilTheRecordExists() {
@@ -1523,14 +1537,16 @@ public class ResourceSharingIndexHandlerTests {
     private List<Boolean> sync(ParentStore store, String parentId, List<Object> visibility) throws Exception {
         List<Boolean> responses = new ArrayList<>();
         handler.syncAfterResourceUpdate(
-            RESOURCE_INDEX,
-            "res-1",
-            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
-            Set.copyOf(principalsOf(store.recordJson())),
-            null,
-            "group_id",
-            "group",
-            parentId,
+            new ResourceUpdate(
+                RESOURCE_INDEX,
+                "res-1",
+                new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+                Set.copyOf(principalsOf(store.recordJson())),
+                null,
+                "group_id",
+                "group",
+                parentId
+            ),
             ActionListener.wrap(visibility::add, e -> fail(e.toString())),
             ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString())),
             ActionListener.wrap(responses::add, e -> fail(e.toString()))

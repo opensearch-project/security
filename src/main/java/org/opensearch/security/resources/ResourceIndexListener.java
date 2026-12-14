@@ -122,14 +122,19 @@ public class ResourceIndexListener implements IndexingOperationListener {
             // A write with a known version guards the restore with it; any other write reads the document version first
             if (written.isKnown()) {
                 this.resourceSharingIndexHandler.syncAfterResourceUpdate(
-                    resourceIndex,
-                    resourceId,
-                    written,
-                    ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(ResourceSharingIndexHandler.ALL_SHARED_PRINCIPALS_FIELD, index),
-                    currentWorkspaces,
-                    parentIdField,
-                    provider.parentType(),
-                    parentId,
+                    new ResourceSharingIndexHandler.ResourceUpdate(
+                        resourceIndex,
+                        resourceId,
+                        written,
+                        ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(
+                            ResourceSharingIndexHandler.ALL_SHARED_PRINCIPALS_FIELD,
+                            index
+                        ),
+                        currentWorkspaces,
+                        parentIdField,
+                        provider.parentType(),
+                        parentId
+                    ),
                     listener,
                     workspacesListener,
                     parentListener
@@ -146,7 +151,8 @@ public class ResourceIndexListener implements IndexingOperationListener {
                     workspacesListener
                 );
             }
-            if (parentIdField != null) {
+            // A write that did not succeed did not change the document, so it must not move the record's parent
+            if (parentIdField != null && result.getResultType() == Engine.Result.Type.SUCCESS) {
                 this.resourceSharingIndexHandler.reconcileParent(
                     resourceIndex,
                     resourceId,

@@ -116,6 +116,20 @@ public class ResourceHierarchyTests {
         ok(() -> api.getResource(resourceId, FULL_ACCESS_USER));
     }
 
+    /** A record whose parent does not match the document gets the document's parent back from a migrate run. */
+    @Test
+    public void testMigrateRestoresTheParentOfAnExistingRecord() throws Exception {
+        String otherGroupId = api.createSampleResourceGroupAs(USER_ADMIN);
+        api.awaitSharingEntry(otherGroupId);
+        ok(() -> api.shareResourceGroup(resourceGroupId, USER_ADMIN, FULL_ACCESS_USER, SAMPLE_GROUP_READ_ONLY));
+        api.setRecordParent(resourceId, otherGroupId);
+        forbidden(() -> api.getResource(resourceId, FULL_ACCESS_USER));
+
+        api.migrateSampleResources();
+
+        ok(() -> api.getResource(resourceId, FULL_ACCESS_USER));
+    }
+
     @Test
     public void testAnUpdateKeepsTheChildInItsGroup() throws Exception {
         String otherGroupId = api.createSampleResourceGroupAs(USER_ADMIN);
