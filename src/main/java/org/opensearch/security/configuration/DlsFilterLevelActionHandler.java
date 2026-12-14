@@ -20,7 +20,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
@@ -71,7 +70,6 @@ import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
 import org.opensearch.security.queries.QueryBuilderTraverser;
 import org.opensearch.security.support.ConfigConstants;
-import org.opensearch.security.support.ReflectiveAttributeAccessors;
 import org.opensearch.security.util.ParentChildrenQueryDetector;
 import org.opensearch.transport.client.Client;
 
@@ -93,11 +91,6 @@ public class DlsFilterLevelActionHandler {
             this.completionHeader = completionHeader;
         }
     }
-
-    private static final Function<SearchRequest, String> LOCAL_CLUSTER_ALIAS_GETTER = ReflectiveAttributeAccessors.protectedObjectAttr(
-        "localClusterAlias",
-        String.class
-    );
 
     public static boolean handle(
         PrivilegesEvaluationContext context,
@@ -260,7 +253,7 @@ public class DlsFilterLevelActionHandler {
             documentAllowlist.applyTo(threadContext);
         }
 
-        String localClusterAlias = LOCAL_CLUSTER_ALIAS_GETTER.apply(searchRequest);
+        String localClusterAlias = searchRequest.getLocalClusterAlias();
 
         if (localClusterAlias != null) {
             try {
