@@ -18,6 +18,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
 
+import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.Metadata;
 import org.opensearch.common.settings.Settings;
@@ -137,7 +138,7 @@ public class FieldMaskingTest {
                 FieldMaskingTestHelper.DEFAULT
             );
 
-            IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, field::toFieldValueTransformation);
+            OpenSearchSecurityException exception = assertThrows(OpenSearchSecurityException.class, field::toFieldValueTransformation);
             assertThat(exception.getMessage(), containsString("algorithm [MD5] is not supported for pluggable data formats"));
         }
 
