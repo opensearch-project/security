@@ -20,9 +20,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLEngine;
 
 import com.google.common.collect.ImmutableMultimap;
@@ -200,23 +200,58 @@ public class BackendRegistryPasswordVerificationLimitTest {
     }
 
     @Test
-    public void limitRaisedLiveLetsTheNextLoginThrough() throws Exception {
+    public void raisedLimitIsAppliedToNewLogins() throws Exception {
         clusterSettings.applySettings(
             Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build()
         );
-        blockLoginsOf("holder");
-        when(backend.authenticate(contextOf("other"))).thenReturn(new User("other"));
-
-        Thread holder = holdPermit();
         clusterSettings.applySettings(
             Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 2).build()
         );
-        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        blockLoginsOf("first");
+        blockLoginsOf("second");
+        when(backend.authenticate(contextOf("third"))).thenReturn(new User("third"));
+
+        // Both checks run at once only if the limit is 2, not 1; the third is over the limit of 2.
+        Thread first = holdPermit("first");
+        Thread second = holdPermit("second");
+        TestRequestChannel request = new TestRequestChannel("third", "secret");
         boolean authenticated = login(request);
         release.countDown();
-        holder.join(10_000);
+        first.join(10_000);
+        second.join(10_000);
 
-        assertTrue("a new limit applies to the next login", authenticated);
+        assertFalse("a third concurrent check is over the raised limit of 2", authenticated);
+        assertEquals(429, request.status());
+    }
+
+    @Test
+    public void roleResolutionDoesNotHoldThePermit() throws Exception {
+        clusterSettings.applySettings(
+            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build()
+        );
+        CountDownLatch inAuthz = new CountDownLatch(1);
+        AuthorizationBackend authorizer = mock(AuthorizationBackend.class);
+        when(authorizer.getType()).thenReturn("slow-authz");
+        when(authorizer.addRoles(any(), any())).thenAnswer(invocation -> {
+            User user = invocation.getArgument(0);
+            if ("slow".equals(user.getName())) {
+                inAuthz.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+            }
+            return user;
+        });
+        configure(registry, Set.of(authorizer));
+        when(backend.authenticate(contextOf("slow"))).thenReturn(new User("slow"));
+        when(backend.authenticate(contextOf("other"))).thenReturn(new User("other"));
+
+        Thread slow = new Thread(() -> login(new TestRequestChannel("slow", "secret")));
+        slow.start();
+        assertTrue("slow login did not reach role resolution", inAuthz.await(10, TimeUnit.SECONDS));
+        boolean authenticated = login(new TestRequestChannel("other", "secret"));
+        release.countDown();
+        slow.join(10_000);
+
+        assertTrue("a login resolving roles must not hold the only permit", authenticated);
     }
 
     @Test
@@ -374,6 +409,10 @@ public class BackendRegistryPasswordVerificationLimitTest {
     }
 
     private void configure(BackendRegistry r, AuthDomain... laterDomains) {
+        configure(r, Collections.emptySet(), laterDomains);
+    }
+
+    private void configure(BackendRegistry r, Set<AuthorizationBackend> authorizers, AuthDomain... laterDomains) {
         HTTPAuthenticator authenticator = mock(HTTPAuthenticator.class);
         when(authenticator.getType()).thenReturn("basic");
         when(authenticator.extractCredentials(any(), any())).thenAnswer(invocation -> {
@@ -385,7 +424,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         TreeSet<AuthDomain> domains = new TreeSet<>(List.of(new AuthDomain(backend, authenticator, false, 0)));
         domains.addAll(List.of(laterDomains));
         when(dcm.getRestAuthDomains()).thenReturn(domains);
-        when(dcm.getRestAuthorizers()).thenReturn(Collections.emptySet());
+        when(dcm.getRestAuthorizers()).thenReturn(authorizers);
         when(dcm.getIpAuthFailureListeners()).thenReturn(List.of(ipRateLimiter));
         when(dcm.getAuthBackendFailureListeners()).thenReturn(ImmutableMultimap.of(backend.getClass().getName(), backendListener));
         when(dcm.getIpClientBlockRegistries()).thenReturn(List.of(ipRateLimiter));
@@ -397,7 +436,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
     /** Logins of this user hold their permit until {@link #release} is counted down. */
     private void blockLoginsOf(String user) throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
-        holderEntered.set(entered);
+        holdersEntered.put(user, entered);
         when(backend.authenticate(contextOf(user))).thenAnswer(invocation -> {
             entered.countDown();
             assertTrue(release.await(10, TimeUnit.SECONDS));
@@ -405,13 +444,18 @@ public class BackendRegistryPasswordVerificationLimitTest {
         });
     }
 
-    private final AtomicReference<CountDownLatch> holderEntered = new AtomicReference<>();
+    private final Map<String, CountDownLatch> holdersEntered = new ConcurrentHashMap<>();
 
     /** Starts a login of "holder" on another thread and waits until it holds a permit inside the backend. */
     private Thread holdPermit() throws Exception {
-        Thread t = new Thread(() -> login(new TestRequestChannel("holder", "secret")));
+        return holdPermit("holder");
+    }
+
+    /** Starts a login of {@code user} on another thread and waits until it holds a permit inside the backend. */
+    private Thread holdPermit(String user) throws Exception {
+        Thread t = new Thread(() -> login(new TestRequestChannel(user, "secret")));
         t.start();
-        assertTrue("holder login did not reach the backend", holderEntered.get().await(10, TimeUnit.SECONDS));
+        assertTrue(user + " login did not reach the backend", holdersEntered.get(user).await(10, TimeUnit.SECONDS));
         return t;
     }
 

@@ -979,26 +979,25 @@ public class BackendRegistry {
                             log.debug("Concurrent password verification limit reached, rejecting auth for user {}", ac.getUsername());
                             throw new AuthBackendThrottledException("Concurrent password verification limit reached");
                         }
+                        // Narrow catch: only wrap authenticate(). authz() exceptions
+                        // (e.g. "role not found") must NOT poison the incorrect-credential cache.
+                        final User authenticatedUser;
                         try {
-                            // Narrow catch: only wrap authenticate(). authz() exceptions
-                            // (e.g. "role not found") must NOT poison the incorrect-credential cache.
-                            final User authenticatedUser;
-                            try {
-                                authenticatedUser = authBackend.authenticate(context);
-                            } catch (InvalidCredentialsException e) {
-                                // Definitive credential failure (wrong user / wrong password /
-                                // empty password) thrown only by InternalAuthenticationBackend.
-                                // Transient errors (e.g. "not configured" during startup/reload)
-                                // keep throwing plain OpenSearchSecurityException and are NOT cached.
-                                incorrect.put(ac, Boolean.TRUE);
-                                throw e;
-                            }
-                            return authz(context, authenticatedUser, roleCache, authorizers);
+                            authenticatedUser = authBackend.authenticate(context);
+                        } catch (InvalidCredentialsException e) {
+                            // Definitive credential failure (wrong user / wrong password /
+                            // empty password) thrown only by InternalAuthenticationBackend.
+                            // Transient errors (e.g. "not configured" during startup/reload)
+                            // keep throwing plain OpenSearchSecurityException and are NOT cached.
+                            incorrect.put(ac, Boolean.TRUE);
+                            throw e;
                         } finally {
+                            // The permit bounds the password check only; role resolution below runs without it.
                             if (shouldAcquire) {
                                 semaphore.release();
                             }
                         }
+                        return authz(context, authenticatedUser, roleCache, authorizers);
                     }
                 });
             } catch (UncheckedExecutionException e) {
