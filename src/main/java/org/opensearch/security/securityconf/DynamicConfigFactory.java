@@ -45,6 +45,7 @@ import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.action.apitokens.ApiTokenRepository;
 import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.auth.internal.InternalAuthenticationBackend;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.authtoken.jwt.OnBehalfOfKeys;
 import org.opensearch.security.configuration.ClusterInfoHolder;
 import org.opensearch.security.configuration.ConfigurationChangeListener;
@@ -159,6 +160,7 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
         ThreadPool threadPool,
         ClusterInfoHolder cih,
         PasswordHasher passwordHasher,
+        PasswordVerificationThrottle passwordVerificationThrottle,
         ApiTokenRepository apiTokenRepository,
         OnBehalfOfKeys oboKeystoreKeys
     ) {
@@ -167,7 +169,7 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
         this.opensearchSettings = opensearchSettings;
         this.configPath = configPath;
         this.cih = cih;
-        this.iab = new InternalAuthenticationBackend(passwordHasher);
+        this.iab = new InternalAuthenticationBackend(passwordHasher, passwordVerificationThrottle);
         this.threadPool = threadPool;
         this.client = client;
         this.apiTokenRepository = apiTokenRepository;

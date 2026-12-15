@@ -31,6 +31,7 @@ import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Optional;
 
 import com.google.common.collect.ImmutableMap;
@@ -52,10 +53,12 @@ import org.greenrobot.eventbus.Subscribe;
 public class InternalAuthenticationBackend implements AuthenticationBackend, ImpersonationBackend, AuthorizationBackend {
 
     private final PasswordHasher passwordHasher;
+    private final PasswordVerificationThrottle passwordVerificationThrottle;
     private InternalUsersModel internalUsersModel;
 
-    public InternalAuthenticationBackend(PasswordHasher passwordHasher) {
+    public InternalAuthenticationBackend(PasswordHasher passwordHasher, PasswordVerificationThrottle passwordVerificationThrottle) {
         this.passwordHasher = passwordHasher;
+        this.passwordVerificationThrottle = Objects.requireNonNull(passwordVerificationThrottle);
     }
 
     @Override
@@ -98,8 +101,13 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
 
     @Override
     public User authenticate(AuthenticationContext context) {
-        AuthCredentials credentials = context.getCredentials();
+        final AuthCredentials credentials = context.getCredentials();
+        // The whole check runs under the throttle, including the dummy hash for an unknown user,
+        // so unknown and known users are limited and remembered alike.
+        return passwordVerificationThrottle.verify(credentials, () -> checkPassword(credentials));
+    }
 
+    private User checkPassword(final AuthCredentials credentials) {
         boolean userExists;
 
         if (internalUsersModel == null) {
@@ -178,6 +186,8 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
     @Subscribe
     public void onInternalUsersModelChanged(InternalUsersModel ium) {
         this.internalUsersModel = ium;
+        // A changed password takes effect through a new model: forget the checks that failed against the old one.
+        passwordVerificationThrottle.invalidateAll();
     }
 
     ImmutableMap<String, String> prefixedAttributeMap(ImmutableMap<String, String> attributeMap) {

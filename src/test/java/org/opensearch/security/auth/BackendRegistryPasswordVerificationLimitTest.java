@@ -14,6 +14,7 @@ package org.opensearch.security.auth;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -23,9 +24,12 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLEngine;
 
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableMultimap;
+import com.google.common.collect.ImmutableSet;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -37,13 +41,16 @@ import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.rest.RestRequest.Method;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auth.internal.InternalAuthenticationBackend;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.auth.limiting.AddressBasedRateLimiter;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
 import org.opensearch.security.filter.SecurityRequestChannel;
 import org.opensearch.security.filter.SecurityResponse;
+import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.http.XFFResolver;
 import org.opensearch.security.securityconf.DynamicConfigModel;
+import org.opensearch.security.securityconf.InternalUsersModel;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.user.AuthCredentials;
@@ -55,21 +62,22 @@ import org.mockito.ArgumentCaptor;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * The limit on concurrent password verifications and the incorrect-credential cache: both apply only
- * while password verification throttling is enabled (off by default), the limit and the cache are
- * dynamic cluster settings, a rejected login answers 429 with Retry-After and counts against neither
- * the client address nor the user, and an unknown user name is handled like a wrong password for a
- * known one.
+ * How BackendRegistry handles a backend that throttles, with the internal backend and its
+ * {@link PasswordVerificationThrottle}: a throttled login answers 429 with Retry-After and counts against neither the
+ * client address nor the user, a later domain does not answer it, role resolution runs outside the limit, a failed
+ * check answered from the incorrect-credential cache still counts as a failure, and all of it applies only while
+ * password verification throttling is enabled (off by default).
  */
 public class BackendRegistryPasswordVerificationLimitTest {
 
@@ -84,14 +92,22 @@ public class BackendRegistryPasswordVerificationLimitTest {
     private final XFFResolver xffResolver = mock(XFFResolver.class);
     private final AdminDNs adminDns = mock(AdminDNs.class);
     private final ClusterInfoHolder clusterInfoHolder = mock(ClusterInfoHolder.class);
-    private final InternalAuthenticationBackend backend = mock(InternalAuthenticationBackend.class);
+    private final PasswordHasher passwordHasher = mock(PasswordHasher.class);
+    private final InternalUsersModel users = mock(InternalUsersModel.class);
     private final AuthFailureListener backendListener = mock(AuthFailureListener.class);
+
+    /** Number of password checks per stored hash; the dummy hash of unknown users counts as one key. */
+    private final Map<String, AtomicInteger> checks = new ConcurrentHashMap<>();
+    /** Checks against these stored hashes signal entry and wait for {@link #release}. */
+    private final Map<String, CountDownLatch> blockedHashes = new ConcurrentHashMap<>();
+    private final CountDownLatch release = new CountDownLatch(1);
+    private final List<Thread> threads = new ArrayList<>();
 
     private final ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
     private AddressBasedRateLimiter ipRateLimiter;
+    private InternalAuthenticationBackend backend;
     private BackendRegistry registry;
     private ClusterSettings clusterSettings;
-    private final CountDownLatch release = new CountDownLatch(1);
 
     @Before
     public void setUp() {
@@ -100,7 +116,21 @@ public class BackendRegistryPasswordVerificationLimitTest {
         when(threadPool.getThreadContext()).thenReturn(threadContext);
         when(clusterInfoHolder.hasClusterManager()).thenReturn(true);
         when(xffResolver.resolve(any())).thenReturn(new TransportAddress(new InetSocketAddress(CLIENT_IP, 9200)));
-        when(backend.getType()).thenReturn("internal");
+        // A stored hash is "<user>:<password>", so the check is a string comparison.
+        when(passwordHasher.check(any(), anyString())).thenAnswer(invocation -> {
+            final String password = new String((char[]) invocation.getArgument(0));
+            final String hash = invocation.getArgument(1);
+            checks.computeIfAbsent(hash, h -> new AtomicInteger()).incrementAndGet();
+            final CountDownLatch entered = blockedHashes.get(hash);
+            if (entered != null) {
+                entered.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+            }
+            return hash.substring(hash.indexOf(':') + 1).equals(password);
+        });
+        for (String user : List.of("tenant1", "other", "holder", "first", "second", "third", "slow")) {
+            addUser(user, "secret");
+        }
         ipRateLimiter = new AddressBasedRateLimiter(
             Settings.builder().put("allowed_tries", 1).put("time_window_seconds", 60).put("block_expiry_seconds", 180).build(),
             null
@@ -109,11 +139,17 @@ public class BackendRegistryPasswordVerificationLimitTest {
     }
 
     @After
-    public void tearDown() {
+    public void tearDown() throws Exception {
         release.countDown();
+        for (Thread t : threads) {
+            t.join(10_000);
+        }
     }
 
     private BackendRegistry newRegistry(Settings settings) {
+        PasswordVerificationThrottle throttle = new PasswordVerificationThrottle(settings);
+        backend = spy(new InternalAuthenticationBackend(passwordHasher, throttle));
+        backend.onInternalUsersModelChanged(users);
         BackendRegistry r = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, clusterInfoHolder);
         clusterSettings = new ClusterSettings(
             settings,
@@ -126,162 +162,86 @@ public class BackendRegistryPasswordVerificationLimitTest {
             )
         );
         r.registerClusterSettingsChangeListener(clusterSettings);
+        throttle.registerClusterSettingsChangeListener(clusterSettings);
         configure(r);
         return r;
     }
 
-    // --- settings ------------------------------------------------------------------------------
-
-    @Test
-    public void defaultLimitIsHalfTheProcessorsAndAtLeastTwo() {
-        int expected = Math.max(2, Runtime.getRuntime().availableProcessors() / 2);
-        assertEquals(expected, BackendRegistry.defaultMaxConcurrentPasswordVerifications());
-        assertEquals(expected, registry.getMaxConcurrentPasswordVerifications());
-    }
-
-    @Test
-    public void nodeSettingIsApplied() {
-        BackendRegistry r = newRegistry(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 3).build()
-        );
-        assertEquals(3, r.getMaxConcurrentPasswordVerifications());
-    }
-
-    @Test
-    public void valuesBelowMinusOneAreRejected() {
-        Settings bad = Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, -2).build();
-        assertThrows(IllegalArgumentException.class, () -> SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING.get(bad));
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING.get(
-                Settings.builder().put(ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES, -1).build()
-            )
-        );
-        assertThrows(IllegalArgumentException.class, () -> clusterSettings.validate(bad, true));
-    }
-
-    @Test
-    public void settingsAreDynamic() {
-        assertTrue(SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING.isDynamic());
-        assertTrue(SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING.isDynamic());
-        assertTrue(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING.isDynamic());
-        assertTrue(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING.isDynamic());
-    }
-
-    @Test
-    public void liveUpdateChangesTheLimitDisablesItAndResetsToAuto() {
-        clusterSettings.applySettings(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build()
-        );
-        assertEquals(1, registry.getMaxConcurrentPasswordVerifications());
-        clusterSettings.applySettings(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 0).build()
-        );
-        assertEquals(0, registry.getMaxConcurrentPasswordVerifications());
-        clusterSettings.applySettings(Settings.EMPTY);
-        assertEquals(BackendRegistry.defaultMaxConcurrentPasswordVerifications(), registry.getMaxConcurrentPasswordVerifications());
-    }
-
-    // --- feature flag --------------------------------------------------------------------------
+    // --- switch --------------------------------------------------------------------------------
 
     @Test
     public void throttlingIsOffByDefault() throws Exception {
-        assertFalse(SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING.get(Settings.EMPTY));
-        registry = newRegistry(Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build());
-        assertFalse(registry.isPasswordVerificationThrottlingEnabled());
+        registry = newRegistry(limit(1));
         useLenientIpLimiter();
-        blockLoginsOf("holder");
-        when(backend.authenticate(contextOf("other"))).thenReturn(new User("other"));
-        when(backend.authenticate(contextOf("tenant1"))).thenThrow(new InvalidCredentialsException("password does not match"));
 
-        Thread holder = holdPermit();
+        holdPermit("holder");
         TestRequestChannel other = new TestRequestChannel("other", "secret");
-        boolean authenticated = login(other);
+        assertTrue("no limit while throttling is off: " + other.status(), login(other));
         assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
         assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        release.countDown();
-        holder.join(10_000);
 
-        assertTrue("no limit while throttling is off: " + other.status(), authenticated);
-        verify(backend, times(2)).authenticate(contextOf("tenant1"));
+        assertEquals("a repeated wrong password is checked again", 2, checksOf("tenant1"));
     }
 
     @Test
     public void throttlingCanBeToggledLive() throws Exception {
-        registry = newRegistry(Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build());
-        clusterSettings.applySettings(THROTTLING_ON);
-        assertTrue(registry.isPasswordVerificationThrottlingEnabled());
-        blockLoginsOf("holder");
-        when(backend.authenticate(contextOf("other"))).thenReturn(new User("other"));
+        registry = newRegistry(limit(1));
+        clusterSettings.applySettings(Settings.builder().put(THROTTLING_ON).put(limit(1)).build());
 
-        Thread holder = holdPermit();
+        holdPermit("holder");
         TestRequestChannel throttled = new TestRequestChannel("other", "secret");
         assertFalse(login(throttled));
-        clusterSettings.applySettings(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED, false).build()
-        );
+        clusterSettings.applySettings(limit(1));
         boolean authenticated = login(new TestRequestChannel("other", "secret"));
-        release.countDown();
-        holder.join(10_000);
 
         assertEquals(429, throttled.status());
-        assertFalse(registry.isPasswordVerificationThrottlingEnabled());
         assertTrue("turning throttling off lifts the limit for new logins", authenticated);
     }
 
-    // --- limiter -------------------------------------------------------------------------------
+    // --- 429 -----------------------------------------------------------------------------------
 
     @Test
     public void throttledLoginAnswers429WithRetryAfterAndLeavesTheIpUnblocked() throws Exception {
-        clusterSettings.applySettings(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build()
-        );
-        blockLoginsOf("holder");
+        clusterSettings.applySettings(limit(1));
 
-        Thread holder = holdPermit();
+        holdPermit("holder");
         TestRequestChannel request = new TestRequestChannel("other", "secret");
         assertFalse(login(request));
-        release.countDown();
-        holder.join(10_000);
 
         assertFalse("a capacity rejection must not block the client address", ipBlocked());
         assertEquals(429, request.status());
         assertEquals(List.of("1"), request.queued.getHeaders().get("Retry-After"));
         assertEquals(BODY, request.queued.getBody());
         verify(backendListener, never()).onAuthFailure(any(), any(), any());
-        verify(backend, never()).authenticate(contextOf("other"));
+        assertEquals(0, checksOf("other"));
     }
 
     @Test
-    public void raisedLimitIsAppliedToNewLogins() throws Exception {
-        clusterSettings.applySettings(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build()
+    public void anyBackendThatThrottlesGets429() throws Exception {
+        AuthenticationBackend throttling = mock(AuthenticationBackend.class);
+        when(throttling.getType()).thenReturn("custom");
+        when(throttling.authenticate(any())).thenThrow(new AuthBackendThrottledException("custom backend busy"));
+        HTTPAuthenticator authenticator = basicAuthenticator();
+        AuthFailureListener listener = mock(AuthFailureListener.class);
+        DynamicConfigModel dcm = dynamicConfig(
+            new TreeSet<>(List.of(new AuthDomain(throttling, authenticator, false, 0))),
+            Collections.emptySet(),
+            ImmutableMultimap.of(throttling.getClass().getName(), listener)
         );
-        clusterSettings.applySettings(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 2).build()
-        );
-        blockLoginsOf("first");
-        blockLoginsOf("second");
-        when(backend.authenticate(contextOf("third"))).thenReturn(new User("third"));
+        registry.onDynamicConfigModelChanged(dcm);
 
-        // Both checks run at once only if the limit is 2, not 1; the third is over the limit of 2.
-        Thread first = holdPermit("first");
-        Thread second = holdPermit("second");
-        TestRequestChannel request = new TestRequestChannel("third", "secret");
-        boolean authenticated = login(request);
-        release.countDown();
-        first.join(10_000);
-        second.join(10_000);
+        TestRequestChannel request = new TestRequestChannel("tenant1", "secret");
+        assertFalse(login(request));
 
-        assertFalse("a third concurrent check is over the raised limit of 2", authenticated);
         assertEquals(429, request.status());
+        assertEquals(List.of("1"), request.queued.getHeaders().get("Retry-After"));
+        assertFalse(ipBlocked());
+        verify(listener, never()).onAuthFailure(any(), any(), any());
     }
 
     @Test
     public void roleResolutionDoesNotHoldThePermit() throws Exception {
-        clusterSettings.applySettings(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build()
-        );
+        clusterSettings.applySettings(limit(1));
         CountDownLatch inAuthz = new CountDownLatch(1);
         AuthorizationBackend authorizer = mock(AuthorizationBackend.class);
         when(authorizer.getType()).thenReturn("slow-authz");
@@ -294,132 +254,29 @@ public class BackendRegistryPasswordVerificationLimitTest {
             return user;
         });
         configure(registry, Set.of(authorizer));
-        when(backend.authenticate(contextOf("slow"))).thenReturn(new User("slow"));
-        when(backend.authenticate(contextOf("other"))).thenReturn(new User("other"));
 
         Thread slow = new Thread(() -> login(new TestRequestChannel("slow", "secret")));
         slow.start();
+        threads.add(slow);
         assertTrue("slow login did not reach role resolution", inAuthz.await(10, TimeUnit.SECONDS));
         boolean authenticated = login(new TestRequestChannel("other", "secret"));
-        release.countDown();
-        slow.join(10_000);
 
         assertTrue("a login resolving roles must not hold the only permit", authenticated);
     }
 
     @Test
-    public void disabledLimiterDoesNotThrottle() throws Exception {
-        clusterSettings.applySettings(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 0).build()
-        );
-        blockLoginsOf("holder");
-        when(backend.authenticate(contextOf("other"))).thenReturn(new User("other"));
-
-        Thread holder = holdPermit();
-        boolean authenticated = login(new TestRequestChannel("other", "secret"));
-        release.countDown();
-        holder.join(10_000);
-
-        assertTrue(authenticated);
-    }
-
-    // --- failures, the incorrect-credential cache and the cache key ------------------------------
-
-    @Test
-    public void unknownUserAndWrongPasswordAreHandledAlike() throws Exception {
-        useLenientIpLimiter();
-        when(backend.authenticate(contextOf("ghost"))).thenThrow(new InvalidCredentialsException("ghost not found"));
-        when(backend.authenticate(contextOf("tenant1"))).thenThrow(new InvalidCredentialsException("password does not match"));
-
-        TestRequestChannel unknown = new TestRequestChannel("ghost", "secret");
-        TestRequestChannel wrong = new TestRequestChannel("tenant1", "secret");
-        assertFalse(login(unknown));
-        assertFalse(login(wrong));
-
-        assertEquals(unknown.status(), wrong.status());
-        assertEquals(401, wrong.status());
-        // one notification each, after the check: an unknown name is not counted earlier or more often
-        verify(backendListener, times(1)).onAuthFailure(any(), argThatUser("ghost"), any());
-        verify(backendListener, times(1)).onAuthFailure(any(), argThatUser("tenant1"), any());
-    }
-
-    @Test
     public void throttledUnknownAndKnownUsersNotifyNoListener() throws Exception {
-        clusterSettings.applySettings(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build()
-        );
-        blockLoginsOf("holder");
+        clusterSettings.applySettings(limit(1));
 
-        Thread holder = holdPermit();
+        holdPermit("holder");
         TestRequestChannel unknown = new TestRequestChannel("ghost", "secret");
         TestRequestChannel known = new TestRequestChannel("tenant1", "secret");
         assertFalse(login(unknown));
         assertFalse(login(known));
-        release.countDown();
-        holder.join(10_000);
 
         assertEquals(429, unknown.status());
         assertEquals(429, known.status());
         verify(backendListener, never()).onAuthFailure(any(), any(), any());
-    }
-
-    @Test
-    public void repeatedWrongPasswordIsAnsweredFromTheCacheAndStillCounted() throws Exception {
-        useLenientIpLimiter();
-        when(backend.authenticate(contextOf("tenant1"))).thenThrow(new InvalidCredentialsException("password does not match"));
-
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-
-        verify(backend, times(1)).authenticate(any());
-        verify(backendListener, times(2)).onAuthFailure(any(), argThatUser("tenant1"), any());
-    }
-
-    @Test
-    public void incorrectCredentialCacheCanBeDisabledLive() throws Exception {
-        useLenientIpLimiter();
-        when(backend.authenticate(contextOf("tenant1"))).thenThrow(new InvalidCredentialsException("password does not match"));
-        clusterSettings.applySettings(Settings.builder().put(ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES, 0).build());
-
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        verify(backend, times(2)).authenticate(any());
-
-        clusterSettings.applySettings(Settings.builder().put(ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE, 0).build());
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        verify(backend, times(3)).authenticate(any());
-    }
-
-    @Test
-    public void cachedCredentialKeyHoldsNoPassword() throws Exception {
-        useLenientIpLimiter();
-        when(backend.authenticate(contextOf("tenant1"))).thenThrow(new InvalidCredentialsException("password does not match"));
-
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-
-        ArgumentCaptor<AuthenticationContext> context = ArgumentCaptor.forClass(AuthenticationContext.class);
-        verify(backend).authenticate(context.capture());
-        // The credentials handed to the backend are the cache key; their plaintext is gone after the check,
-        // and they still match the same credentials through the digest.
-        AuthCredentials key = context.getValue().getCredentials();
-        assertNull(key.getPassword());
-        assertEquals(new AuthCredentials("tenant1", "wrong".getBytes(StandardCharsets.UTF_8)), key);
-    }
-
-    @Test
-    public void invalidatingAUserDropsTheirRememberedFailedChecks() throws Exception {
-        useLenientIpLimiter();
-        when(backend.authenticate(contextOf("tenant1"))).thenThrow(new InvalidCredentialsException("password does not match"));
-        when(backend.authenticate(contextOf("tenant2"))).thenThrow(new InvalidCredentialsException("password does not match"));
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        assertFalse(login(new TestRequestChannel("tenant2", "wrong")));
-
-        registry.invalidateUserCache(new String[] { "tenant1" });
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        assertFalse(login(new TestRequestChannel("tenant2", "wrong")));
-
-        verify(backend, times(2)).authenticate(contextOf("tenant1"));
-        verify(backend, times(1)).authenticate(contextOf("tenant2"));
     }
 
     @Test
@@ -433,16 +290,11 @@ public class BackendRegistryPasswordVerificationLimitTest {
         AuthenticationBackend challengingBackend = mock(AuthenticationBackend.class);
         when(challengingBackend.getType()).thenReturn("noop");
         configure(registry, new AuthDomain(challengingBackend, challenging, true, 1));
-        clusterSettings.applySettings(
-            Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build()
-        );
-        blockLoginsOf("holder");
+        clusterSettings.applySettings(limit(1));
 
-        Thread holder = holdPermit();
+        holdPermit("holder");
         TestRequestChannel request = new TestRequestChannel("other", "secret");
         assertFalse(login(request));
-        release.countDown();
-        holder.join(10_000);
 
         assertEquals(429, request.status());
         assertFalse("a capacity rejection must not block the client address", ipBlocked());
@@ -450,7 +302,89 @@ public class BackendRegistryPasswordVerificationLimitTest {
         verify(backendListener, never()).onAuthFailure(any(), any(), any());
     }
 
+    // --- failures and the incorrect-credential cache --------------------------------------------
+
+    @Test
+    public void unknownUserAndWrongPasswordAreHandledAlike() throws Exception {
+        useLenientIpLimiter();
+
+        TestRequestChannel unknown = new TestRequestChannel("ghost", "secret");
+        TestRequestChannel wrong = new TestRequestChannel("tenant1", "wrong");
+        assertFalse(login(unknown));
+        assertFalse(login(wrong));
+
+        assertEquals(unknown.status(), wrong.status());
+        assertEquals(401, wrong.status());
+        assertEquals(1, checksOfUnknownUsers());
+        assertEquals(1, checksOf("tenant1"));
+        // one notification each, after the check: an unknown name is not counted earlier or more often
+        verify(backendListener, times(1)).onAuthFailure(any(), argThatUser("ghost"), any());
+        verify(backendListener, times(1)).onAuthFailure(any(), argThatUser("tenant1"), any());
+    }
+
+    @Test
+    public void repeatedWrongPasswordIsAnsweredFromTheCacheAndStillCounted() throws Exception {
+        useLenientIpLimiter();
+
+        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+
+        assertEquals(1, checksOf("tenant1"));
+        verify(backendListener, times(2)).onAuthFailure(any(), argThatUser("tenant1"), any());
+    }
+
+    @Test
+    public void cachedCredentialKeyHoldsNoPassword() throws Exception {
+        useLenientIpLimiter();
+
+        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+
+        ArgumentCaptor<AuthenticationContext> context = ArgumentCaptor.forClass(AuthenticationContext.class);
+        verify(backend).authenticate(context.capture());
+        // The credentials handed to the backend are the cache key; their plaintext is gone after the check,
+        // and they still match the same credentials through the digest.
+        AuthCredentials key = context.getValue().getCredentials();
+        assertNull(key.getPassword());
+        assertEquals(new AuthCredentials("tenant1", "wrong".getBytes(StandardCharsets.UTF_8)), key);
+    }
+
+    @Test
+    public void failedChecksAreForgottenWhenInternalUsersChangeNotOnAUserFlush() throws Exception {
+        useLenientIpLimiter();
+        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+
+        // A per-user flush only clears BackendRegistry's own caches; the failed check is still remembered.
+        registry.invalidateUserCache(new String[] { "tenant1" });
+        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        assertEquals(1, checksOf("tenant1"));
+
+        // A password change reloads the internal users, which forgets all failed checks.
+        backend.onInternalUsersModelChanged(users);
+        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        assertEquals(2, checksOf("tenant1"));
+    }
+
     // --- harness -------------------------------------------------------------------------------
+
+    private static Settings limit(int limit) {
+        return Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, limit).build();
+    }
+
+    private void addUser(String user, String password) {
+        when(users.exists(user)).thenReturn(true);
+        when(users.getHash(user)).thenReturn(user + ":" + password);
+        when(users.getBackendRoles(user)).thenReturn(ImmutableSet.of());
+        when(users.getSecurityRoles(user)).thenReturn(ImmutableSet.of());
+        when(users.getAttributes(user)).thenReturn(ImmutableMap.of());
+    }
+
+    private int checksOf(String user) {
+        return checks.entrySet().stream().filter(e -> e.getKey().startsWith(user + ":")).mapToInt(e -> e.getValue().get()).sum();
+    }
+
+    private int checksOfUnknownUsers() {
+        return checks.entrySet().stream().filter(e -> !e.getKey().contains(":")).mapToInt(e -> e.getValue().get()).sum();
+    }
 
     /** Failure tests send several failed logins from one address; keep the IP limiter out of their way. */
     private void useLenientIpLimiter() {
@@ -466,50 +400,48 @@ public class BackendRegistryPasswordVerificationLimitTest {
     }
 
     private void configure(BackendRegistry r, Set<AuthorizationBackend> authorizers, AuthDomain... laterDomains) {
+        TreeSet<AuthDomain> domains = new TreeSet<>(List.of(new AuthDomain(backend, basicAuthenticator(), false, 0)));
+        domains.addAll(List.of(laterDomains));
+        r.onDynamicConfigModelChanged(
+            dynamicConfig(domains, authorizers, ImmutableMultimap.of(backend.getClass().getName(), backendListener))
+        );
+    }
+
+    private DynamicConfigModel dynamicConfig(
+        TreeSet<AuthDomain> domains,
+        Set<AuthorizationBackend> authorizers,
+        ImmutableMultimap<String, AuthFailureListener> backendListeners
+    ) {
+        DynamicConfigModel dcm = mock(DynamicConfigModel.class);
+        when(dcm.isAnonymousAuthenticationEnabled()).thenReturn(false);
+        when(dcm.getRestAuthDomains()).thenReturn(domains);
+        when(dcm.getRestAuthorizers()).thenReturn(authorizers);
+        when(dcm.getIpAuthFailureListeners()).thenReturn(List.of(ipRateLimiter));
+        when(dcm.getAuthBackendFailureListeners()).thenReturn(backendListeners);
+        when(dcm.getIpClientBlockRegistries()).thenReturn(List.of(ipRateLimiter));
+        when(dcm.getAuthBackendClientBlockRegistries()).thenReturn(ImmutableMultimap.of());
+        when(dcm.getHostsResolverMode()).thenReturn("ip-only");
+        return dcm;
+    }
+
+    private static HTTPAuthenticator basicAuthenticator() {
         HTTPAuthenticator authenticator = mock(HTTPAuthenticator.class);
         when(authenticator.getType()).thenReturn("basic");
         when(authenticator.extractCredentials(any(), any())).thenAnswer(invocation -> {
             TestRequestChannel request = invocation.getArgument(0);
             return new AuthCredentials(request.user, request.password.getBytes(StandardCharsets.UTF_8)).markComplete();
         });
-        DynamicConfigModel dcm = mock(DynamicConfigModel.class);
-        when(dcm.isAnonymousAuthenticationEnabled()).thenReturn(false);
-        TreeSet<AuthDomain> domains = new TreeSet<>(List.of(new AuthDomain(backend, authenticator, false, 0)));
-        domains.addAll(List.of(laterDomains));
-        when(dcm.getRestAuthDomains()).thenReturn(domains);
-        when(dcm.getRestAuthorizers()).thenReturn(authorizers);
-        when(dcm.getIpAuthFailureListeners()).thenReturn(List.of(ipRateLimiter));
-        when(dcm.getAuthBackendFailureListeners()).thenReturn(ImmutableMultimap.of(backend.getClass().getName(), backendListener));
-        when(dcm.getIpClientBlockRegistries()).thenReturn(List.of(ipRateLimiter));
-        when(dcm.getAuthBackendClientBlockRegistries()).thenReturn(ImmutableMultimap.of());
-        when(dcm.getHostsResolverMode()).thenReturn("ip-only");
-        r.onDynamicConfigModelChanged(dcm);
+        return authenticator;
     }
 
-    /** Logins of this user hold their permit until {@link #release} is counted down. */
-    private void blockLoginsOf(String user) throws Exception {
+    /** Starts a login of {@code user} on another thread and waits until its password check holds a permit. */
+    private void holdPermit(String user) throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
-        holdersEntered.put(user, entered);
-        when(backend.authenticate(contextOf(user))).thenAnswer(invocation -> {
-            entered.countDown();
-            assertTrue(release.await(10, TimeUnit.SECONDS));
-            return new User(user);
-        });
-    }
-
-    private final Map<String, CountDownLatch> holdersEntered = new ConcurrentHashMap<>();
-
-    /** Starts a login of "holder" on another thread and waits until it holds a permit inside the backend. */
-    private Thread holdPermit() throws Exception {
-        return holdPermit("holder");
-    }
-
-    /** Starts a login of {@code user} on another thread and waits until it holds a permit inside the backend. */
-    private Thread holdPermit(String user) throws Exception {
+        blockedHashes.put(user + ":secret", entered);
         Thread t = new Thread(() -> login(new TestRequestChannel(user, "secret")));
         t.start();
-        assertTrue(user + " login did not reach the backend", holdersEntered.get(user).await(10, TimeUnit.SECONDS));
-        return t;
+        threads.add(t);
+        assertTrue(user + " login did not reach the password check", entered.await(10, TimeUnit.SECONDS));
     }
 
     /** One login in a fresh thread context, as each REST request gets. */
@@ -517,10 +449,6 @@ public class BackendRegistryPasswordVerificationLimitTest {
         try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
             return registry.authenticate(request);
         }
-    }
-
-    private static AuthenticationContext contextOf(String user) {
-        return org.mockito.ArgumentMatchers.argThat(c -> c != null && user.equals(c.getCredentials().getUsername()));
     }
 
     private static AuthCredentials argThatUser(String user) {

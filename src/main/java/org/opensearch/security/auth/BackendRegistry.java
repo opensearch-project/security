@@ -38,7 +38,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.concurrent.Callable;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -61,7 +60,6 @@ import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auth.blocking.ClientBlockRegistry;
-import org.opensearch.security.auth.internal.InternalAuthenticationBackend;
 import org.opensearch.security.auth.internal.NoOpAuthenticationBackend;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
@@ -115,10 +113,6 @@ public class BackendRegistry {
     private final ClusterInfoHolder clusterInfoHolder;
     private int ttlInMin;
     private Cache<AuthCredentials, User> userCache; // rest standard
-    private volatile boolean passwordVerificationThrottlingEnabled; // gates the limit and the incorrect-credential cache
-    private volatile Cache<AuthCredentials, Boolean> incorrectCredentialCache;
-    private volatile Semaphore passwordVerificationPermits; // null when the limit is off
-    private volatile int maxConcurrentPasswordVerifications;
     private final AtomicLong throttledSinceLastLog = new AtomicLong();
     private final AtomicLong nextThrottleLogNanos = new AtomicLong(System.nanoTime());
     private Cache<String, User> restImpersonationCache; // used for rest impersonation
@@ -163,75 +157,19 @@ public class BackendRegistry {
             ttlInMin = newTtlInMin;
             createCaches();
         });
-        clusterSettings.addSettingsUpdateConsumer(
-            SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING,
-            this::setPasswordVerificationThrottlingEnabled
-        );
-        clusterSettings.addSettingsUpdateConsumer(
-            SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING,
-            this::setMaxConcurrentPasswordVerifications
-        );
-        clusterSettings.addSettingsUpdateConsumer(
-            SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING,
-            SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING,
-            this::setIncorrectCredentialCache
-        );
     }
 
-    void setPasswordVerificationThrottlingEnabled(final boolean enabled) {
-        this.passwordVerificationThrottlingEnabled = enabled;
-        log.info("Password verification throttling {}", enabled ? "enabled" : "disabled");
-    }
-
-    boolean isPasswordVerificationThrottlingEnabled() {
-        return passwordVerificationThrottlingEnabled;
-    }
-
-    void setMaxConcurrentPasswordVerifications(final int configured) {
-        final int permits = configured == ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_AUTO
-            ? defaultMaxConcurrentPasswordVerifications()
-            : configured;
-        // A check in flight releases the semaphore it acquired, so replacing the semaphore leaks no permit.
-        this.passwordVerificationPermits = permits > ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_DISABLED
-            ? new Semaphore(permits)
-            : null;
-        this.maxConcurrentPasswordVerifications = permits;
-        if (permits > ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_DISABLED) {
-            log.info("Concurrent password verification limit set to {}", permits);
-        } else {
-            log.info("Concurrent password verification limit disabled");
-        }
-    }
-
-    static int defaultMaxConcurrentPasswordVerifications() {
-        return Math.max(2, Runtime.getRuntime().availableProcessors() / 2);
-    }
-
-    void setIncorrectCredentialCache(final int ttlMinutes, final int maxSize) {
-        // A TTL or size of 0 makes Guava keep no entry, which turns the cache off.
-        this.incorrectCredentialCache = CacheBuilder.newBuilder()
-            .expireAfterWrite(ttlMinutes, TimeUnit.MINUTES)
-            .maximumSize(maxSize)
-            .build();
-        log.info("Incorrect-credential cache set to ttl {} minutes, max size {}", ttlMinutes, maxSize);
-    }
-
-    int getMaxConcurrentPasswordVerifications() {
-        return maxConcurrentPasswordVerifications;
-    }
-
-    private void logThrottled(final String username, final Object remoteAddress) {
+    private void logThrottled(final String username, final Object remoteAddress, final String reason) {
         throttledSinceLastLog.incrementAndGet();
         final long now = System.nanoTime();
         final long next = nextThrottleLogNanos.get();
         if (now - next >= 0 && nextThrottleLogNanos.compareAndSet(next, now + THROTTLE_LOG_INTERVAL_NANOS)) {
             log.warn(
-                "Authentication throttled by the concurrent password verification limit for {} from {} "
-                    + "({} throttled since last report, limit {})",
+                "Authentication throttled for {} from {} ({} throttled since last report): {}",
                 username,
                 remoteAddress,
                 throttledSinceLastLog.getAndSet(0),
-                maxConcurrentPasswordVerifications
+                reason
             );
         }
     }
@@ -260,12 +198,6 @@ public class BackendRegistry {
         this.injectedUserEnabled = opensearchSettings.getAsBoolean(ConfigConstants.SECURITY_UNSUPPORTED_INJECT_USER_ENABLED, false);
         initialized = this.injectedUserEnabled;
 
-        setPasswordVerificationThrottlingEnabled(SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING.get(settings));
-        setMaxConcurrentPasswordVerifications(SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING.get(settings));
-        setIncorrectCredentialCache(
-            SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING.get(settings),
-            SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING.get(settings)
-        );
         createCaches();
     }
 
@@ -279,7 +211,6 @@ public class BackendRegistry {
 
     public void invalidateCache() {
         userCache.invalidateAll();
-        incorrectCredentialCache.invalidateAll();
         restImpersonationCache.invalidateAll();
         restRoleCache.invalidateAll();
     }
@@ -298,10 +229,6 @@ public class BackendRegistry {
             .stream()
             .filter(authCreds -> usernamesAsSet.contains(authCreds.getUsername()))
             .forEach(userCache::invalidate);
-
-        // Drop remembered failed checks too, so a user whose password was just set can log in at once.
-        final Cache<AuthCredentials, Boolean> incorrect = incorrectCredentialCache;
-        incorrect.asMap().keySet().removeIf(authCreds -> usernamesAsSet.contains(authCreds.getUsername()));
 
         // Invalidate entries in the restImpersonationCache directly since it uses the username as the key.
         restImpersonationCache.invalidateAll(usernamesAsSet);
@@ -572,7 +499,7 @@ public class BackendRegistry {
                 }
                 // Stop here. A later domain would answer its own 401 or challenge, and notify the failure
                 // listeners. A capacity rejection must not count against the client address or the user.
-                logThrottled(ac != null ? ac.getUsername() : null, remoteAddress);
+                logThrottled(ac != null ? ac.getUsername() : null, remoteAddress, throttled.getMessage());
                 // 429 + Retry-After: the request was not executed and is safe to retry.
                 request.queueForSending(
                     new SecurityResponse(
@@ -925,8 +852,8 @@ public class BackendRegistry {
      * no auditlog, does also authz for all authorizers
      *
      * @return null if user cannot b authenticated
-     * @throws AuthBackendThrottledException if the concurrent password verification limit is reached;
-     *         this is not an authentication failure and the caller answers 429
+     * @throws AuthBackendThrottledException if the backend cannot run the check now, for example because the limit on
+     *         concurrent password verifications is reached; this is not an authentication failure and the caller answers 429
      */
     private User authcz(
         final Cache<AuthCredentials, User> cache,
@@ -950,36 +877,9 @@ public class BackendRegistry {
                 return authBackend.authenticate(context);
             }
 
-            // The limit and the incorrect-credential cache apply only while throttling is enabled.
-            final boolean throttling = passwordVerificationThrottlingEnabled && authBackend instanceof InternalAuthenticationBackend;
-
-            // Incorrect-credential cache: reject immediately if these exact credentials recently failed.
-            // Guarded by `authBackend instanceof InternalAuthenticationBackend` for symmetry
-            // with the cache-put path: only InternalAuthenticationBackend throws
-            // InvalidCredentialsException (and therefore is the only backend that can
-            // populate this cache). Reading it for other backends (LDAP, SAML, Kerberos)
-            // would incorrectly reject users who exist there but not in internal_users.
-            final Cache<AuthCredentials, Boolean> incorrect = incorrectCredentialCache;
-            if (throttling && incorrect.getIfPresent(ac) != null) {
-                if (log.isDebugEnabled()) {
-                    log.debug("Credentials for user {} found in incorrect-credential cache, rejecting", ac.getUsername());
-                }
-                return null;
-            }
-
-            // Success cache hit: return without taking a verification permit
-            User cachedUser = cache.getIfPresent(ac);
-            if (cachedUser != null) {
-                return cachedUser;
-            }
-
-            // Delegate to the Guava cache to authenticate. The verification permit is
-            // acquired INSIDE the Callable so only the thread actually verifying the password
-            // holds a permit (Guava's cache-loading deduplication blocks concurrent
-            // callers on the same key — acquiring before cache.get() would waste
-            // permits on those waiting threads). It is also only applied to
-            // backends that verify a password hash (InternalAuthenticationBackend);
-            // LDAP, SAML, Kerberos etc. are not throttled.
+            // A backend that limits its own work (the internal backend limits concurrent password checks) does so
+            // inside the Callable, so only the thread that runs the check takes a permit: Guava's cache-loading
+            // deduplication makes concurrent callers with the same key wait for that one load.
             try {
                 return cache.get(ac, new Callable<User>() {
                     @Override
@@ -991,32 +891,7 @@ public class BackendRegistry {
                                 authBackend.getType()
                             );
                         }
-                        final Semaphore semaphore = passwordVerificationPermits;
-                        final boolean shouldAcquire = (throttling && semaphore != null);
-                        if (shouldAcquire && !semaphore.tryAcquire()) {
-                            log.debug("Concurrent password verification limit reached, rejecting auth for user {}", ac.getUsername());
-                            throw new AuthBackendThrottledException("Concurrent password verification limit reached");
-                        }
-                        // Narrow catch: only wrap authenticate(). authz() exceptions
-                        // (e.g. "role not found") must NOT poison the incorrect-credential cache.
-                        final User authenticatedUser;
-                        try {
-                            authenticatedUser = authBackend.authenticate(context);
-                        } catch (InvalidCredentialsException e) {
-                            // Definitive credential failure (wrong user / wrong password /
-                            // empty password) thrown only by InternalAuthenticationBackend.
-                            // Transient errors (e.g. "not configured" during startup/reload)
-                            // keep throwing plain OpenSearchSecurityException and are NOT cached.
-                            if (throttling) {
-                                incorrect.put(ac, Boolean.TRUE);
-                            }
-                            throw e;
-                        } finally {
-                            // The permit bounds the password check only; role resolution below runs without it.
-                            if (shouldAcquire) {
-                                semaphore.release();
-                            }
-                        }
+                        final User authenticatedUser = authBackend.authenticate(context);
                         return authz(context, authenticatedUser, roleCache, authorizers);
                     }
                 });

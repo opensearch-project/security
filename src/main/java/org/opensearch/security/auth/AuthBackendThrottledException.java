@@ -9,8 +9,9 @@
 package org.opensearch.security.auth;
 
 /**
- * Thrown by BackendRegistry.authcz() when the limit on concurrent password
- * verifications rejects an authentication attempt.
+ * Thrown by an authentication backend that cannot run a check now, for example
+ * when the internal backend's limit on concurrent password verifications
+ * rejects an authentication attempt.
  *
  * <p>Callers MUST differentiate this from authentication failure so that:
  * <ul>
@@ -30,7 +31,7 @@ public class AuthBackendThrottledException extends RuntimeException {
 
     /**
      * Flow-control exception thrown under high load for semaphore-saturation
-     * signaling. The throw site is always the same (BackendRegistry.authcz()),
+     * signaling. The throw site is always the same (PasswordVerificationThrottle),
      * so the stack trace adds no diagnostic value while adding measurable
      * CPU/GC cost when the system is already under stress. Suppress it.
      *

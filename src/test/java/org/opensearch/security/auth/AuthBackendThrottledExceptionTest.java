@@ -34,7 +34,7 @@ public class AuthBackendThrottledExceptionTest {
     @Test
     public void stackTraceIsSuppressed() {
         // Critical perf optimization: under saturation we throw this from a single,
-        // well-known site (BackendRegistry.authcz) so the stack trace adds zero
+        // well-known site (PasswordVerificationThrottle) so the stack trace adds zero
         // diagnostic value while costing CPU/GC. fillInStackTrace() returns `this`
         // -> the throwable retains an empty stack-trace array.
         AuthBackendThrottledException ex = new AuthBackendThrottledException("x");

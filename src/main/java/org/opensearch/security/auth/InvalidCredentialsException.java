@@ -16,8 +16,8 @@ import org.opensearch.OpenSearchSecurityException;
  * mismatch, empty password).
  *
  * <p>Distinct from the generic {@link OpenSearchSecurityException} to let
- * {@link org.opensearch.security.auth.BackendRegistry} populate its negative
- * authentication cache only for definitive credential failures, without
+ * {@link org.opensearch.security.auth.internal.PasswordVerificationThrottle} populate its
+ * incorrect-credential cache only for definitive credential failures, without
  * relying on fragile substring matching on the exception message. Transient
  * backend errors (e.g., "Internal authentication backend not configured"
  * during startup/reload) continue to throw plain OpenSearchSecurityException
