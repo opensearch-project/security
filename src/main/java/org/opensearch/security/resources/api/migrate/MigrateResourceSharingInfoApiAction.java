@@ -62,6 +62,7 @@ import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.resources.ResourceSharingIndexHandler;
 import org.opensearch.security.resources.ResourceVersion;
+import org.opensearch.security.resources.api.share.ShareAction;
 import org.opensearch.security.resources.sharing.CreatedBy;
 import org.opensearch.security.resources.sharing.Recipient;
 import org.opensearch.security.resources.sharing.Recipients;
@@ -189,6 +190,13 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             ? Collections.emptyMap()
             : Utils.toMapOfStrings(defaultAccessNode);
 
+        InheritFrom inheritFrom;
+        try {
+            inheritFrom = InheritFrom.parse(body.get("inherit_from"), resourcePluginInfo);
+        } catch (IllegalArgumentException e) {
+            return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(e.getMessage()));
+        }
+
         // Per-type owner paths. When a provider declares ownerNamePath()/ownerBackendRolesPath()
         // these take precedence over the request-level username_path/backend_roles_path so a
         // single migrate call can attribute owners for multiple types sharing one index.
@@ -298,8 +306,11 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                     // Workspace IDs, if the provider declares a workspaces field (see extractWorkspaces).
                     Set<String> workspaces = Collections.emptySet();
                     if (hitProvider != null) {
-                        if (hitProvider.parentIdField() != null) {
-                            parentId = rec.at("/" + hitProvider.parentIdField().replace(".", "/")).asText(null);
+                        String parentIdPath = inheritFrom != null ? inheritFrom.idPath()
+                            : hitProvider.parentIdField() == null ? null
+                            : hitProvider.parentIdField();
+                        if (parentIdPath != null) {
+                            parentId = rec.at(jsonPointer(parentIdPath)).asText(null);
                             if (parentId != null && parentId.isEmpty()) {
                                 parentId = null;
                             }
@@ -351,7 +362,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 }
             }
 
-            return ValidationResult.success(new ValidationResultArg(sourceIndex, defaultOwner, typeToDefaultAccessLevel, results));
+            return ValidationResult.success(
+                new ValidationResultArg(sourceIndex, defaultOwner, typeToDefaultAccessLevel, inheritFrom, results)
+            );
         }
     }
 
@@ -368,7 +381,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         List<SourceDoc> withOwner = new ArrayList<>();
         List<SourceDoc> inheritingOwner = new ArrayList<>();
         for (SourceDoc doc : sourceInfo.sourceDocs) {
-            (inheritsOwnerFromParent(doc) ? inheritingOwner : withOwner).add(doc);
+            (inheritsFromParent(doc, sourceInfo) ? inheritingOwner : withOwner).add(doc);
         }
 
         // A child of a parent that is not migrated yet would get the default owner for good, because a rerun does not
@@ -377,6 +390,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         try {
             unmigratedParentIndex = unmigratedParentIndex(
                 inheritingOwner,
+                type -> sourceInfo.parentTypeOf(type, resourcePluginInfo),
                 resourcePluginInfo,
                 sourceInfo.sourceIndex,
                 index -> clusterService.state().metadata().hasIndex(ResourceSharingIndexHandler.getSharingIndex(index))
@@ -398,8 +412,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         }
 
         migrateDocs(sourceInfo, withOwner, Collections.emptyMap(), counters);
-        for (List<SourceDoc> round : parentFirstRounds(inheritingOwner, resourcePluginInfo::getParentType)) {
-            migrateDocs(sourceInfo, round, fetchParentRecords(round), counters);
+        Function<String, String> parentTypeOf = type -> sourceInfo.parentTypeOf(type, resourcePluginInfo);
+        for (List<SourceDoc> round : parentFirstRounds(inheritingOwner, parentTypeOf)) {
+            migrateDocs(sourceInfo, round, fetchParentRecords(round, parentTypeOf), counters);
         }
 
         // Record writes force no refresh; one refresh at the end makes the records searchable when migrate answers
@@ -424,13 +439,16 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         );
     }
 
-    /** Whether the document has no owner of its own and declares a parent to take the owner from. */
-    private boolean inheritsOwnerFromParent(SourceDoc doc) {
+    /**
+     * Whether the document takes something from a parent's record: its sharing when the request names
+     * {@code inherit_from}, else its owner when it has none of its own and its type declares a parent.
+     */
+    private boolean inheritsFromParent(SourceDoc doc, ValidationResultArg sourceInfo) {
         return doc.type != null
             && !doc.type.isEmpty()
             && doc.parentId != null
-            && !hasOwnOwner(doc)
-            && resourcePluginInfo.getParentType(doc.type) != null;
+            && sourceInfo.parentTypeOf(doc.type, resourcePluginInfo) != null
+            && (sourceInfo.inheritFrom() != null || !hasOwnOwner(doc));
     }
 
     private static boolean hasOwnOwner(SourceDoc doc) {
@@ -446,12 +464,13 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
      */
     static String unmigratedParentIndex(
         List<SourceDoc> docs,
+        Function<String, String> parentTypeOf,
         ResourcePluginInfo resourcePluginInfo,
         String sourceIndex,
         Predicate<String> hasSharingIndex
     ) {
         for (String type : docs.stream().map(doc -> doc.type).collect(Collectors.toCollection(LinkedHashSet::new))) {
-            String parentType = resourcePluginInfo.getParentType(type);
+            String parentType = parentTypeOf.apply(type);
             String parentIndex = resourcePluginInfo.indexByType(parentType);
             if (parentIndex == null) {
                 throw new IllegalStateException("Parent type [" + parentType + "] of resource type [" + type + "] has no registered index");
@@ -502,10 +521,11 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
      * Reads the sharing records of the parents of {@code docs}, keyed by parent type and then parent id. A parent with no
      * record is absent from the result.
      */
-    private Map<String, Map<String, ResourceSharing>> fetchParentRecords(List<SourceDoc> docs) throws IOException {
+    private Map<String, Map<String, ResourceSharing>> fetchParentRecords(List<SourceDoc> docs, Function<String, String> parentTypeOf)
+        throws IOException {
         Map<String, Set<String>> parentIdsByType = new HashMap<>();
         for (SourceDoc doc : docs) {
-            String parentType = resourcePluginInfo.getParentType(doc.type);
+            String parentType = parentTypeOf.apply(doc.type);
             parentIdsByType.computeIfAbsent(parentType, t -> new HashSet<>()).add(doc.parentId);
         }
         Map<String, Map<String, ResourceSharing>> parentRecords = new HashMap<>();
@@ -568,9 +588,10 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 // 3) build CreatedBy, from the document, else from the parent's record, else the default owner
                 CreatedBy createdBy;
                 String tenant = null;
-                ResourceSharing parentRecord = provider.parentType() == null
+                String parentType = sourceInfo.parentTypeOf(type, resourcePluginInfo);
+                ResourceSharing parentRecord = parentType == null
                     ? null
-                    : parentRecords.getOrDefault(provider.parentType(), Collections.emptyMap()).get(doc.parentId);
+                    : parentRecords.getOrDefault(parentType, Collections.emptyMap()).get(doc.parentId);
                 boolean ownerFromParent = !hasOwnOwner(doc) && parentRecord != null;
                 if (hasOwnOwner(doc)) {
                     createdBy = new CreatedBy(doc.username);
@@ -596,7 +617,17 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                         accessLevel = resourcePluginInfo.getDefaultAccessLevel(doc.type);
                     }
                     Recipients recipients = new Recipients(Map.of(Recipient.BACKEND_ROLES, new HashSet<>(backendRoles)));
-                    shareWith = new ShareWith(Map.of(accessLevel, recipients));
+                    shareWith = new ShareWith(new HashMap<>(Map.of(accessLevel, recipients)));
+                }
+                // inherit_from stores no parent link, so the parent's sharing is copied onto the record
+                if (sourceInfo.inheritFrom() != null && parentRecord != null && parentRecord.getShareWith() != null) {
+                    ShareWith inherited = inheritedShareWith(
+                        parentRecord.getShareWith(),
+                        sourceInfo.inheritFrom().accessLevels(),
+                        type,
+                        resourcePluginInfo
+                    );
+                    shareWith = inherited.add(shareWith);
                 }
 
                 // 5) index the new record
@@ -650,7 +681,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                     .tenant(tenant)
                     .shareWith(shareWith)
                     .resourceType(provider.resourceType());
-                if (doc.parentId != null && provider.parentType() != null) {
+                if (sourceInfo.inheritFrom() == null && doc.parentId != null && provider.parentType() != null) {
                     sharingBuilder.parentId(doc.parentId).parentType(provider.parentType());
                 }
                 // Carry the source doc's workspaces onto the record (used by the write-path fan-out).
@@ -756,6 +787,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                                     RequestContentValidator.principalValidator(false)
                                 )
                             )
+                            .put("inherit_from", RequestContentValidator.FieldConfiguration.of(RequestContentValidator.DataType.OBJECT))
                             .put(
                                 "default_access_level",
                                 RequestContentValidator.FieldConfiguration.of(
@@ -825,8 +857,89 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         ResourceVersion version) {
     }
 
-    record ValidationResultArg(String sourceIndex, String defaultOwnerName, Map<String, String> typeToDefaultAccessLevel, List<
-        SourceDoc> sourceDocs) {
+    record ValidationResultArg(String sourceIndex, String defaultOwnerName, Map<String, String> typeToDefaultAccessLevel,
+        InheritFrom inheritFrom, List<SourceDoc> sourceDocs) {
+        /** The type of the record that a document of {@code type} takes its owner from, or {@code null}. */
+        String parentTypeOf(String type, ResourcePluginInfo resourcePluginInfo) {
+            return inheritFrom != null ? inheritFrom.resourceType() : resourcePluginInfo.getParentType(type);
+        }
+    }
+
+    /**
+     * The {@code inherit_from} request field: each document takes its owner, its tenant and its sharing from the record
+     * of the {@code resourceType} resource whose id is at {@code idPath}. No parent link is stored.
+     *
+     * @param accessLevels maps an access level of {@code resourceType} to one of the document's type; an unmapped level
+     *                     keeps its name
+     */
+    record InheritFrom(String resourceType, String idPath, Map<String, String> accessLevels) {
+
+        /** Parses the field, or answers {@code null} when the request has none. */
+        static InheritFrom parse(JsonNode node, ResourcePluginInfo resourcePluginInfo) {
+            if (node == null || node.isNull()) {
+                return null;
+            }
+            String resourceType = node.path("resource_type").asText("");
+            String idPath = node.path("id_path").asText("");
+            if (resourceType.isEmpty() || idPath.isEmpty()) {
+                throw new IllegalArgumentException("inherit_from needs resource_type and id_path");
+            }
+            if (resourcePluginInfo.indexByType(resourceType) == null) {
+                throw new IllegalArgumentException("inherit_from: resource type [" + resourceType + "] is not registered");
+            }
+            JsonNode levels = node.get("access_levels");
+            return new InheritFrom(resourceType, idPath, levels == null || levels.isNull() ? Map.of() : Utils.toMapOfStrings(levels));
+        }
+    }
+
+    /**
+     * The sharing that a document of {@code childType} takes from its parent's record, with each access level mapped
+     * to one of {@code childType}. Package-private for testability.
+     *
+     * @throws IllegalArgumentException if a level has no counterpart for {@code childType}, or general access would
+     *                                  include share permission
+     */
+    static ShareWith inheritedShareWith(
+        ShareWith parent,
+        Map<String, String> levelMap,
+        String childType,
+        ResourcePluginInfo resourcePluginInfo
+    ) {
+        Set<String> childLevels = resourcePluginInfo.flattenedForType(childType).actionGroups();
+        Map<String, Recipients> sharingInfo = new HashMap<>();
+        for (Map.Entry<String, Recipients> entry : parent.getSharingInfo().entrySet()) {
+            String level = mappedLevel(entry.getKey(), levelMap, childType, childLevels);
+            Map<Recipient, Set<String>> recipients = new HashMap<>();
+            entry.getValue().getRecipients().forEach((recipient, names) -> recipients.put(recipient, new HashSet<>(names)));
+            sharingInfo.merge(level, new Recipients(recipients), (merged, next) -> {
+                merged.share(next);
+                return merged;
+            });
+        }
+        String generalAccess = null;
+        if (parent.getGeneralAccess() != null) {
+            generalAccess = mappedLevel(parent.getGeneralAccess(), levelMap, childType, childLevels);
+            if (resourcePluginInfo.flattenedForType(childType).resolve(Set.of(generalAccess)).contains(ShareAction.NAME)) {
+                throw new IllegalArgumentException(
+                    "general_access level [" + generalAccess + "] of resource type [" + childType + "] includes share permission"
+                );
+            }
+        }
+        return new ShareWith(sharingInfo, generalAccess);
+    }
+
+    private static String mappedLevel(String level, Map<String, String> levelMap, String childType, Set<String> childLevels) {
+        String mapped = levelMap.getOrDefault(level, level);
+        if (!childLevels.contains(mapped)) {
+            throw new IllegalArgumentException(
+                "access level ["
+                    + level
+                    + "] has no counterpart for resource type ["
+                    + childType
+                    + "]; map it in inherit_from.access_levels"
+            );
+        }
+        return mapped;
     }
 
     /** The counts of one migration, shared by its phases and written from listeners. */

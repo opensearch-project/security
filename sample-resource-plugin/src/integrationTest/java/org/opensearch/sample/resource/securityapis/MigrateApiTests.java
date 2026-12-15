@@ -999,6 +999,68 @@ public class MigrateApiTests {
         }
     }
 
+    @Test
+    public void testMigrateInheritFromCopiesTheParentsOwnerAndSharing() {
+        String groupId = createSampleResourceGroup();
+        String resourceId = createSampleResourceWithGroup(groupId, false);
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setRecordOwner(client, groupId, "group_owner", "team_a");
+            setRecordSharing(client, groupId, "{\"sample_group_read_only\":{\"users\":[\"reader\"]}}");
+            deleteSharingRecord(client, resourceId);
+
+            client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_inheritFrom(", \"access_levels\": {\"sample_group_read_only\": \"sample_read_only\"}")
+            ).assertStatusCode(HttpStatus.SC_OK);
+
+            JsonNode record = sharingRecord(client, resourceId);
+            assertThat(record.at("/created_by/user").asString(), equalTo("group_owner"));
+            assertThat(record.get("tenant").asString(), equalTo("team_a"));
+            assertThat(record.get("share_with").toString(), equalTo("{\"sample_read_only\":{\"users\":[\"reader\"]}}"));
+            assertThat("inherit_from stores no parent link", record.get("parent_id"), nullValue());
+        }
+    }
+
+    @Test
+    public void testMigrateInheritFromFailsAChildWhoseParentLevelHasNoCounterpart() {
+        String groupId = createSampleResourceGroup();
+        String resourceId = createSampleResourceWithGroup(groupId, false);
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setRecordSharing(client, groupId, "{\"sample_group_read_only\":{\"users\":[\"reader\"]}}");
+            deleteSharingRecord(client, resourceId);
+
+            TestRestClient.HttpResponse response = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_inheritFrom(""));
+            response.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(response.bodyAsMap().get("summary").toString(), containsString("failed 1"));
+            client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId).assertStatusCode(HttpStatus.SC_NOT_FOUND);
+        }
+    }
+
+    /** The valid payload with an {@code inherit_from} on the sample group, plus {@code extraInheritFields}. */
+    private static String migrationPayload_inheritFrom(String extraInheritFields) {
+        return """
+            {
+              "source_index": "%s",
+              "username_path": "user/name",
+              "backend_roles_path": "user/backend_roles",
+              "default_owner": "some_user",
+              "default_access_level": {
+                "sample-resource": "sample_read_only",
+                "sample-resource-group": "sample_group_read_only"
+              },
+              "inherit_from": {"resource_type": "%s", "id_path": "group_id"%s}
+            }
+            """.formatted(RESOURCE_INDEX_NAME, RESOURCE_GROUP_TYPE, extraInheritFields);
+    }
+
+    /** Replaces the {@code share_with} of a sharing record. */
+    private static void setRecordSharing(TestRestClient client, String resourceId, String shareWithJson) {
+        ObjectNode record = (ObjectNode) sharingRecord(client, resourceId);
+        record.set("share_with", tools.jackson.databind.json.JsonMapper.builder().build().readTree(shareWithJson));
+        client.putJson(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true", record.toString())
+            .assertStatusCode(HttpStatus.SC_OK);
+    }
+
     private static JsonNode sharingRecord(TestRestClient client, String resourceId) {
         TestRestClient.HttpResponse response = client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId);
         response.assertStatusCode(HttpStatus.SC_OK);

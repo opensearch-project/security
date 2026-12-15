@@ -9,7 +9,10 @@
 package org.opensearch.security.resources.api.migrate;
 
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.Before;
@@ -19,6 +22,12 @@ import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.resources.ResourceVersion;
 import org.opensearch.security.resources.api.migrate.MigrateResourceSharingInfoApiAction.SourceDoc;
+import org.opensearch.security.resources.api.share.ShareAction;
+import org.opensearch.security.resources.sharing.Recipient;
+import org.opensearch.security.resources.sharing.Recipients;
+import org.opensearch.security.resources.sharing.ShareWith;
+import org.opensearch.security.securityconf.impl.CType;
+import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.spi.resources.ResourceProvider;
 
 import tools.jackson.databind.JsonNode;
@@ -32,6 +41,7 @@ import static org.opensearch.security.resources.ResourceProviderFixtures.provide
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 /**
  * Unit tests for {@link MigrateResourceSharingInfoApiAction#classifyDocType} and
@@ -201,11 +211,33 @@ public class MigrateResourceSharingInfoApiActionTests {
 
         assertEquals(
             ".groups",
-            MigrateResourceSharingInfoApiAction.unmigratedParentIndex(docs, resourcePluginInfo, ".models", index -> false)
+            MigrateResourceSharingInfoApiAction.unmigratedParentIndex(
+                docs,
+                resourcePluginInfo::getParentType,
+                resourcePluginInfo,
+                ".models",
+                index -> false
+            )
         );
-        assertNull(MigrateResourceSharingInfoApiAction.unmigratedParentIndex(docs, resourcePluginInfo, ".models", index -> true));
+        assertNull(
+            MigrateResourceSharingInfoApiAction.unmigratedParentIndex(
+                docs,
+                resourcePluginInfo::getParentType,
+                resourcePluginInfo,
+                ".models",
+                index -> true
+            )
+        );
         // A parent in the source index gets its record in the same call
-        assertNull(MigrateResourceSharingInfoApiAction.unmigratedParentIndex(docs, resourcePluginInfo, ".groups", index -> false));
+        assertNull(
+            MigrateResourceSharingInfoApiAction.unmigratedParentIndex(
+                docs,
+                resourcePluginInfo::getParentType,
+                resourcePluginInfo,
+                ".groups",
+                index -> false
+            )
+        );
     }
 
     @Test
@@ -215,6 +247,7 @@ public class MigrateResourceSharingInfoApiActionTests {
             IllegalStateException.class,
             () -> MigrateResourceSharingInfoApiAction.unmigratedParentIndex(
                 List.of(doc("m1", "model", "g1")),
+                resourcePluginInfo::getParentType,
                 resourcePluginInfo,
                 ".models",
                 index -> true
@@ -224,5 +257,103 @@ public class MigrateResourceSharingInfoApiActionTests {
 
     private static SourceDoc doc(String id, String type, String parentId) {
         return new SourceDoc(id, null, List.of(), type, parentId, Set.of(), new ResourceVersion(0, 1));
+    }
+
+    // ---------- inherit_from ----------
+
+    @Test
+    public void inheritedShareWithMapsEachLevelToTheChildType() throws Exception {
+        registerLevels("child", "child_read", "child_full");
+        ShareWith parent = new ShareWith(new HashMap<>(Map.of("group_read", users("alice"), "child_read", users("bob"))), "group_read");
+
+        ShareWith inherited = MigrateResourceSharingInfoApiAction.inheritedShareWith(
+            parent,
+            Map.of("group_read", "child_read"),
+            "child",
+            resourcePluginInfo
+        );
+
+        assertEquals(Set.of("child_read"), inherited.getSharingInfo().keySet());
+        assertEquals(Set.of("alice", "bob"), inherited.atAccessLevel("child_read").getRecipientsByType(Recipient.USERS));
+        assertEquals("child_read", inherited.getGeneralAccess());
+        // The parent record is read once for all of its children, so the copy must leave it as it was
+        assertEquals(Set.of("alice"), parent.atAccessLevel("group_read").getRecipientsByType(Recipient.USERS));
+    }
+
+    @Test
+    public void inheritedShareWithRejectsALevelTheChildTypeDoesNotHave() throws Exception {
+        registerLevels("child", "child_read", "child_full");
+        ShareWith parent = new ShareWith(new HashMap<>(Map.of("group_read", users("alice"))));
+
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> MigrateResourceSharingInfoApiAction.inheritedShareWith(parent, Map.of(), "child", resourcePluginInfo)
+        );
+        assertTrue(e.getMessage(), e.getMessage().contains("inherit_from.access_levels"));
+    }
+
+    @Test
+    public void inheritedShareWithRejectsGeneralAccessThatCanShare() throws Exception {
+        registerLevels("child", "child_read", "child_full");
+        ShareWith parent = new ShareWith(new HashMap<>(), "group_full");
+
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> MigrateResourceSharingInfoApiAction.inheritedShareWith(
+                parent,
+                Map.of("group_full", "child_full"),
+                "child",
+                resourcePluginInfo
+            )
+        );
+    }
+
+    @Test
+    public void inheritFromNeedsARegisteredTypeAndAnIdPath() throws Exception {
+        resourcePluginInfo.setResourceSharingExtensions(Set.of(extension(provider("group", ".groups", null))));
+        ObjectMapper mapper = new ObjectMapper();
+
+        assertNull(MigrateResourceSharingInfoApiAction.InheritFrom.parse(null, resourcePluginInfo));
+        assertEquals(
+            new MigrateResourceSharingInfoApiAction.InheritFrom("group", "/group_id", Map.of("a", "b")),
+            MigrateResourceSharingInfoApiAction.InheritFrom.parse(
+                mapper.readTree("{\"resource_type\":\"group\",\"id_path\":\"/group_id\",\"access_levels\":{\"a\":\"b\"}}"),
+                resourcePluginInfo
+            )
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> MigrateResourceSharingInfoApiAction.InheritFrom.parse(
+                mapper.readTree("{\"resource_type\":\"group\"}"),
+                resourcePluginInfo
+            )
+        );
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> MigrateResourceSharingInfoApiAction.InheritFrom.parse(
+                mapper.readTree("{\"resource_type\":\"other\",\"id_path\":\"/x\"}"),
+                resourcePluginInfo
+            )
+        );
+    }
+
+    private void registerLevels(String type, String readLevel, String fullLevel) throws Exception {
+        resourcePluginInfo.registerAccessLevels(
+            type,
+            SecurityDynamicConfiguration.fromYaml(
+                readLevel
+                    + ":\n  allowed_actions:\n    - \"child:get\"\n"
+                    + fullLevel
+                    + ":\n  allowed_actions:\n    - \"child:*\"\n    - \""
+                    + ShareAction.NAME
+                    + "\"\n",
+                CType.ACTIONGROUPS
+            ),
+            readLevel
+        );
+    }
+
+    private static Recipients users(String... names) {
+        return new Recipients(new HashMap<>(Map.of(Recipient.USERS, new HashSet<>(Set.of(names)))));
     }
 }

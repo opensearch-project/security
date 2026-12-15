@@ -630,10 +630,23 @@ Read documents from a plugin’s index and migrate ownership and backend role-ba
 | `backend_roles_path`   | string | yes      | JSON Pointer to the backend_roles field (must point to a JSON array)                                                                                |
 | `default_owner`        | string | yes      | Name of the user to be used as owner for resource without owner information                                                                         |
 | `default_access_level` | object | yes      | Default access level to assign migrated backend_roles. Must be one from the available action-groups for this type. See `resource-access-levels.yml`. |
+| `inherit_from`         | object | no       | `resource_type`, `id_path` and an optional `access_levels` map. Each document takes its owner, tenant and sharing from the record of the `resource_type` resource whose id is at `id_path`. See below. |
 
 **Owner of a child resource**
 
 When a document has no value at its owner path and its provider declares `parentType()` and `parentIdField()`, the migrated record takes `created_by` and the tenant from the parent's sharing record, as a child written under a plugin subject does. The child gets no copy of the parent's recipients: they reach it through `parent_id` when its access is checked, so a later change to the parent's sharing also applies to the child. The child keeps the backend roles at its own `backend_roles_path`. In one call, children that take their owner from a parent are migrated after the other documents, and a child whose parent is also such a child is migrated after it. When the parent has no record, the child gets `default_owner`. A second run does not change the owner of an existing record, so migrate the parent type first: when the parent type is in another index that has no sharing records yet, the call answers 400. The response lists children that took their owner from a parent in `resourcesWithParentOwner`.
+
+**Sharing from another resource**
+
+`inherit_from` is for a type whose access moves from another resource type onto each resource, for example from a group onto the models in it. Each document whose `id_path` holds an id takes the sharing of that resource's record. It also takes the owner and tenant when it has no owner of its own. The record gets no `parent_id`, so a later change to the other resource does not apply to it. `access_levels` maps an access level of `resource_type` to one of the document's type; a level that is not in the map keeps its name. A document whose source record has a level with no counterpart for its type is not migrated and counts as failed. The 400 for a parent index that has no sharing records yet applies here too.
+
+```json
+"inherit_from": {
+  "resource_type": "ml-model-group",
+  "id_path": "/model_group_id",
+  "access_levels": { "ml_read_only": "ml_read_only" }
+}
+```
 
 **Example Request**
 `POST /_plugins/_security/api/resources/migrate`
