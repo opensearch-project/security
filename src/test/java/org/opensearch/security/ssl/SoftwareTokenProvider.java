@@ -6,7 +6,7 @@
  * compatible open source license.
  */
 
-package org.opensearch.security.tools;
+package org.opensearch.security.ssl;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,7 +40,7 @@ import java.util.Map;
  * Stands in for SunPKCS11 with a token: it offers a {@code PKCS11} key store that needs a PIN and has no file. As on a
  * token, the private keys cannot be exported, so only this provider can sign with them.
  */
-final class SoftwareTokenProvider extends Provider {
+public final class SoftwareTokenProvider extends Provider {
 
     private static final String KEY_STORE_TYPE = "PKCS11";
     private static final String SIGNATURE_ALGORITHM = "RSASSA-PSS";
@@ -49,20 +49,20 @@ final class SoftwareTokenProvider extends Provider {
     private final Map<String, TokenKey> keys = new LinkedHashMap<>();
     private final Map<String, X509Certificate> certificates = new LinkedHashMap<>();
 
-    SoftwareTokenProvider(final String pin) {
+    public SoftwareTokenProvider(final String pin) {
         super("SoftwareToken", "1.0", "PKCS#11 token in memory, for tests");
         this.pin = pin;
         putService(new TokenService(this, "KeyStore", KEY_STORE_TYPE));
         putService(new TokenService(this, "Signature", SIGNATURE_ALGORITHM));
     }
 
-    SoftwareTokenProvider withKey(final String alias, final PrivateKey key, final X509Certificate certificate) {
+    public SoftwareTokenProvider withKey(final String alias, final PrivateKey key, final X509Certificate certificate) {
         keys.put(alias, new TokenKey(key, ((RSAPublicKey) certificate.getPublicKey()).getModulus()));
         certificates.put(alias, certificate);
         return this;
     }
 
-    SoftwareTokenProvider withTrustedCertificate(final String alias, final X509Certificate certificate) {
+    public SoftwareTokenProvider withTrustedCertificate(final String alias, final X509Certificate certificate) {
         certificates.put(alias, certificate);
         return this;
     }

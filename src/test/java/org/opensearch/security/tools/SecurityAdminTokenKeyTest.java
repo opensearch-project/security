@@ -41,6 +41,7 @@ import org.bouncycastle.cert.X509CertificateHolder;
 import org.opensearch.common.collect.Tuple;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.ssl.CertificatesRule;
+import org.opensearch.security.ssl.SoftwareTokenProvider;
 import org.opensearch.security.support.PemKeyReader;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
