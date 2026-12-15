@@ -593,6 +593,13 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                     ? null
                     : parentRecords.getOrDefault(parentType, Collections.emptyMap()).get(doc.parentId);
                 boolean ownerFromParent = !hasOwnOwner(doc) && parentRecord != null;
+                if (sourceInfo.inheritFrom() != null && doc.parentId != null && parentRecord == null) {
+                    // A rerun skips an existing record, so a record written without the sharing would keep it lost
+                    LOGGER.warn("Resource [{}] names [{}] in inherit_from, which has no sharing record", resourceId, doc.parentId);
+                    counters.failed.getAndIncrement();
+                    migrationStatsLatch.countDown();
+                    continue;
+                }
                 if (hasOwnOwner(doc)) {
                     createdBy = new CreatedBy(doc.username);
                 } else if (ownerFromParent) {
@@ -902,11 +909,23 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             if (resourceType.isEmpty() || idPath.isEmpty()) {
                 throw new IllegalArgumentException("inherit_from needs resource_type and id_path");
             }
-            if (resourcePluginInfo.indexByType(resourceType) == null) {
-                throw new IllegalArgumentException("inherit_from: resource type [" + resourceType + "] is not registered");
+            if (!resourcePluginInfo.isProtectedType(resourceType)) {
+                throw new IllegalArgumentException("inherit_from: resource type [" + resourceType + "] is not a protected type");
             }
+            node.properties().forEach(field -> {
+                if (!Set.of("resource_type", "id_path", "access_levels").contains(field.getKey())) {
+                    throw new IllegalArgumentException("inherit_from: unknown field [" + field.getKey() + "]");
+                }
+            });
             JsonNode levels = node.get("access_levels");
-            return new InheritFrom(resourceType, idPath, levels == null || levels.isNull() ? Map.of() : Utils.toMapOfStrings(levels));
+            if (levels == null || levels.isNull()) {
+                return new InheritFrom(resourceType, idPath, Map.of());
+            }
+            boolean levelNames = levels.isObject() && levels.properties().stream().allMatch(level -> level.getValue().isString());
+            if (!levelNames) {
+                throw new IllegalArgumentException("inherit_from.access_levels must map access level names to access level names");
+            }
+            return new InheritFrom(resourceType, idPath, Utils.toMapOfStrings(levels));
         }
     }
 
@@ -926,6 +945,10 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         Set<String> childLevels = resourcePluginInfo.flattenedForType(childType).actionGroups();
         Map<String, Recipients> sharingInfo = new HashMap<>();
         for (Map.Entry<String, Recipients> entry : parent.getSharingInfo().entrySet()) {
+            // A revoke can leave a level with no recipients; it grants nothing, so it needs no counterpart
+            if (entry.getValue().getRecipients().values().stream().allMatch(Set::isEmpty)) {
+                continue;
+            }
             String level = mappedLevel(entry.getKey(), levelMap, childType, childLevels);
             Map<Recipient, Set<String>> recipients = new HashMap<>();
             entry.getValue().getRecipients().forEach((recipient, names) -> recipients.put(recipient, new HashSet<>(names)));

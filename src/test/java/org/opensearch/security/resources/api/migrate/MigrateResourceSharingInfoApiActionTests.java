@@ -23,11 +23,13 @@ import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.resources.ResourceVersion;
 import org.opensearch.security.resources.api.migrate.MigrateResourceSharingInfoApiAction.SourceDoc;
 import org.opensearch.security.resources.api.share.ShareAction;
+import org.opensearch.security.resources.settings.ResourceSharingProtectedResourcesSetting;
 import org.opensearch.security.resources.sharing.Recipient;
 import org.opensearch.security.resources.sharing.Recipients;
 import org.opensearch.security.resources.sharing.ShareWith;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
+import org.opensearch.security.setting.OpensearchDynamicSetting;
 import org.opensearch.security.spi.resources.ResourceProvider;
 
 import tools.jackson.databind.JsonNode;
@@ -309,8 +311,11 @@ public class MigrateResourceSharingInfoApiActionTests {
     }
 
     @Test
-    public void inheritFromNeedsARegisteredTypeAndAnIdPath() throws Exception {
-        resourcePluginInfo.setResourceSharingExtensions(Set.of(extension(provider("group", ".groups", null))));
+    public void inheritFromNeedsAProtectedTypeAndAnIdPath() throws Exception {
+        resourcePluginInfo.setResourceSharingExtensions(
+            Set.of(extension(provider("group", ".groups", null), provider("unprotected", ".unprotected", null)))
+        );
+        resourcePluginInfo.setProtectedTypesSetting(protectedTypes("group"));
         ObjectMapper mapper = new ObjectMapper();
 
         assertNull(MigrateResourceSharingInfoApiAction.InheritFrom.parse(null, resourcePluginInfo));
@@ -328,13 +333,34 @@ public class MigrateResourceSharingInfoApiActionTests {
                 resourcePluginInfo
             )
         );
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> MigrateResourceSharingInfoApiAction.InheritFrom.parse(
-                mapper.readTree("{\"resource_type\":\"other\",\"id_path\":\"/x\"}"),
-                resourcePluginInfo
-            )
-        );
+        for (String invalid : List.of(
+            "{\"resource_type\":\"other\",\"id_path\":\"/x\"}",
+            "{\"resource_type\":\"unprotected\",\"id_path\":\"/x\"}",
+            "{\"resource_type\":\"group\",\"id_path\":\"/x\",\"access_level\":{}}",
+            "{\"resource_type\":\"group\",\"id_path\":\"/x\",\"access_levels\":\"x\"}",
+            "{\"resource_type\":\"group\",\"id_path\":\"/x\",\"access_levels\":{\"a\":{\"b\":1}}}"
+        )) {
+            assertThrows(
+                invalid,
+                IllegalArgumentException.class,
+                () -> MigrateResourceSharingInfoApiAction.InheritFrom.parse(mapper.readTree(invalid), resourcePluginInfo)
+            );
+        }
+    }
+
+    @Test
+    public void inheritedShareWithSkipsALevelWithNoRecipients() throws Exception {
+        registerLevels("child", "child_read", "child_full");
+        ShareWith parent = new ShareWith(new HashMap<>(Map.of("group_only", users(), "child_read", users("bob"))));
+
+        ShareWith inherited = MigrateResourceSharingInfoApiAction.inheritedShareWith(parent, Map.of(), "child", resourcePluginInfo);
+
+        assertEquals(Set.of("child_read"), inherited.getSharingInfo().keySet());
+    }
+
+    private static OpensearchDynamicSetting<List<String>> protectedTypes(String... types) {
+        return new OpensearchDynamicSetting<>(ResourceSharingProtectedResourcesSetting.PROTECTED_TYPES, List.of(types)) {
+        };
     }
 
     private void registerLevels(String type, String readLevel, String fullLevel) throws Exception {

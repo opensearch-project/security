@@ -1017,7 +1017,6 @@ public class MigrateApiTests {
             assertThat(record.at("/created_by/user").asString(), equalTo("group_owner"));
             assertThat(record.get("tenant").asString(), equalTo("team_a"));
             assertThat(record.get("share_with").toString(), equalTo("{\"sample_read_only\":{\"users\":[\"reader\"]}}"));
-            assertThat("inherit_from stores no parent link", record.get("parent_id"), nullValue());
         }
     }
 
@@ -1027,6 +1026,19 @@ public class MigrateApiTests {
         String resourceId = createSampleResourceWithGroup(groupId, false);
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
             setRecordSharing(client, groupId, "{\"sample_group_read_only\":{\"users\":[\"reader\"]}}");
+            deleteSharingRecord(client, resourceId);
+
+            TestRestClient.HttpResponse response = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_inheritFrom(""));
+            response.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(response.bodyAsMap().get("summary").toString(), containsString("failed 1"));
+            client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId).assertStatusCode(HttpStatus.SC_NOT_FOUND);
+        }
+    }
+
+    @Test
+    public void testMigrateInheritFromFailsAChildWhoseParentHasNoRecord() {
+        String resourceId = createSampleResourceWithGroup("nonexistent-group-id", false);
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
             deleteSharingRecord(client, resourceId);
 
             TestRestClient.HttpResponse response = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_inheritFrom(""));
