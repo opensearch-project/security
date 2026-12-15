@@ -14,6 +14,8 @@ package org.opensearch.security.auth.http.saml;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
@@ -29,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import javax.net.ssl.KeyManagerFactory;
 
 import com.google.common.collect.ImmutableMap;
@@ -64,6 +67,7 @@ import tools.jackson.core.type.TypeReference;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.opensearch.security.auth.http.saml.HTTPSamlAuthenticator.IDP_METADATA_CONTENT;
+import static org.opensearch.security.auth.http.saml.HTTPSamlAuthenticator.IDP_METADATA_FILE;
 import static org.opensearch.security.auth.http.saml.HTTPSamlAuthenticator.IDP_METADATA_URL;
 
 public class HTTPSamlAuthenticatorTest {
@@ -912,6 +916,84 @@ public class HTTPSamlAuthenticatorTest {
             .withContent(new BytesArray(authtokenPostJson))
             .withHeaders(ImmutableMap.of("Content-Type", "application/json"))
             .build();
+    }
+
+    @Test
+    public void destroyStopsTheMetadataUrlRefreshTimer() throws Exception {
+        assertDestroyStopsTheRefreshTimer(
+            Settings.builder()
+                .put(IDP_METADATA_URL, mockSamlIdpServer.getMetadataUri())
+                .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
+        );
+    }
+
+    @Test
+    public void destroyStopsTheMetadataFileRefreshTimer() throws Exception {
+        final Path metadataFile = Files.createTempFile("saml-metadata", ".xml");
+        try {
+            Files.writeString(metadataFile, FileHelper.loadFile("saml/metadata.xml").stripLeading());
+            assertDestroyStopsTheRefreshTimer(
+                Settings.builder().put(IDP_METADATA_FILE, metadataFile.toString()).put("idp.entity_id", "http://test.entity")
+            );
+        } finally {
+            Files.deleteIfExists(metadataFile);
+        }
+    }
+
+    @Test
+    public void constructorFailureStopsTheMetadataRefreshTimer() throws Exception {
+        final Set<Thread> timersBefore = metadataResolverTimers();
+        final Settings settings = Settings.builder()
+            .put(IDP_METADATA_URL, mockSamlIdpServer.getMetadataUri())
+            .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
+            .put("kibana_url", "http://wherever")
+            .put("path.home", ".")
+            .build();
+
+        // No exchange_key: the authenticator fails after its metadata resolver has started
+        Assert.assertThrows(RuntimeException.class, () -> new HTTPSamlAuthenticator(settings, null));
+
+        assertNoNewMetadataResolverTimer(timersBefore, "refresh timer still running after a failed constructor");
+    }
+
+    private static void assertDestroyStopsTheRefreshTimer(final Settings.Builder idpSettings) throws Exception {
+        final Set<Thread> timersBefore = metadataResolverTimers();
+        final HTTPSamlAuthenticator samlAuthenticator = new HTTPSamlAuthenticator(
+            idpSettings.put("kibana_url", "http://wherever")
+                .put("jwt.key.kty", "oct")
+                .put("jwt.key.k", "abc")
+                .put("path.home", ".")
+                .build(),
+            null
+        );
+        assertThat("refresh timer started", newThreads(metadataResolverTimers(), timersBefore), Matchers.hasSize(1));
+
+        samlAuthenticator.destroy();
+
+        assertNoNewMetadataResolverTimer(timersBefore, "refresh timer still running after destroy()");
+    }
+
+    private static void assertNoNewMetadataResolverTimer(final Set<Thread> timersBefore, final String reason) throws InterruptedException {
+        // A cancelled timer thread ends shortly after cancel()
+        Set<Thread> remaining = newThreads(metadataResolverTimers(), timersBefore);
+        for (int i = 0; i < 50 && !remaining.isEmpty(); i++) {
+            Thread.sleep(100);
+            remaining = newThreads(metadataResolverTimers(), timersBefore);
+        }
+        assertThat(reason, remaining, Matchers.empty());
+    }
+
+    private static Set<Thread> metadataResolverTimers() {
+        return Thread.getAllStackTraces()
+            .keySet()
+            .stream()
+            .filter(t -> t.isAlive() && t.getName().startsWith("Timer for") && t.getName().contains("MetadataResolver"))
+            .collect(Collectors.toSet());
+    }
+
+    private static Set<Thread> newThreads(final Set<Thread> threads, final Set<Thread> before) {
+        threads.removeAll(before);
+        return threads;
     }
 
     @BeforeClass
