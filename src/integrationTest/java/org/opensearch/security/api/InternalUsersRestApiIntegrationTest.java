@@ -896,7 +896,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                 assertThat(
                     client.putJson(
                         apiPath(URLEncoder.encode(username, StandardCharsets.UTF_8)),
-                        internalUserWithPassword(randomAsciiAlphanumOfLength(10))
+                        internalUserWithPassword(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
                     ),
                     isBadRequest("/message", "must not contain")
                 );
@@ -904,7 +904,12 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                     // In a JSON Patch path, '/' inside a key is written '~1'.
                     client.patch(
                         apiPath(),
-                        patch(addOp(username.replace("/", "~1"), internalUserWithPassword(randomAsciiAlphanumOfLength(10))))
+                        patch(
+                            addOp(
+                                username.replace("/", "~1"),
+                                internalUserWithPassword(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
+                            )
+                        )
                     ),
                     isBadRequest("/message", "must not contain")
                 );
