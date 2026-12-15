@@ -2485,6 +2485,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             settings.add(Setting.boolSetting(ConfigConstants.SECURITY_DISABLED, false, Property.NodeScope, Property.Filtered));
 
             settings.add(SecuritySettings.CACHE_TTL_SETTING);
+            settings.add(SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING);
             settings.add(SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING);
             settings.add(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING);
             settings.add(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING);

@@ -43,7 +43,21 @@ public class SecuritySettings {
         Setting.Property.Dynamic
     ); // Not filtered
 
-    /** Concurrent internal-user password verifications per node: -1 (default) = max(2, processors / 2), 0 = no limit. */
+    /**
+     * Turns on the limit on concurrent internal-user password verifications and the cache of failed credential checks.
+     * Off (default): passwords are verified without either, and the three settings below have no effect.
+     */
+    public static final Setting<Boolean> PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING = Setting.boolSetting(
+        ConfigConstants.SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED,
+        ConfigConstants.SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED_DEFAULT,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    ); // Not filtered
+
+    /**
+     * Concurrent internal-user password verifications per node: -1 (default) = max(2, processors / 2), 0 = no limit.
+     * Applies only while {@link #PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING} is true.
+     */
     public static final Setting<Integer> MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING = Setting.intSetting(
         ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS,
         ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_AUTO,
@@ -52,7 +66,10 @@ public class SecuritySettings {
         Setting.Property.Dynamic
     ); // Not filtered
 
-    /** Minutes a failed internal-user credential check is remembered; 0 turns the cache off. */
+    /**
+     * Minutes a failed internal-user credential check is remembered; 0 turns the cache off.
+     * Applies only while {@link #PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING} is true.
+     */
     public static final Setting<Integer> INCORRECT_CREDENTIAL_CACHE_TTL_SETTING = Setting.intSetting(
         ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES,
         ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES_DEFAULT,
@@ -61,7 +78,10 @@ public class SecuritySettings {
         Setting.Property.Dynamic
     ); // Not filtered
 
-    /** Maximum remembered failed internal-user credential checks; 0 turns the cache off. */
+    /**
+     * Maximum remembered failed internal-user credential checks; 0 turns the cache off.
+     * Applies only while {@link #PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING} is true.
+     */
     public static final Setting<Integer> INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING = Setting.intSetting(
         ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE,
         ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE_DEFAULT,

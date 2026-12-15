@@ -65,15 +65,19 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * The limit on concurrent password verifications and the incorrect-credential cache: the limit and
- * the cache are dynamic cluster settings, a rejected login answers 429 with Retry-After and counts
- * against neither the client address nor the user, and an unknown user name is handled like a wrong
- * password for a known one.
+ * The limit on concurrent password verifications and the incorrect-credential cache: both apply only
+ * while password verification throttling is enabled (off by default), the limit and the cache are
+ * dynamic cluster settings, a rejected login answers 429 with Retry-After and counts against neither
+ * the client address nor the user, and an unknown user name is handled like a wrong password for a
+ * known one.
  */
 public class BackendRegistryPasswordVerificationLimitTest {
 
     private static final String CLIENT_IP = "198.51.100.7";
     private static final String BODY = "Authentication service temporarily unavailable, please retry later";
+    private static final Settings THROTTLING_ON = Settings.builder()
+        .put(ConfigConstants.SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED, true)
+        .build();
 
     private final ThreadPool threadPool = mock(ThreadPool.class);
     private final AuditLog auditLog = mock(AuditLog.class);
@@ -101,7 +105,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
             Settings.builder().put("allowed_tries", 1).put("time_window_seconds", 60).put("block_expiry_seconds", 180).build(),
             null
         );
-        registry = newRegistry(Settings.EMPTY);
+        registry = newRegistry(THROTTLING_ON);
     }
 
     @After
@@ -115,6 +119,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
             settings,
             Set.of(
                 SecuritySettings.CACHE_TTL_SETTING,
+                SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING,
                 SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING,
                 SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING,
                 SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING
@@ -157,6 +162,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
 
     @Test
     public void settingsAreDynamic() {
+        assertTrue(SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING.isDynamic());
         assertTrue(SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING.isDynamic());
         assertTrue(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING.isDynamic());
         assertTrue(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING.isDynamic());
@@ -174,6 +180,53 @@ public class BackendRegistryPasswordVerificationLimitTest {
         assertEquals(0, registry.getMaxConcurrentPasswordVerifications());
         clusterSettings.applySettings(Settings.EMPTY);
         assertEquals(BackendRegistry.defaultMaxConcurrentPasswordVerifications(), registry.getMaxConcurrentPasswordVerifications());
+    }
+
+    // --- feature flag --------------------------------------------------------------------------
+
+    @Test
+    public void throttlingIsOffByDefault() throws Exception {
+        assertFalse(SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING.get(Settings.EMPTY));
+        registry = newRegistry(Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build());
+        assertFalse(registry.isPasswordVerificationThrottlingEnabled());
+        useLenientIpLimiter();
+        blockLoginsOf("holder");
+        when(backend.authenticate(contextOf("other"))).thenReturn(new User("other"));
+        when(backend.authenticate(contextOf("tenant1"))).thenThrow(new InvalidCredentialsException("password does not match"));
+
+        Thread holder = holdPermit();
+        TestRequestChannel other = new TestRequestChannel("other", "secret");
+        boolean authenticated = login(other);
+        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        release.countDown();
+        holder.join(10_000);
+
+        assertTrue("no limit while throttling is off: " + other.status(), authenticated);
+        verify(backend, times(2)).authenticate(contextOf("tenant1"));
+    }
+
+    @Test
+    public void throttlingCanBeToggledLive() throws Exception {
+        registry = newRegistry(Settings.builder().put(ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS, 1).build());
+        clusterSettings.applySettings(THROTTLING_ON);
+        assertTrue(registry.isPasswordVerificationThrottlingEnabled());
+        blockLoginsOf("holder");
+        when(backend.authenticate(contextOf("other"))).thenReturn(new User("other"));
+
+        Thread holder = holdPermit();
+        TestRequestChannel throttled = new TestRequestChannel("other", "secret");
+        assertFalse(login(throttled));
+        clusterSettings.applySettings(
+            Settings.builder().put(ConfigConstants.SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED, false).build()
+        );
+        boolean authenticated = login(new TestRequestChannel("other", "secret"));
+        release.countDown();
+        holder.join(10_000);
+
+        assertEquals(429, throttled.status());
+        assertFalse(registry.isPasswordVerificationThrottlingEnabled());
+        assertTrue("turning throttling off lifts the limit for new logins", authenticated);
     }
 
     // --- limiter -------------------------------------------------------------------------------
