@@ -12,15 +12,9 @@
 package org.opensearch.test.framework.ldap;
 
 import java.io.BufferedReader;
-import java.io.IOException;
 import java.io.StringReader;
 import java.net.BindException;
-import java.security.KeyStore;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.UnrecoverableKeyException;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateException;
+import java.security.PrivateKey;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Objects;
@@ -28,14 +22,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import javax.net.ssl.KeyManager;
-import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.TrustManager;
-import javax.net.ssl.TrustManagerFactory;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import org.opensearch.test.framework.certificate.CertificateData;
+import org.opensearch.test.framework.certificate.TestKeyStores;
 import org.opensearch.test.framework.cluster.SocketUtils;
 
 import com.unboundid.ldap.listener.InMemoryDirectoryServer;
@@ -47,8 +40,6 @@ import com.unboundid.ldap.sdk.LDAPException;
 import com.unboundid.ldap.sdk.schema.Schema;
 import com.unboundid.ldif.LDIFReader;
 import com.unboundid.util.ssl.SSLUtil;
-
-import static org.opensearch.security.ssl.util.SSLConfigConstants.DEFAULT_STORE_TYPE;
 
 /**
 * Based on class org.opensearch.security.auth.ldap.srv.LdapServer from older tests
@@ -124,9 +115,12 @@ final class LdapServer {
     }
 
     private Collection<InMemoryListenerConfig> getInMemoryListenerConfigs() throws Exception {
-        KeyStore keyStore = createEmptyKeyStore();
-        addLdapCertificatesToKeystore(keyStore);
-        final SSLUtil sslUtil = new SSLUtil(createKeyManager(keyStore), createTrustManagers(keyStore));
+        final KeyManager[] keyManagers = TestKeyStores.createKeyManagerFactory(
+            (PrivateKey) ldapCertificate.getKey(),
+            ldapCertificate.certificate()
+        ).getKeyManagers();
+        final TrustManager[] trustManagers = TestKeyStores.createTrustManagerFactory(trustAnchor.certificate()).getTrustManagers();
+        final SSLUtil sslUtil = new SSLUtil(keyManagers, trustManagers);
 
         ldapNonTlsPort = SocketUtils.findAvailableTcpPort();
         ldapTlsPort = SocketUtils.findAvailableTcpPort();
@@ -135,30 +129,6 @@ final class LdapServer {
         listenerConfigs.add(InMemoryListenerConfig.createLDAPConfig("ldap", null, ldapNonTlsPort, sslUtil.createSSLSocketFactory()));
         listenerConfigs.add(InMemoryListenerConfig.createLDAPSConfig("ldaps", ldapTlsPort, sslUtil.createSSLServerSocketFactory()));
         return listenerConfigs;
-    }
-
-    private static KeyManager[] createKeyManager(KeyStore keyStore) throws NoSuchAlgorithmException, KeyStoreException,
-        UnrecoverableKeyException {
-        KeyManagerFactory keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        keyManagerFactory.init(keyStore, null);
-        return keyManagerFactory.getKeyManagers();
-    }
-
-    private static TrustManager[] createTrustManagers(KeyStore keyStore) throws NoSuchAlgorithmException, KeyStoreException {
-        TrustManagerFactory trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        trustManagerFactory.init(keyStore);
-        return trustManagerFactory.getTrustManagers();
-    }
-
-    private void addLdapCertificatesToKeystore(KeyStore keyStore) throws KeyStoreException {
-        keyStore.setCertificateEntry("trustAnchor", trustAnchor.certificate());
-        keyStore.setKeyEntry("ldap-key", ldapCertificate.getKey(), null, new Certificate[] { ldapCertificate.certificate() });
-    }
-
-    private static KeyStore createEmptyKeyStore() throws KeyStoreException, IOException, NoSuchAlgorithmException, CertificateException {
-        KeyStore keyStore = KeyStore.getInstance(DEFAULT_STORE_TYPE);
-        keyStore.load(null);
-        return keyStore;
     }
 
     private synchronized void configureAndStartServer(LdifData ldifData) throws Exception {

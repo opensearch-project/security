@@ -12,8 +12,7 @@ import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
-import java.security.cert.Certificate;
+import java.security.PrivateKey;
 import java.util.List;
 import java.util.Map;
 import javax.net.ssl.KeyManagerFactory;
@@ -50,11 +49,11 @@ import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.internal.AliasFilter;
 import org.opensearch.search.internal.ShardSearchRequest;
 import org.opensearch.security.OpenSearchSecurityPlugin;
-import org.opensearch.security.support.FipsMode;
 import org.opensearch.test.framework.TestSecurityConfig.Role;
 import org.opensearch.test.framework.TestSecurityConfig.User;
 import org.opensearch.test.framework.certificate.CertificateData;
 import org.opensearch.test.framework.certificate.TestCertificates;
+import org.opensearch.test.framework.certificate.TestKeyStores;
 import org.opensearch.test.framework.cluster.ClusterManager;
 import org.opensearch.test.framework.cluster.LocalCluster;
 import org.opensearch.test.framework.cluster.TestRestClient;
@@ -71,7 +70,6 @@ import io.netty.handler.ssl.SslProvider;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
-import static org.opensearch.security.ssl.util.SSLConfigConstants.DEFAULT_STORE_TYPE;
 import static org.opensearch.test.framework.TestSecurityConfig.AuthcDomain.AUTHC_HTTPBASIC_INTERNAL;
 import static org.opensearch.test.framework.TestSecurityConfig.Role.ALL_ACCESS;
 import static org.junit.Assert.assertThrows;
@@ -216,17 +214,13 @@ public class StreamTransportTests {
      * only provider.
      */
     private static FlightClient flightClient(BufferAllocator allocator, CertificateData clientCertificate) throws Exception {
-        final KeyStore keyStore = KeyStore.getInstance(DEFAULT_STORE_TYPE);
-        keyStore.load(null);
-        keyStore.setCertificateEntry("root-ca", TEST_CERTIFICATES.getRootCertificateData().certificate());
-        keyStore.setKeyEntry("client", clientCertificate.getKey(), null, new Certificate[] { clientCertificate.certificate() });
-
-        final TrustManagerFactory trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        trustManagerFactory.init(keyStore);
-        final KeyManagerFactory keyManagerFactory = FipsMode.isEnabled()
-            ? KeyManagerFactory.getInstance("PKIX", "BCJSSE")
-            : KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        keyManagerFactory.init(keyStore, null);
+        final TrustManagerFactory trustManagerFactory = TestKeyStores.createTrustManagerFactory(
+            TEST_CERTIFICATES.getRootCertificateData().certificate()
+        );
+        final KeyManagerFactory keyManagerFactory = TestKeyStores.createKeyManagerFactory(
+            (PrivateKey) clientCertificate.getKey(),
+            clientCertificate.certificate()
+        );
 
         final SslContext sslContext = SslContextBuilder.forClient()
             .sslProvider(SslProvider.JDK)

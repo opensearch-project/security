@@ -48,6 +48,7 @@ import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.support.PemKeyReader;
 import org.opensearch.test.framework.certificate.CertificateData;
 import org.opensearch.test.framework.certificate.TestCertificates;
+import org.opensearch.test.framework.certificate.TestKeyStores;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.instanceOf;
@@ -103,18 +104,10 @@ public class SSLRequestHelperTests {
     // ── SSLContext helpers ────────────────────────────────────────────────────
 
     private static SSLContext buildContext(CertificateData identity, TestCertificates trustSource) throws Exception {
-        KeyStore ks = PemKeyReader.toKeystore(
-            "identity",
-            DEFAULT_STORE_PASSWORD.toCharArray(),
-            new java.security.cert.X509Certificate[] { identity.certificate() },
-            (PrivateKey) identity.getKey()
+        KeyManagerFactory kmf = TestKeyStores.createKeyManagerFactory((PrivateKey) identity.getKey(), identity.certificate());
+        TrustManagerFactory tmf = TestKeyStores.createTrustManagerFactory(
+            PemKeyReader.loadCertificatesFromFile(trustSource.getRootCertificate())
         );
-        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        kmf.init(ks, DEFAULT_STORE_PASSWORD.toCharArray());
-
-        KeyStore ts = PemKeyReader.toTruststore("ca", PemKeyReader.loadCertificatesFromFile(trustSource.getRootCertificate()));
-        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        tmf.init(ts);
 
         SSLContext ctx = SSLContext.getInstance("TLS");
         ctx.init(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
