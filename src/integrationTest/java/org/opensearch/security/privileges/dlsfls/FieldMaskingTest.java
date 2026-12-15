@@ -12,6 +12,7 @@ package org.opensearch.security.privileges.dlsfls;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
 
 import org.apache.lucene.util.BytesRef;
 import org.junit.Test;
@@ -23,6 +24,7 @@ import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.Metadata;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.index.security.FieldValueTransformation;
 import org.opensearch.security.privileges.CompiledRoles;
 import org.opensearch.security.privileges.PrivilegesConfigurationValidationException;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
@@ -232,6 +234,27 @@ public class FieldMaskingTest {
             assertEquals("foobar", field.apply("foobar"));
             assertEquals("foo**bar", field.apply("foo42bar"));
             assertEquals("foo+masked+bar**", field.apply("foo<secret>bar42"));
+        }
+
+        @Test
+        public void regex_toFieldValueTransformation() throws Exception {
+            FieldMasking.FieldMaskingRule.Field field = new FieldMasking.FieldMaskingRule.Field(
+                new FieldMasking.FieldMaskingExpression("field_*::/<secret>/::+masked+::/\\d/::*"),
+                // Regex replacements take precedence over the default hash algorithm.
+                FieldMasking.Config.fromSettings(
+                    Settings.builder().put("plugins.security.masked_fields.algorithm.default", "SHA-256").build()
+                )
+            );
+
+            assertEquals(
+                new FieldValueTransformation.RegexReplace(
+                    List.of(
+                        new FieldValueTransformation.RegexReplacement("<secret>", "+masked+"),
+                        new FieldValueTransformation.RegexReplacement("\\d", "*")
+                    )
+                ),
+                field.toFieldValueTransformation()
+            );
         }
 
         @Test(expected = PrivilegesConfigurationValidationException.class)
