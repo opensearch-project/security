@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -48,7 +49,7 @@ import static org.mockito.Mockito.when;
 /**
  * The internal backend runs its password checks through the throttle: unknown and known users are limited and
  * remembered alike, impersonation does not check a password, and a change of the internal users forgets the
- * remembered failed checks.
+ * remembered failed checks, including one that was still running, so a changed password works at once.
  */
 public class InternalAuthenticationBackendThrottlingTest {
 
@@ -125,6 +126,49 @@ public class InternalAuthenticationBackendThrottlingTest {
         assertThrows(InvalidCredentialsException.class, () -> login("tenant2", "wrong"));
         assertEquals(2, checksOf("tenant1"));
         assertEquals(2, checksOf("tenant2"));
+    }
+
+    @Test
+    public void changedPasswordIsAcceptedAtOnce() {
+        assertThrows(InvalidCredentialsException.class, () -> login("tenant1", "P1-changed"));
+        assertThrows(InvalidCredentialsException.class, () -> login("tenant1", "P1-changed"));
+        assertEquals("the failed check is remembered", 1, checksOf("tenant1"));
+
+        backend.onInternalUsersModelChanged(users(Map.of("tenant1", "P1-changed", "tenant2", "P2-secret")));
+
+        assertEquals("tenant1", login("tenant1", "P1-changed").getName());
+        assertThrows(InvalidCredentialsException.class, () -> login("tenant1", "P1-secret"));
+    }
+
+    @Test
+    public void failedCheckRunningDuringAPasswordChangeIsNotRemembered() throws Exception {
+        // A check of the password that is about to become correct has read the old model and its hash, and is blocked
+        // inside the hash check ...
+        CountDownLatch entered = new CountDownLatch(1);
+        blockedHashes.put("tenant1:P1-secret", entered);
+        AtomicReference<Throwable> outcome = new AtomicReference<>();
+        Thread inFlight = new Thread(() -> {
+            try {
+                login("tenant1", "P1-changed");
+            } catch (Throwable t) {
+                outcome.set(t);
+            }
+        });
+        inFlight.start();
+        threads.add(inFlight);
+        assertTrue("check did not start", entered.await(10, TimeUnit.SECONDS));
+
+        // ... while the new model is swapped in, which also runs invalidateAll() ...
+        backend.onInternalUsersModelChanged(users(Map.of("tenant1", "P1-changed", "tenant2", "P2-secret")));
+
+        // ... and then it fails against the old hash and its failure is recorded.
+        release.countDown();
+        inFlight.join(10_000);
+        assertTrue("the check in flight fails: " + outcome.get(), outcome.get() instanceof InvalidCredentialsException);
+
+        // Its failure must not be remembered: the new password works at once and is checked against the new hash.
+        assertEquals("tenant1", login("tenant1", "P1-changed").getName());
+        assertEquals(1, checks.get("tenant1:P1-changed").get());
     }
 
     @Test

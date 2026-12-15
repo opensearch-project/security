@@ -266,6 +266,33 @@ public class PasswordVerificationThrottleTest {
         assertEquals(2, runs.get());
     }
 
+    @Test
+    public void failedCheckRunningAcrossInvalidateAllIsNotRemembered() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        Thread inFlight = new Thread(() -> assertThrows(InvalidCredentialsException.class, () -> {
+            throttle.verify(credentials("tenant1", "changed"), () -> {
+                entered.countDown();
+                awaitRelease();
+                throw new InvalidCredentialsException("password does not match");
+            });
+        }));
+        inFlight.start();
+        holders.add(inFlight);
+        assertTrue("check did not start", entered.await(10, TimeUnit.SECONDS));
+
+        throttle.invalidateAll();
+        release.countDown();
+        inFlight.join(10_000);
+
+        AtomicInteger runs = new AtomicInteger();
+        User user = throttle.verify(credentials("tenant1", "changed"), () -> {
+            runs.incrementAndGet();
+            return new User("tenant1");
+        });
+        assertEquals("tenant1", user.getName());
+        assertEquals("the failure from before the invalidation is not remembered", 1, runs.get());
+    }
+
     // --- harness -------------------------------------------------------------------------------
 
     private static Settings limit(int limit) {

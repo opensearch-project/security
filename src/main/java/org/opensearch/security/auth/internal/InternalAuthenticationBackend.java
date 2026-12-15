@@ -54,7 +54,7 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
 
     private final PasswordHasher passwordHasher;
     private final PasswordVerificationThrottle passwordVerificationThrottle;
-    private InternalUsersModel internalUsersModel;
+    private volatile InternalUsersModel internalUsersModel;
 
     public InternalAuthenticationBackend(PasswordHasher passwordHasher, PasswordVerificationThrottle passwordVerificationThrottle) {
         this.passwordHasher = passwordHasher;
@@ -185,8 +185,11 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
 
     @Subscribe
     public void onInternalUsersModelChanged(InternalUsersModel ium) {
-        this.internalUsersModel = ium;
         // A changed password takes effect through a new model: forget the checks that failed against the old one.
+        // Swap in the model first, then invalidate. A check reads the throttle's generation before it reads the model,
+        // so a check that still read the old model either sees the generation change when it fails, or its failure
+        // is removed by the clear that follows (see PasswordVerificationThrottle#verify).
+        this.internalUsersModel = ium;
         passwordVerificationThrottle.invalidateAll();
     }
 

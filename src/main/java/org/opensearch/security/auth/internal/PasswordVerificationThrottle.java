@@ -13,6 +13,7 @@ package org.opensearch.security.auth.internal;
 
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 import com.google.common.cache.Cache;
@@ -53,6 +54,9 @@ public class PasswordVerificationThrottle {
 
     // What checks use; replaced as a whole on every setting change. null while throttling is off.
     private volatile State state;
+
+    // Incremented by invalidateAll(), so that a failed check that ran across it is not remembered.
+    private final AtomicLong generation = new AtomicLong();
 
     public PasswordVerificationThrottle(final Settings settings) {
         this.enabled = SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING.get(settings);
@@ -150,13 +154,25 @@ public class PasswordVerificationThrottle {
             throw new AuthBackendThrottledException("Concurrent password verification limit reached, limit " + current.limit);
         }
         try {
-            return passwordCheck.get();
-        } catch (InvalidCredentialsException e) {
-            // Definitive credential failure (wrong user / wrong password / empty password).
-            // Transient errors (e.g. "not configured" during startup/reload)
-            // throw plain OpenSearchSecurityException and are NOT cached.
-            current.incorrectCredentialCache.put(credentials, Boolean.TRUE);
-            throw e;
+            // Read before the check reads the internal users: a check that still reads the old users has then read
+            // the generation from before the change (see the catch block).
+            final long generationAtStart = generation.get();
+            try {
+                return passwordCheck.get();
+            } catch (InvalidCredentialsException e) {
+                // Definitive credential failure (wrong user / wrong password / empty password).
+                // Transient errors (e.g. "not configured" during startup/reload)
+                // throw plain OpenSearchSecurityException and are NOT cached.
+                current.incorrectCredentialCache.put(credentials, Boolean.TRUE);
+                // A check that read the old internal users can fail although the new password is this one.
+                // invalidateAll() increments the generation and then clears the cache, and this put comes before the
+                // second read of the generation. So either that read sees the change and drops the entry here, or the
+                // clear comes after the put and drops it: no stale entry is left in either order.
+                if (generation.get() != generationAtStart) {
+                    current.incorrectCredentialCache.invalidate(credentials);
+                }
+                throw e;
+            }
         } finally {
             if (permits != null) {
                 permits.release();
@@ -169,6 +185,8 @@ public class PasswordVerificationThrottle {
      * takes effect.
      */
     public void invalidateAll() {
+        // Increment first, then clear: see verify().
+        generation.incrementAndGet();
         final State current = state;
         if (current != null) {
             current.incorrectCredentialCache.invalidateAll();
