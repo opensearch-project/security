@@ -46,6 +46,7 @@ import org.opensearch.index.seqno.SequenceNumbers;
 import org.opensearch.security.resources.settings.ResourceSharingFeatureFlagSetting;
 import org.opensearch.security.resources.settings.ResourceSharingProtectedResourcesSetting;
 import org.opensearch.security.setting.OpensearchDynamicSetting;
+import org.opensearch.security.spi.resources.ResourceProvider;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
@@ -255,6 +256,59 @@ public class ResourceIndexListenerTests {
         update("workflow-1", Engine.Result.Type.SUCCESS, SequenceNumbers.UNASSIGNED_SEQ_NO, 0L);
 
         assertEquals("the version is read before the record", INDEX, readIndices.get(0));
+    }
+
+    /** A failed write did not change the document, so its parent id must not reach the sharing record. */
+    @Test
+    public void aFailedWriteDoesNotMoveTheParent() {
+        String childIndex = ".children";
+        resourcePluginInfo.setProtectedTypesSetting(setting(List.of("monitor", "alerting-workflow", "child")));
+        resourcePluginInfo.setResourceSharingExtensions(
+            Set.of(ResourceProviderFixtures.alertingExtension(), ResourceProviderFixtures.extension(childProvider(childIndex)))
+        );
+        List<String> readIndices = stubRecordRead(
+            "{\"resource_id\":\"child-1\",\"created_by\":{\"user\":\"alice\"},\"parent_type\":\"group\",\"parent_id\":\"g1\"}"
+        );
+        Engine.IndexResult result = mock(Engine.IndexResult.class);
+        when(result.isCreated()).thenReturn(false);
+        when(result.getResultType()).thenReturn(Engine.Result.Type.FAILURE);
+        when(result.getSeqNo()).thenReturn(9L);
+        when(result.getTerm()).thenReturn(2L);
+
+        listener.postIndex(
+            new ShardId(childIndex, "_na_", 0),
+            indexOp("child-1", new StringField("group_id", "g2", Field.Store.NO)),
+            result
+        );
+
+        // The visibility restore reads the record once; a parent reconcile would read it a second time
+        String sharingIndex = ResourceSharingIndexHandler.getSharingIndex(childIndex);
+        assertEquals(1, readIndices.stream().filter(sharingIndex::equals).count());
+    }
+
+    /** A provider whose untyped resources are children of {@code group}, with the parent id in {@code group_id}. */
+    private static ResourceProvider childProvider(String index) {
+        return new ResourceProvider() {
+            @Override
+            public String resourceType() {
+                return "child";
+            }
+
+            @Override
+            public String resourceIndexName() {
+                return index;
+            }
+
+            @Override
+            public String parentType() {
+                return "group";
+            }
+
+            @Override
+            public String parentIdField() {
+                return "group_id";
+            }
+        };
     }
 
     private UpdateRequestBuilder stubVisibilityUpdate() {
