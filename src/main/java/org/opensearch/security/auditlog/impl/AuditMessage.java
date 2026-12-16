@@ -137,6 +137,13 @@ public final class AuditMessage {
 
     public static final String REQUEST_LAYER = "audit_request_layer";
 
+    // QUERY_COMPLETED completion-record fields: the one record written per PPL query.
+    public static final String REST_RESPONSE_STATUS = "audit_rest_response_status";
+    public static final String REQUEST_RESULT = "audit_request_result";
+    public static final String REQUEST_DURATION_MILLIS = "audit_request_duration_millis";
+    public static final String REQUEST_FAILURE_DETAILS = "audit_request_failure_details";
+    public static final String QUERY_WLM = "audit_wlm";
+
     public static final String COMPLIANCE_OPERATION = "audit_compliance_operation";
     public static final String COMPLIANCE_DOC_VERSION = "audit_compliance_doc_version";
 
@@ -489,9 +496,90 @@ public final class AuditMessage {
         }
     }
 
-    void addRestMethod(final RestRequest.Method method) {
+    public void addRestMethod(final RestRequest.Method method) {
         if (method != null) {
             auditInfo.put(REST_REQUEST_METHOD, method);
+        }
+    }
+
+    /** Maximum length of the untrusted {@link #REQUEST_FAILURE_DETAILS} message. */
+    static final int MAX_FAILURE_MESSAGE_LENGTH = 2048;
+
+    /**
+     * Sets {@link #REST_RESPONSE_STATUS}: the HTTP status code the client received for this query
+     * (e.g. {@code 200}, {@code 429}). Present on every {@link AuditCategory#QUERY_COMPLETED} record,
+     * success or failure.
+     */
+    public void addResponseStatus(int status) {
+        auditInfo.put(REST_RESPONSE_STATUS, status);
+    }
+
+    /** {@code success} or {@code failure}; the outcome facet on a QUERY_COMPLETED record. */
+    public void addRequestResult(String result) {
+        if (result != null) {
+            auditInfo.put(REQUEST_RESULT, result);
+        }
+    }
+
+    /** Query-level execution time, measured across the completed action. */
+    public void addRequestDurationMillis(long durationMillis) {
+        auditInfo.put(REQUEST_DURATION_MILLIS, durationMillis);
+    }
+
+    /**
+     * Adds the nested {@link #REQUEST_FAILURE_DETAILS} object whose presence signals a failed query.
+     * The {@code message} is untrusted (a cancellation reason can be caller-written), so it is
+     * whitespace-collapsed and bounded to {@link #MAX_FAILURE_MESSAGE_LENGTH}; it is never parsed.
+     */
+    public void addQueryFailureDetails(String type, String source, String message) {
+        Map<String, Object> details = new HashMap<>(4);
+        if (type != null) {
+            details.put("type", type);
+        }
+        if (source != null) {
+            details.put("source", source);
+        }
+        if (message != null && !message.isEmpty()) {
+            String collapsed = message.replaceAll("\\s+", " ").trim();
+            details.put("message", truncate(collapsed, MAX_FAILURE_MESSAGE_LENGTH));
+        }
+        auditInfo.put(REQUEST_FAILURE_DETAILS, details);
+    }
+
+    /**
+     * Adds the nested {@link #QUERY_WLM} object. {@code workloadGroupId} is client-asserted (the
+     * {@code workloadGroupId} header carries it verbatim, with no entitlement check). The resource
+     * fields are present only when workload management acted and reported them. Null fields are omitted.
+     */
+    public void addQueryWlm(
+        String workloadGroupId,
+        String resiliencyMode,
+        String resourceType,
+        Double resourceLimit,
+        Double resourceThreshold,
+        Double resourceUsage
+    ) {
+        Map<String, Object> wlm = new HashMap<>(6);
+        if (workloadGroupId != null) {
+            wlm.put("workload_group_id", workloadGroupId);
+        }
+        if (resiliencyMode != null) {
+            wlm.put("resiliency_mode", resiliencyMode);
+        }
+        if (resourceType != null) {
+            wlm.put("resource_type", resourceType);
+        }
+        if (resourceLimit != null) {
+            wlm.put("resource_limit", resourceLimit);
+        }
+        if (resourceThreshold != null) {
+            wlm.put("resource_threshold", resourceThreshold);
+        }
+        if (resourceUsage != null) {
+            wlm.put("resource_usage", resourceUsage);
+        }
+        if (!wlm.isEmpty()) {
+            auditInfo.put(QUERY_WLM, wlm);
         }
     }
 

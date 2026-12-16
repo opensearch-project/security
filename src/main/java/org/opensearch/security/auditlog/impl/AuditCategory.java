@@ -38,7 +38,9 @@ public enum AuditCategory {
     TRANSPORT_AUDIT,
     RESOURCE_ACCESS_GRANTED,
     RESOURCE_ACCESS_DENIED,
-    RESOURCE_SHARING_CHANGED;
+    RESOURCE_SHARING_CHANGED,
+    // Appended at the end so existing ordinals are unchanged. One record per completed PPL query.
+    QUERY_COMPLETED;
 
     /**
      * Categories that require an authentication/authorization layer to produce events.

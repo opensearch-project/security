@@ -57,6 +57,7 @@ import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.RestRequestFilter;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auditlog.AuditLog.Origin;
+import org.opensearch.security.auditlog.impl.AuditLogImpl;
 import org.opensearch.security.auth.BackendRegistry;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.CompatConfig;
@@ -221,7 +222,7 @@ public class SecurityRestFilter {
                     handleSuperAdminPermissionCheck(channel);
                     return;
                 }
-                delegate.handleRequest(request, channel, client);
+                delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(channel, user), client);
                 return;
             }
             if (user != null) {
@@ -240,8 +241,9 @@ public class SecurityRestFilter {
                 return;
             }
 
-            // Caller was authorized, forward the request to the handler
-            delegate.handleRequest(request, channel, client);
+            // Caller was authorized, forward the request to the handler. The channel may be wrapped so the
+            // literal status the PPL handler sends is captured for the QUERY_COMPLETED audit record.
+            delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(channel, user), client);
         }
 
         private void handleSuperAdminPermissionCheck(RestChannel channel) throws Exception {
@@ -261,6 +263,22 @@ public class SecurityRestFilter {
                 return ((RestRequestFilter) delegate).getFilteredRequest(request);
             }
             return request;
+        }
+
+        /**
+         * Wraps the channel so the status the PPL handler sends is captured for the QUERY_COMPLETED audit
+         * record — but only when that audit category is enabled, so there is no per-request wrapper
+         * allocation when the feature is off (mirrors core's {@code TraceableRestChannel.create}, which
+         * wraps only when the tracer is recording). Returns the channel unchanged otherwise.
+         */
+        private RestChannel maybeCaptureStatusForQueryCompletedAudit(RestChannel channel, User user) {
+            if (auditLog instanceof AuditLogImpl) {
+                final String userName = user == null ? null : user.getName();
+                if (((AuditLogImpl) auditLog).isQueryCompletedAuditEnabled(userName, Origin.REST)) {
+                    return StatusCapturingRestChannel.wrap(channel, threadContext);
+                }
+            }
+            return channel;
         }
     }
 

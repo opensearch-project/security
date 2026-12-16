@@ -90,7 +90,8 @@ public class AuditConfigFilterTest {
             AuditCategory.INDEX_SETTINGS_CHANGED,
             AuditCategory.RESOURCE_ACCESS_GRANTED,
             AuditCategory.RESOURCE_ACCESS_DENIED,
-            AuditCategory.RESOURCE_SHARING_CHANGED
+            AuditCategory.RESOURCE_SHARING_CHANGED,
+            AuditCategory.QUERY_COMPLETED
         );
         // act
         final AuditConfig.Filter auditConfigFilter = AuditConfig.Filter.from(Settings.EMPTY);

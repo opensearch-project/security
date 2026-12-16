@@ -27,6 +27,7 @@ import org.opensearch.index.engine.Engine.Index;
 import org.opensearch.index.engine.Engine.IndexResult;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.secure_sm.AccessController;
+import org.opensearch.security.auditlog.AuditLog.Origin;
 import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.auditlog.routing.AuditMessageRouter;
 import org.opensearch.security.filter.SecurityRequest;
@@ -147,6 +148,35 @@ public class AuditLogImpl extends AbstractAuditLog {
             }
             msg.addRequestId(requestId);
             messageRouter.route(msg);
+        }
+    }
+
+    /**
+     * Whether a {@link AuditCategory#QUERY_COMPLETED} record should be recorded for the given user
+     * and origin. The PPL completion filter evaluates this before building the record, mirroring the
+     * per-layer category checks the REST and transport paths apply.
+     */
+    public boolean isQueryCompletedAuditEnabled(String user, Origin origin) {
+        AuditConfig.Filter filter = getFilter();
+        if (!enabled
+            || filter == null
+            || filter.getDisabledCategories().contains(AuditCategory.QUERY_COMPLETED)
+            || !filter.isAuditEnabled(user)) {
+            return false;
+        }
+        boolean restEnabled = filter.isRestApiAuditEnabled() && !filter.getDisabledRestCategories().contains(AuditCategory.QUERY_COMPLETED);
+        boolean transportEnabled = filter.isTransportApiAuditEnabled()
+            && !filter.getDisabledTransportCategories().contains(AuditCategory.QUERY_COMPLETED);
+        if (origin == Origin.TRANSPORT || origin == Origin.GRPC) {
+            return transportEnabled;
+        }
+        // A PPL query arrives over REST; treat an unknown origin as REST too.
+        return restEnabled;
+    }
+
+    public void logQueryCompleted(AuditMessage message) {
+        if (enabled) {
+            save(message);
         }
     }
 

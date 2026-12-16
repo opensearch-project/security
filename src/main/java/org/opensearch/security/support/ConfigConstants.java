@@ -215,7 +215,9 @@ public class ConfigConstants {
         AuditCategory.INDEX_SETTINGS_CHANGED.toString(),
         AuditCategory.RESOURCE_ACCESS_GRANTED.toString(),
         AuditCategory.RESOURCE_ACCESS_DENIED.toString(),
-        AuditCategory.RESOURCE_SHARING_CHANGED.toString()
+        AuditCategory.RESOURCE_SHARING_CHANGED.toString(),
+        // High-volume (one record per PPL query), so disabled by default like AUTHENTICATED; operators opt in.
+        AuditCategory.QUERY_COMPLETED.toString()
     );
     public static final String OPENDISTRO_SECURITY_AUDIT_IGNORE_USERS = "opendistro_security.audit.ignore_users";
     public static final String OPENDISTRO_SECURITY_AUDIT_IGNORE_REQUESTS = "opendistro_security.audit.ignore_requests";

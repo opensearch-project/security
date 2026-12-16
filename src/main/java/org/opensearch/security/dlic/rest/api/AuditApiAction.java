@@ -151,7 +151,9 @@ public class AuditApiAction extends AbstractApiAction {
             AuditCategory.MISSING_PRIVILEGES,
             AuditCategory.RESOURCE_ACCESS_GRANTED,
             AuditCategory.RESOURCE_ACCESS_DENIED,
-            AuditCategory.RESOURCE_SHARING_CHANGED
+            AuditCategory.RESOURCE_SHARING_CHANGED,
+            // QUERY_COMPLETED is a REST-origin category; operators toggle it via disabled_rest_categories.
+            AuditCategory.QUERY_COMPLETED
         );
 
         public static final Set<AuditCategory> DISABLED_TRANSPORT_CATEGORIES = Set.of(
@@ -167,7 +169,11 @@ public class AuditApiAction extends AbstractApiAction {
             AuditCategory.INDEX_SETTINGS_CHANGED,
             AuditCategory.RESOURCE_ACCESS_GRANTED,
             AuditCategory.RESOURCE_ACCESS_DENIED,
-            AuditCategory.RESOURCE_SHARING_CHANGED
+            AuditCategory.RESOURCE_SHARING_CHANGED,
+            // QUERY_COMPLETED only fires on REST, but it is in the default disabled-categories list, which is
+            // also the legacy fallback for disabled_transport_categories; it must be accepted here so a config
+            // that sets only the legacy split settings still validates.
+            AuditCategory.QUERY_COMPLETED
         );
 
         public static final Set<AuditCategory> DISABLED_CATEGORIES = Sets.union(DISABLED_REST_CATEGORIES, DISABLED_TRANSPORT_CATEGORIES)
