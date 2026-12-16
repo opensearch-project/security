@@ -37,15 +37,15 @@ import static org.opensearch.test.framework.TestSecurityConfig.User.USER_ADMIN;
  */
 public class QueryCompletedAuditConfigApiTest {
 
-    private static final String AUDIT_API = "/_plugins/_security/api/audit";
+    private static final String AUDIT_API = "_plugins/_security/api/audit";
 
     @ClassRule
     public static final LocalCluster cluster = new LocalCluster.Builder().clusterManager(ClusterManager.SINGLENODE)
         .anonymousAuth(false)
         .authc(AUTHC_HTTPBASIC_INTERNAL)
         .users(USER_ADMIN)
-        // restapi access for the admin role so the audit config API is reachable
-        .nodeSettings(Map.of(ConfigConstants.SECURITY_RESTAPI_ROLES_ENABLED, List.of("allaccess")))
+        // restapi admin access for USER_ADMIN's mapped security role so the audit config API is reachable
+        .nodeSettings(Map.of(ConfigConstants.SECURITY_RESTAPI_ROLES_ENABLED, List.of("user_admin__allaccess")))
         // an audit config document in the index enables the audit config hot-reloading API
         .audit(new AuditConfiguration(true).filters(new AuditFilters().enabledRest(true).enabledTransport(true)))
         .build();
