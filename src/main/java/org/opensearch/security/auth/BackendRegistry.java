@@ -337,6 +337,18 @@ public class BackendRegistry {
         HTTPAuthenticator firstChallengingHttpAuthenticator = null;
 
         /*
+        Set when a backend cannot run its check now (AuthBackendThrottledException), for example because the limit on
+        concurrent password verifications is reached. That is not an authentication failure: the throttled domain notifies
+        no failure listener, and the later auth domains are still tried and may authenticate the request.
+        Per-domain outcomes are reported as usual: a later domain that runs its check and fails notifies its own per-backend
+        failure listeners. The request-level outcome is replaced by a 429 if no domain authenticates the request, because the
+        throttled check never decided: no challenge, in the loop or after it, no failed-login audit and no IP failure listeners.
+         */
+        boolean throttled = false;
+        String throttledUsername = null;
+        String throttledReason = null;
+
+        /*
         Iterate through configured auth domains.
          */
         for (final AuthDomain authDomain : restAuthDomains) {
@@ -389,6 +401,8 @@ public class BackendRegistry {
             The authenticator found a credential but refused it before authentication, for example a JWT subject with a
             reserved prefix. An explicit rejection fails the request: later auth domains and anonymous login are not tried.
             The rejected credential is never kept as authCredentials, so it cannot become the effective user.
+            This holds even when an earlier domain was throttled: the rejection does not depend on that domain's check, and
+            the request would be rejected the same way had that check run and failed.
              */
             if (ac != null && ac.isRejected()) {
                 final Optional<SecurityResponse> challengeResponse = firstChallengingHttpAuthenticator == null
@@ -447,6 +461,10 @@ public class BackendRegistry {
                 }
 
                 if (authDomain.isChallenge()) {
+                    if (throttled) {
+                        // A throttled request is not challenged: it is answered 429 unless a later domain authenticates it.
+                        continue;
+                    }
                     final Optional<SecurityResponse> restResponse = httpAuthenticator.reRequestAuthentication(request, null);
                     if (restResponse.isPresent()) {
                         final String authenticatorType = authDomain.getHttpAuthenticator().getType();
@@ -476,6 +494,10 @@ public class BackendRegistry {
             } else {
                 org.apache.logging.log4j.ThreadContext.put("user", ac.getUsername());
                 if (!ac.isComplete()) {
+                    if (throttled) {
+                        // As above: no challenge for a throttled request.
+                        continue;
+                    }
                     // credentials found in request but we need another client challenge
                     final Optional<SecurityResponse> restResponse = httpAuthenticator.reRequestAuthentication(request, ac);
                     if (restResponse.isPresent()) {
@@ -496,31 +518,29 @@ public class BackendRegistry {
              */
             try {
                 authenticatedUser = authcz(userCache, restRoleCache, ac, authDomain.getBackend(), restAuthorizers);
-            } catch (AuthBackendThrottledException throttled) {
+            } catch (AuthBackendThrottledException e) {
                 if (isDebugEnabled) {
                     log.debug(
                         "Authentication throttled for user {} on backend {}: {}",
                         ac != null ? ac.getUsername() : null,
                         authDomain.getBackend().getType(),
-                        throttled.getMessage()
+                        e.getMessage()
                     );
                 }
-                // Stop here. A later domain would answer its own 401 or challenge, and notify the failure
-                // listeners. A capacity rejection must not count against the client address or the user.
-                logThrottled(ac != null ? ac.getUsername() : null, remoteAddress, throttled.getMessage());
-                // 429 + Retry-After: the request was not executed and is safe to retry.
-                request.queueForSending(
-                    new SecurityResponse(
-                        SC_TOO_MANY_REQUESTS,
-                        Map.of("Retry-After", "1"),
-                        "Authentication service temporarily unavailable, please retry later"
-                    )
-                );
-                return false;
+                // Not a failure: this domain notifies no failure listener, so the capacity rejection counts against neither
+                // the client address nor the user. Try the later domains.
+                if (!throttled) {
+                    throttled = true;
+                    throttledUsername = ac != null ? ac.getUsername() : null;
+                    throttledReason = e.getMessage();
+                }
+                continue;
             }
 
             /*
-            In the case where credentials are not validated by the auth backend notify failure listeners and continue.
+            In the case where credentials are not validated by the auth backend notify its failure listeners and continue.
+            This holds for a throttled request too: this domain ran its check and failed, a per-domain outcome. Only the
+            request-level outcome is replaced by the 429 (see above).
              */
             if (authenticatedUser == null) {
                 if (isDebugEnabled) {
@@ -596,6 +616,23 @@ public class BackendRegistry {
         } else {
             if (isDebugEnabled) {
                 log.debug("User still not authenticated after checking {} auth domains", restAuthDomains.size());
+            }
+
+            /*
+            A backend could not run its check now and no later domain authenticated the request. Answer 429 with Retry-After:
+            the check did not run and the request is safe to retry. The 429 replaces the request-level outcome, because the
+            throttled check never decided: no final challenge, no failed-login audit and no IP failure listeners.
+             */
+            if (throttled) {
+                logThrottled(throttledUsername, remoteAddress, throttledReason);
+                request.queueForSending(
+                    new SecurityResponse(
+                        SC_TOO_MANY_REQUESTS,
+                        Map.of("Retry-After", "1"),
+                        "Authentication service temporarily unavailable, please retry later"
+                    )
+                );
+                return false;
             }
 
             /*
@@ -861,7 +898,9 @@ public class BackendRegistry {
      *
      * @return null if user cannot b authenticated
      * @throws AuthBackendThrottledException if the backend cannot run the check now, for example because the limit on
-     *         concurrent password verifications is reached; this is not an authentication failure and the caller answers 429
+     *         concurrent password verifications is reached; this is not an authentication failure: the caller notifies
+     *         none of this backend's failure listeners, tries the later auth domains and answers 429 if none of them
+     *         authenticates the request
      */
     private User authcz(
         final Cache<AuthCredentials, User> cache,
@@ -905,8 +944,8 @@ public class BackendRegistry {
                 });
             } catch (UncheckedExecutionException e) {
                 // Guava wraps the Callable's RuntimeExceptions; unwrap so the
-                // throttle exception propagates to the caller for 429 handling
-                // and security exceptions follow the original null-return path.
+                // throttle exception propagates to the caller (see the catch
+                // below) and security exceptions follow the original null-return path.
                 if (e.getCause() instanceof AuthBackendThrottledException) {
                     throw (AuthBackendThrottledException) e.getCause();
                 }
@@ -916,8 +955,8 @@ public class BackendRegistry {
                 throw e;
             }
         } catch (AuthBackendThrottledException t) {
-            // Propagate capacity rejection so the caller can respond with 429
-            // and skip AuthFailureListener notification (do not penalize IP)
+            // Propagate the capacity rejection: the caller notifies none of this backend's AuthFailureListeners,
+            // tries the later auth domains and answers 429, without IP failure listeners, if none authenticates.
             throw t;
         } catch (Exception e) {
             if (log.isDebugEnabled()) {

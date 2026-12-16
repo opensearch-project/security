@@ -34,6 +34,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
@@ -43,6 +44,7 @@ import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auth.internal.InternalAuthenticationBackend;
 import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.auth.limiting.AddressBasedRateLimiter;
+import org.opensearch.security.auth.limiting.UserNameBasedRateLimiter;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
 import org.opensearch.security.filter.SecurityRequestChannel;
@@ -64,6 +66,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -74,8 +77,10 @@ import static org.mockito.Mockito.when;
 
 /**
  * How BackendRegistry handles a backend that throttles, with the internal backend and its
- * {@link PasswordVerificationThrottle}: a throttled login answers 429 with Retry-After and counts against neither the
- * client address nor the user, a later domain does not answer it, role resolution runs outside the limit, a failed
+ * {@link PasswordVerificationThrottle}: a throttled login is still tried on the later domains and succeeds if one of
+ * them authenticates it; otherwise it answers 429 with Retry-After. The throttled check counts against neither the
+ * client address nor the user, a later domain that fails still notifies its own listeners, and no later domain
+ * challenges the login. Role resolution runs outside the limit, a failed
  * check answered from the incorrect-credential cache still counts as a failure, flushing the cache of a user forgets
  * the failed checks of that user, and all of it applies only while password verification throttling is enabled (off by
  * default).
@@ -214,6 +219,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         assertEquals(List.of("1"), request.queued.getHeaders().get("Retry-After"));
         assertEquals(BODY, request.queued.getBody());
         verify(backendListener, never()).onAuthFailure(any(), any(), any());
+        verify(auditLog, never()).logFailedLogin(any(), anyBoolean(), any(), any());
         assertEquals(0, checksOf("other"));
     }
 
@@ -281,8 +287,132 @@ public class BackendRegistryPasswordVerificationLimitTest {
     }
 
     @Test
+    public void laterDomainAuthenticatesAThrottledLogin() throws Exception {
+        clusterSettings.applySettings(limit(1));
+        AuthenticationBackend second = secondBackend(true);
+        AuthFailureListener secondListener = mock(AuthFailureListener.class);
+        configureWithSecondDomain(new AuthDomain(second, basicAuthenticator(), false, 1), secondListener);
+
+        holdPermit("holder");
+        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        boolean authenticated = login(request);
+
+        assertTrue("the second domain authenticates the request, got " + request.status(), authenticated);
+        assertNull("no response is sent: the request goes on", request.queued);
+        assertEquals("the internal check did not run", 0, checksOf("other"));
+        verify(second).authenticate(any());
+        verify(backendListener, never()).onAuthFailure(any(), any(), any());
+        verify(secondListener, never()).onAuthFailure(any(), any(), any());
+        assertFalse(ipBlocked());
+    }
+
+    @Test
+    public void throttledLoginThatALaterDomainFailsAnswers429() throws Exception {
+        clusterSettings.applySettings(limit(1));
+        AuthenticationBackend second = secondBackend(false);
+        AuthFailureListener secondListener = mock(AuthFailureListener.class);
+        // A challenging domain with credentials: without the throttle, its failure ends in its final challenge.
+        HTTPAuthenticator challenging = basicAuthenticator();
+        when(challenging.reRequestAuthentication(any(), any())).thenReturn(
+            Optional.of(new SecurityResponse(401, Map.of("WWW-Authenticate", "Basic realm=\"OpenSearch Security\""), "challenge"))
+        );
+        configureWithSecondDomain(new AuthDomain(second, challenging, true, 1), secondListener);
+
+        holdPermit("holder");
+        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        assertFalse(login(request));
+
+        assertEquals(429, request.status());
+        assertEquals(List.of("1"), request.queued.getHeaders().get("Retry-After"));
+        assertEquals(BODY, request.queued.getBody());
+        verify(second).authenticate(any());
+        verify(challenging, never()).reRequestAuthentication(any(), any());
+        verify(backendListener, never()).onAuthFailure(any(), any(), any());
+        verify(secondListener, times(1)).onAuthFailure(any(), argThatUser("other"), any());
+        // The IP limiter allows 1 try, so any IP listener notification would block the address.
+        assertFalse("a capacity rejection must not block the client address", ipBlocked());
+        verify(auditLog, never()).logFailedLogin(any(), anyBoolean(), any(), any());
+    }
+
+    @Test
+    public void repeatedThrottledLoginsThatALaterDomainFailsBlockTheUserOnThatDomainOnly() throws Exception {
+        clusterSettings.applySettings(limit(1));
+        AuthenticationBackend second = secondBackend(false);
+        UserNameBasedRateLimiter secondUserLimiter = new UserNameBasedRateLimiter(
+            Settings.builder().put("allowed_tries", 2).put("time_window_seconds", 60).put("block_expiry_seconds", 180).build(),
+            null
+        );
+        TreeSet<AuthDomain> domains = new TreeSet<>(
+            List.of(new AuthDomain(backend, basicAuthenticator(), false, 0), new AuthDomain(second, basicAuthenticator(), false, 1))
+        );
+        DynamicConfigModel dcm = dynamicConfig(
+            domains,
+            Collections.emptySet(),
+            ImmutableMultimap.of(backend.getClass().getName(), backendListener, second.getClass().getName(), secondUserLimiter)
+        );
+        when(dcm.getAuthBackendClientBlockRegistries()).thenReturn(ImmutableMultimap.of(second.getClass().getName(), secondUserLimiter));
+        registry.onDynamicConfigModelChanged(dcm);
+
+        holdPermit("holder");
+        List<Integer> statuses = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            TestRequestChannel request = new TestRequestChannel("other", "wrong");
+            assertFalse(login(request));
+            statuses.add(request.status());
+        }
+
+        assertTrue("the user is blocked on the later domain", secondUserLimiter.isBlocked("other"));
+        verify(second, times(2)).authenticate(any()); // the third login skips the later domain
+        // The internal domain still tries the user and is still throttled: 429 each time, not an answer for a blocked user.
+        assertEquals(List.of(429, 429, 429), statuses);
+        assertEquals("the internal check never ran", 0, checksOf("other"));
+        verify(backendListener, never()).onAuthFailure(any(), any(), any());
+        assertFalse("a capacity rejection must not block the client address", ipBlocked());
+    }
+
+    @Test
+    public void throttledLoginIsNotReRequestedByALaterDomainWithIncompleteCredentials() throws Exception {
+        clusterSettings.applySettings(limit(1));
+        HTTPAuthenticator incomplete = mock(HTTPAuthenticator.class);
+        when(incomplete.getType()).thenReturn("kerberos");
+        when(incomplete.extractCredentials(any(), any())).thenAnswer(invocation -> new AuthCredentials("other"));
+        when(incomplete.reRequestAuthentication(any(), any())).thenReturn(
+            Optional.of(new SecurityResponse(401, Map.of("WWW-Authenticate", "Negotiate"), "challenge"))
+        );
+        AuthenticationBackend second = secondBackend(true);
+        configure(registry, new AuthDomain(second, incomplete, false, 1));
+
+        holdPermit("holder");
+        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        assertFalse(login(request));
+
+        assertEquals(429, request.status());
+        verify(incomplete, never()).reRequestAuthentication(any(), any());
+        verify(second, never()).authenticate(any());
+        assertFalse("a capacity rejection must not block the client address", ipBlocked());
+    }
+
+    @Test
+    public void rejectedCredentialOfALaterDomainStillFailsAThrottledLogin() throws Exception {
+        clusterSettings.applySettings(limit(1));
+        HTTPAuthenticator rejecting = mock(HTTPAuthenticator.class);
+        when(rejecting.getType()).thenReturn("jwt");
+        when(rejecting.extractCredentials(any(), any())).thenReturn(
+            AuthCredentials.rejected("reserved-subject", AuthenticationFailureReason.RESERVED_SUBJECT_PREFIX)
+        );
+        configure(registry, new AuthDomain(mock(AuthenticationBackend.class), rejecting, false, 1));
+
+        holdPermit("holder");
+        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        assertFalse(login(request));
+
+        // An explicit rejection is not a challenge: it fails the request as it would had the internal check run and failed.
+        assertEquals(401, request.status());
+    }
+
+    @Test
     public void throttledLoginIsNotChallengedByALaterDomain() throws Exception {
-        // basic (challenge: false) followed by a challenging domain that finds no credentials of its own
+        // basic (challenge: false) followed by a challenging domain that finds no credentials of its own: it is skipped
         HTTPAuthenticator challenging = mock(HTTPAuthenticator.class);
         when(challenging.getType()).thenReturn("saml");
         when(challenging.reRequestAuthentication(any(), any())).thenReturn(
@@ -299,6 +429,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
 
         assertEquals(429, request.status());
         assertFalse("a capacity rejection must not block the client address", ipBlocked());
+        verify(challenging).extractCredentials(any(), any());
         verify(challenging, never()).reRequestAuthentication(any(), any());
         verify(backendListener, never()).onAuthFailure(any(), any(), any());
     }
@@ -429,6 +560,37 @@ public class BackendRegistryPasswordVerificationLimitTest {
         r.onDynamicConfigModelChanged(
             dynamicConfig(domains, authorizers, ImmutableMultimap.of(backend.getClass().getName(), backendListener))
         );
+    }
+
+    /** The internal basic domain at order 0, then {@code second} with its own per-backend failure listener. */
+    private void configureWithSecondDomain(AuthDomain second, AuthFailureListener secondListener) {
+        TreeSet<AuthDomain> domains = new TreeSet<>(List.of(new AuthDomain(backend, basicAuthenticator(), false, 0), second));
+        registry.onDynamicConfigModelChanged(
+            dynamicConfig(
+                domains,
+                Collections.emptySet(),
+                ImmutableMultimap.of(
+                    backend.getClass().getName(),
+                    backendListener,
+                    second.getBackend().getClass().getName(),
+                    secondListener
+                )
+            )
+        );
+    }
+
+    /** A second password backend, for example LDAP, that accepts or refuses every user. */
+    private static AuthenticationBackend secondBackend(boolean authenticates) {
+        AuthenticationBackend second = mock(AuthenticationBackend.class);
+        when(second.getType()).thenReturn("ldap");
+        when(second.authenticate(any())).thenAnswer(invocation -> {
+            if (!authenticates) {
+                throw new OpenSearchSecurityException("invalid credentials");
+            }
+            AuthenticationContext context = invocation.getArgument(0);
+            return new User(context.getCredentials().getUsername());
+        });
+        return second;
     }
 
     private DynamicConfigModel dynamicConfig(

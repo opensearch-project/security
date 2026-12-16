@@ -15,10 +15,14 @@ package org.opensearch.security.auth;
  *
  * <p>Callers MUST differentiate this from authentication failure so that:
  * <ul>
- *   <li>The caller responds with 429 Too Many Requests rather than 401.</li>
- *   <li>The IP-based rate limiter is NOT incremented -- throttling is not a
- *       credential failure and must not lock out legitimate clients during
- *       load spikes.</li>
+ *   <li>The later auth domains are still tried; if none of them authenticates
+ *       the request, the caller responds with 429 Too Many Requests rather
+ *       than 401 or a challenge.</li>
+ *   <li>The failure listeners of the throttled backend are not notified, and
+ *       the request does not count against its IP address -- throttling is
+ *       not a credential failure and must not lock out legitimate clients
+ *       during load spikes. A later backend that runs its check and fails
+ *       still notifies its own failure listeners.</li>
  * </ul>
  */
 public class AuthBackendThrottledException extends RuntimeException {
