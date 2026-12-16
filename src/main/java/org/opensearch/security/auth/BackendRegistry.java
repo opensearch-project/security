@@ -34,6 +34,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedSet;
@@ -61,6 +62,7 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auth.blocking.ClientBlockRegistry;
 import org.opensearch.security.auth.internal.NoOpAuthenticationBackend;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
 import org.opensearch.security.filter.GrpcRequestChannel;
@@ -111,6 +113,7 @@ public class BackendRegistry {
     private final ThreadPool threadPool;
     private final UserInjector userInjector;
     private final ClusterInfoHolder clusterInfoHolder;
+    private final PasswordVerificationThrottle passwordVerificationThrottle;
     private int ttlInMin;
     private Cache<AuthCredentials, User> userCache; // rest standard
     private final AtomicLong throttledSinceLastLog = new AtomicLong();
@@ -180,7 +183,8 @@ public class BackendRegistry {
         final XFFResolver xffResolver,
         final AuditLog auditLog,
         final ThreadPool threadPool,
-        final ClusterInfoHolder clusterInfoHolder
+        final ClusterInfoHolder clusterInfoHolder,
+        final PasswordVerificationThrottle passwordVerificationThrottle
     ) {
         this.adminDns = adminDns;
         this.opensearchSettings = settings;
@@ -188,6 +192,7 @@ public class BackendRegistry {
         this.auditLog = auditLog;
         this.threadPool = threadPool;
         this.clusterInfoHolder = clusterInfoHolder;
+        this.passwordVerificationThrottle = Objects.requireNonNull(passwordVerificationThrottle);
         this.userInjector = new UserInjector(settings, threadPool, auditLog, xffResolver);
         this.restAuthDomains = Collections.emptySortedSet();
         this.ipAuthFailureListeners = Collections.emptyList();
@@ -235,6 +240,9 @@ public class BackendRegistry {
 
         // Invalidate entries in the restRoleCache by iterating over the keys and matching the username.
         restRoleCache.asMap().keySet().stream().filter(user -> usernamesAsSet.contains(user.getName())).forEach(restRoleCache::invalidate);
+
+        // Forget their failed password checks too, so flushing a user also lifts the throttling of that user.
+        passwordVerificationThrottle.invalidateUsers(usernamesAsSet);
 
         // If the user isn't found it still says this, which could be bad
         log.debug("Cache invalidated for all valid users from list: {}", String.join(", ", usernamesAsSet));

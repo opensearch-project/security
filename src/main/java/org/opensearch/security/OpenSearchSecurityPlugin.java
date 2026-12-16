@@ -1626,11 +1626,11 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         userService = new UserService(cs, cr, passwordHasher, settings, localClient);
 
         final XFFResolver xffResolver = new XFFResolver(threadPool);
-        backendRegistry = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, cih);
-        backendRegistry.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
-        cr.subscribeOnChange(configMap -> { backendRegistry.invalidateCache(); });
         final PasswordVerificationThrottle passwordVerificationThrottle = new PasswordVerificationThrottle(settings);
         passwordVerificationThrottle.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
+        backendRegistry = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, cih, passwordVerificationThrottle);
+        backendRegistry.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
+        cr.subscribeOnChange(configMap -> { backendRegistry.invalidateCache(); });
 
         final CompatConfig compatConfig = new CompatConfig(environment, transportPassiveAuthSetting);
 

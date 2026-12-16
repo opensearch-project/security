@@ -267,6 +267,26 @@ public class PasswordVerificationThrottleTest {
     }
 
     @Test
+    public void invalidateUsersForgetsOnlyTheirFailedChecks() {
+        AtomicInteger runs = new AtomicInteger();
+        assertThrows(InvalidCredentialsException.class, () -> throttle.verify(credentials("tenant1", "wrong"), failing(runs)));
+        assertThrows(InvalidCredentialsException.class, () -> throttle.verify(credentials("tenant2", "wrong"), failing(runs)));
+
+        throttle.invalidateUsers(List.of("tenant1"));
+
+        assertThrows(InvalidCredentialsException.class, () -> throttle.verify(credentials("tenant1", "wrong"), failing(runs)));
+        assertThrows(InvalidCredentialsException.class, () -> throttle.verify(credentials("tenant2", "wrong"), failing(runs)));
+        assertEquals("only the failed check of tenant1 runs again", 3, runs.get());
+    }
+
+    @Test
+    public void invalidateUsersWhileThrottlingIsOffDoesNothing() {
+        throttle = newThrottle(Settings.EMPTY);
+        throttle.invalidateUsers(List.of("tenant1"));
+        assertEquals("tenant1", throttle.verify(credentials("tenant1", "secret"), () -> new User("tenant1")).getName());
+    }
+
+    @Test
     public void failedCheckRunningAcrossInvalidateAllIsNotRemembered() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         Thread inFlight = new Thread(() -> assertThrows(InvalidCredentialsException.class, () -> {

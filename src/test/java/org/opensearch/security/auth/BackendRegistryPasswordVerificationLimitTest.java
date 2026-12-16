@@ -76,8 +76,9 @@ import static org.mockito.Mockito.when;
  * How BackendRegistry handles a backend that throttles, with the internal backend and its
  * {@link PasswordVerificationThrottle}: a throttled login answers 429 with Retry-After and counts against neither the
  * client address nor the user, a later domain does not answer it, role resolution runs outside the limit, a failed
- * check answered from the incorrect-credential cache still counts as a failure, and all of it applies only while
- * password verification throttling is enabled (off by default).
+ * check answered from the incorrect-credential cache still counts as a failure, flushing the cache of a user forgets
+ * the failed checks of that user, and all of it applies only while password verification throttling is enabled (off by
+ * default).
  */
 public class BackendRegistryPasswordVerificationLimitTest {
 
@@ -150,7 +151,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         PasswordVerificationThrottle throttle = new PasswordVerificationThrottle(settings);
         backend = spy(new InternalAuthenticationBackend(passwordHasher, throttle));
         backend.onInternalUsersModelChanged(users);
-        BackendRegistry r = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, clusterInfoHolder);
+        BackendRegistry r = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, clusterInfoHolder, throttle);
         clusterSettings = new ClusterSettings(
             settings,
             Set.of(
@@ -349,17 +350,40 @@ public class BackendRegistryPasswordVerificationLimitTest {
     }
 
     @Test
-    public void failedChecksAreForgottenWhenInternalUsersChangeNotOnAUserFlush() throws Exception {
+    public void userCacheFlushForgetsOnlyThatUsersFailedChecks() throws Exception {
         useLenientIpLimiter();
         assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        assertFalse(login(new TestRequestChannel("other", "wrong")));
 
-        // A per-user flush only clears BackendRegistry's own caches; the failed check is still remembered.
         registry.invalidateUserCache(new String[] { "tenant1" });
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        assertEquals(1, checksOf("tenant1"));
 
-        // A password change reloads the internal users, which forgets all failed checks.
-        backend.onInternalUsersModelChanged(users);
+        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        assertFalse(login(new TestRequestChannel("other", "wrong")));
+        assertEquals("the flushed user's wrong password is checked again", 2, checksOf("tenant1"));
+        assertEquals("the failed check of another user is still remembered", 1, checksOf("other"));
+    }
+
+    @Test
+    public void failedCheckRunningDuringAUserCacheFlushIsNotRemembered() throws Exception {
+        useLenientIpLimiter();
+        // A wrong-password check of tenant1 is blocked inside the hash check ...
+        CountDownLatch entered = new CountDownLatch(1);
+        blockedHashes.put("tenant1:secret", entered);
+        TestRequestChannel inFlightRequest = new TestRequestChannel("tenant1", "wrong");
+        Thread inFlight = new Thread(() -> login(inFlightRequest));
+        inFlight.start();
+        threads.add(inFlight);
+        assertTrue("check did not start", entered.await(10, TimeUnit.SECONDS));
+
+        // ... while the cache of tenant1 is flushed ...
+        registry.invalidateUserCache(new String[] { "tenant1" });
+
+        // ... and then it fails.
+        release.countDown();
+        inFlight.join(10_000);
+        assertEquals(401, inFlightRequest.status());
+
+        // Its failure must not be remembered: the same wrong password is checked again.
         assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
         assertEquals(2, checksOf("tenant1"));
     }
