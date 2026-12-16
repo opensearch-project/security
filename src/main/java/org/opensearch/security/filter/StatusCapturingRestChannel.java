@@ -20,20 +20,9 @@ import org.opensearch.rest.RestResponse;
 import org.opensearch.rest.StreamingRestChannel;
 
 /**
- * A {@link RestChannel} that delegates every call to the channel it wraps and, at
- * {@link #sendResponse(RestResponse)}, records the HTTP status the response carries into the
- * {@link QueryCompletedAuditFilter#RESPONSE_STATUS_TRANSIENT} ThreadContext transient before sending.
- *
- * <p>This is the single source of truth for {@code audit_rest_response_status}: the literal
- * {@code RestResponse.status()} the handler sent to the client, captured with no exception-to-status
- * reasoning. {@link QueryCompletedAuditFilter} reads the transient when it writes the QUERY_COMPLETED
- * record. The pattern (a delegating {@code RestChannel} that observes the outgoing response) matches
- * core's {@code TraceableRestChannel} and {@code RestController.ResourceHandlingHttpChannel}.</p>
- *
- * <p>Only the first status sent in a request is recorded (guarded against a double send, and against
- * {@code ThreadContext.putTransient} throwing on a duplicate key). The transient is request-scoped —
- * core stashes a fresh ThreadContext per REST request — so it never leaks across requests, and a
- * non-PPL request that never has its transient read is harmless.</p>
+ * A {@link RestChannel} that delegates to the channel it wraps and records the HTTP status of the
+ * response it sends into the {@link QueryCompletedAuditFilter#RESPONSE_STATUS_TRANSIENT} transient,
+ * which {@link QueryCompletedAuditFilter} reads. Only the first status is recorded.
  */
 public final class StatusCapturingRestChannel implements RestChannel {
 
@@ -45,13 +34,8 @@ public final class StatusCapturingRestChannel implements RestChannel {
         this.threadContext = threadContext;
     }
 
-    /**
-     * Wraps {@code delegate} so the status it sends is captured. A {@link StreamingRestChannel} is
-     * returned unwrapped: PPL is not a streaming route, and wrapping a streaming channel in a plain
-     * {@code RestChannel} would break streaming handlers that cast to {@code StreamingRestChannel}
-     * (the same guard core's {@code TraceableRestChannel.create} applies).
-     */
     public static RestChannel wrap(RestChannel delegate, ThreadContext threadContext) {
+        // A streaming channel is returned unwrapped so handlers that cast to StreamingRestChannel still work.
         if (delegate instanceof StreamingRestChannel) {
             return delegate;
         }

@@ -137,7 +137,7 @@ public final class AuditMessage {
 
     public static final String REQUEST_LAYER = "audit_request_layer";
 
-    // QUERY_COMPLETED completion-record fields: the one record written per PPL query.
+    // QUERY_COMPLETED fields
     public static final String REST_RESPONSE_STATUS = "audit_rest_response_status";
     public static final String REQUEST_RESULT = "audit_request_result";
     public static final String REQUEST_DURATION_MILLIS = "audit_request_duration_millis";
@@ -502,35 +502,24 @@ public final class AuditMessage {
         }
     }
 
-    /** Maximum length of the untrusted {@link #REQUEST_FAILURE_DETAILS} message. */
     static final int MAX_FAILURE_MESSAGE_LENGTH = 2048;
 
-    /**
-     * Sets {@link #REST_RESPONSE_STATUS}: the HTTP status code the client received for this query
-     * (e.g. {@code 200}, {@code 429}). Present on every {@link AuditCategory#QUERY_COMPLETED} record,
-     * success or failure.
-     */
     public void addResponseStatus(int status) {
         auditInfo.put(REST_RESPONSE_STATUS, status);
     }
 
-    /** {@code success} or {@code failure}; the outcome facet on a QUERY_COMPLETED record. */
     public void addRequestResult(String result) {
         if (result != null) {
             auditInfo.put(REQUEST_RESULT, result);
         }
     }
 
-    /** Query-level execution time, measured across the completed action. */
     public void addRequestDurationMillis(long durationMillis) {
         auditInfo.put(REQUEST_DURATION_MILLIS, durationMillis);
     }
 
-    /**
-     * Adds the nested {@link #REQUEST_FAILURE_DETAILS} object whose presence signals a failed query.
-     * The {@code message} is untrusted (a cancellation reason can be caller-written), so it is
-     * whitespace-collapsed and bounded to {@link #MAX_FAILURE_MESSAGE_LENGTH}; it is never parsed.
-     */
+    // message is untrusted (a cancellation reason can be caller-written), so it is whitespace-collapsed,
+    // bounded, and never parsed.
     public void addQueryFailureDetails(String type, String source, String message) {
         Map<String, Object> details = new HashMap<>(4);
         if (type != null) {
@@ -546,11 +535,7 @@ public final class AuditMessage {
         auditInfo.put(REQUEST_FAILURE_DETAILS, details);
     }
 
-    /**
-     * Adds the nested {@link #QUERY_WLM} object. {@code workloadGroupId} is client-asserted (the
-     * {@code workloadGroupId} header carries it verbatim, with no entitlement check). The resource
-     * fields are present only when workload management acted and reported them. Null fields are omitted.
-     */
+    // workloadGroupId is client-asserted (the header is not entitlement-checked). Null fields are omitted.
     public void addQueryWlm(
         String workloadGroupId,
         String resiliencyMode,

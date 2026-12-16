@@ -1295,10 +1295,6 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         if (!client && !disabled && !sslConfig.isSslOnlyMode()) {
             filters.add(Objects.requireNonNull(sf));
 
-            // A Security-owned ActionFilter on the PPL action writes one QUERY_COMPLETED record per query.
-            // Registered only in FGAC mode (alongside SecurityFilter) and only when there is a real audit
-            // sink (AuditLogImpl). The category is default-disabled, so the record is written only when an
-            // operator opts in; the gate is re-checked per request in the filter.
             if (auditLog instanceof AuditLogImpl) {
                 filters.add(new QueryCompletedAuditFilter((AuditLogImpl) auditLog, cs, threadPool));
             }

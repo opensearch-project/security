@@ -241,8 +241,7 @@ public class SecurityRestFilter {
                 return;
             }
 
-            // Caller was authorized, forward the request to the handler. The channel may be wrapped so the
-            // literal status the PPL handler sends is captured for the QUERY_COMPLETED audit record.
+            // Caller was authorized, forward the request to the handler
             delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(channel, user), client);
         }
 
@@ -265,12 +264,8 @@ public class SecurityRestFilter {
             return request;
         }
 
-        /**
-         * Wraps the channel so the status the PPL handler sends is captured for the QUERY_COMPLETED audit
-         * record — but only when that audit category is enabled, so there is no per-request wrapper
-         * allocation when the feature is off (mirrors core's {@code TraceableRestChannel.create}, which
-         * wraps only when the tracer is recording). Returns the channel unchanged otherwise.
-         */
+        // Wrap the channel only when QUERY_COMPLETED audit is enabled, to avoid a per-request allocation
+        // when the feature is off.
         private RestChannel maybeCaptureStatusForQueryCompletedAudit(RestChannel channel, User user) {
             if (auditLog instanceof AuditLogImpl) {
                 final String userName = user == null ? null : user.getName();

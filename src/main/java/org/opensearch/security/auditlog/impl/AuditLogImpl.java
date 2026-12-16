@@ -151,11 +151,7 @@ public class AuditLogImpl extends AbstractAuditLog {
         }
     }
 
-    /**
-     * Whether a {@link AuditCategory#QUERY_COMPLETED} record should be recorded for the given user
-     * and origin. The PPL completion filter evaluates this before building the record, mirroring the
-     * per-layer category checks the REST and transport paths apply.
-     */
+    /** Whether a {@link AuditCategory#QUERY_COMPLETED} record should be recorded for the given user and origin. */
     public boolean isQueryCompletedAuditEnabled(String user, Origin origin) {
         AuditConfig.Filter filter = getFilter();
         if (!enabled

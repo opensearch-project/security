@@ -216,7 +216,7 @@ public class ConfigConstants {
         AuditCategory.RESOURCE_ACCESS_GRANTED.toString(),
         AuditCategory.RESOURCE_ACCESS_DENIED.toString(),
         AuditCategory.RESOURCE_SHARING_CHANGED.toString(),
-        // High-volume (one record per PPL query), so disabled by default like AUTHENTICATED; operators opt in.
+        // Disabled by default like the other high-volume categories above.
         AuditCategory.QUERY_COMPLETED.toString()
     );
     public static final String OPENDISTRO_SECURITY_AUDIT_IGNORE_USERS = "opendistro_security.audit.ignore_users";

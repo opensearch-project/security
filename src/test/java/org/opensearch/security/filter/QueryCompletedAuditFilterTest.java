@@ -45,13 +45,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Unit tests for {@link QueryCompletedAuditFilter}: the record shape on success, the failure
- * classification matrix, status capture, the audit gate, and that the reflected PPL accessors resolve.
- *
- * <p>Security has no compile dependency on sql, so the tests model sql's cause-chained wrapper with a
- * security-local {@link WrappedQueryException} (which chains its cause through {@link Throwable#getCause()}
- * exactly as sql's {@code ErrorReport} does) and drive the filter through a stand-in PPL request. No
- * classes are planted in sql's package.</p>
+ * Unit tests for {@link QueryCompletedAuditFilter}: record shape, the failure classification matrix,
+ * status capture, and the audit gate. Security has no sql dependency, so a security-local
+ * {@link WrappedQueryException} models sql's cause-chained error and a stand-in request is used.
  */
 public class QueryCompletedAuditFilterTest {
 
@@ -206,7 +202,6 @@ public class QueryCompletedAuditFilterTest {
         assertEquals("wlm", failureDetails(r).get("source"));
         assertEquals(429, r.getAsMap().get(AuditMessage.REST_RESPONSE_STATUS));
         assertEquals("grpA", wlm(r).get("workload_group_id"));
-        // Phase 1 carries no resource numbers.
         assertNull(wlm(r).get("resource_type"));
         assertNull(wlm(r).get("resource_limit"));
     }
