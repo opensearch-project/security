@@ -366,6 +366,9 @@ public class ConfigConstants {
     public static final int SECURITY_RESTAPI_BULK_MAX_ENTRIES_DEFAULT = 1_000;
     public static final int SECURITY_RESTAPI_BULK_MAX_ENTRIES_MIN = 1;
     public static final int SECURITY_RESTAPI_BULK_MAX_ENTRIES_MAX = 100_000;
+    // Format of the time stamps the plugin stores in the attributes of an internal user, either epoch_seconds or iso_8601.
+    public static final String SECURITY_RESTAPI_INTERNAL_USER_TIMESTAMP_FORMAT = SECURITY_SETTINGS_PREFIX
+        + "restapi.internal_user_timestamp_format";
     // Illegal Opcodes from here on
     public static final String SECURITY_UNSUPPORTED_DISABLE_REST_AUTH_INITIALLY = SECURITY_SETTINGS_PREFIX
         + "unsupported.disable_rest_auth_initially";
