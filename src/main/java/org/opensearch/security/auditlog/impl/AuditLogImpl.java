@@ -153,11 +153,20 @@ public class AuditLogImpl extends AbstractAuditLog {
 
     /** Whether a {@link AuditCategory#QUERY_COMPLETED} record should be recorded for the given user and origin. */
     public boolean isQueryCompletedAuditEnabled(String user, Origin origin) {
+        return isQueryCompletedAuditEnabled(user, origin, null, null);
+    }
+
+    /** As above, additionally skipping requests excluded by {@code ignore_requests}. */
+    public boolean isQueryCompletedAuditEnabled(String user, Origin origin, String restPath, String action) {
         AuditConfig.Filter filter = getFilter();
         if (!enabled
             || filter == null
             || filter.getDisabledCategories().contains(AuditCategory.QUERY_COMPLETED)
             || !filter.isAuditEnabled(user)) {
+            return false;
+        }
+        // ignore_requests matches a REST path or a transport action name through the same matcher.
+        if ((restPath != null && filter.isRequestAuditDisabled(restPath)) || (action != null && filter.isRequestAuditDisabled(action))) {
             return false;
         }
         boolean restEnabled = filter.isRestApiAuditEnabled() && !filter.getDisabledRestCategories().contains(AuditCategory.QUERY_COMPLETED);

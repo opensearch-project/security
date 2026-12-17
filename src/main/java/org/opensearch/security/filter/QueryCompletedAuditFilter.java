@@ -132,7 +132,7 @@ public class QueryCompletedAuditFilter implements ActionFilter {
         long startNanos
     ) {
         try {
-            if (!auditLog.isQueryCompletedAuditEnabled(userName, Origin.REST)) {
+            if (!auditLog.isQueryCompletedAuditEnabled(userName, Origin.REST, path, PPL_ACTION)) {
                 return;
             }
             final long durationMillis = (System.nanoTime() - startNanos) / 1_000_000L;

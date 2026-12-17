@@ -7,6 +7,7 @@
  */
 package org.opensearch.security.filter;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -26,8 +27,13 @@ import org.opensearch.core.action.ActionResponse;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.tasks.TaskCancelledException;
 import org.opensearch.rest.RestRequest;
+import org.opensearch.security.auditlog.AuditTestUtils;
 import org.opensearch.security.auditlog.impl.AuditLogImpl;
 import org.opensearch.security.auditlog.impl.AuditMessage;
+import org.opensearch.security.auditlog.integration.TestAuditlogImpl;
+import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.test.AbstractSecurityUnitTest;
+import org.opensearch.security.user.User;
 import org.opensearch.tasks.CancellableTask;
 import org.opensearch.tasks.Task;
 import org.opensearch.threadpool.ThreadPool;
@@ -96,7 +102,7 @@ public class QueryCompletedAuditFilterTest {
         final AtomicReference<AuditMessage> captured = new AtomicReference<>();
 
         Fixture(boolean auditEnabled) {
-            when(auditLog.isQueryCompletedAuditEnabled(any(), any())).thenReturn(auditEnabled);
+            when(auditLog.isQueryCompletedAuditEnabled(any(), any(), any(), any())).thenReturn(auditEnabled);
             doAnswer(inv -> {
                 captured.set(inv.getArgument(0));
                 return null;
@@ -307,5 +313,92 @@ public class QueryCompletedAuditFilterTest {
             mock(ThreadPool.class)
         );
         assertEquals(Integer.MIN_VALUE + 1, filter.order());
+    }
+
+    /** A PPL request whose reflected getPath() returns the configured value (null allowed). */
+    static final class PathPplRequest extends ActionRequest {
+        private final String path;
+
+        PathPplRequest(String path) {
+            this.path = path;
+        }
+
+        public String getRequest() {
+            return "source=t | head 1";
+        }
+
+        public String getPath() {
+            return path;
+        }
+
+        @Override
+        public ActionRequestValidationException validate() {
+            return null;
+        }
+    }
+
+    /**
+     * Drives the filter end-to-end against a real {@link AuditLogImpl} (QUERY_COMPLETED enabled) with the
+     * given {@code ignore_requests} patterns, and returns the number of records the audit sink captured.
+     */
+    @SuppressWarnings("unchecked")
+    private static int recordsWithIgnoreRequests(List<String> ignoreRequests, String requestPath) {
+        Settings settings = Settings.builder()
+            .put("plugins.security.audit.type", TestAuditlogImpl.class.getName())
+            .putList(ConfigConstants.SECURITY_AUDIT_CONFIG_DISABLED_CATEGORIES, "NONE")
+            .putList(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_IGNORE_REQUESTS, ignoreRequests)
+            .build();
+        AuditLogImpl auditLog = (AuditLogImpl) AuditTestUtils.createAuditLog(
+            settings,
+            null,
+            null,
+            AbstractSecurityUnitTest.MOCK_POOL,
+            null,
+            mockClusterService()
+        );
+        TestAuditlogImpl.clear();
+
+        ThreadContext tc = new ThreadContext(Settings.EMPTY);
+        tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("pplUser"));
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(tc);
+
+        QueryCompletedAuditFilter filter = new QueryCompletedAuditFilter(auditLog, mockClusterService(), threadPool);
+        ActionListener<ActionResponse> downstream = mock(ActionListener.class);
+        ActionFilterChain<PathPplRequest, ActionResponse> chain = mock(ActionFilterChain.class);
+        doAnswer(inv -> {
+            tc.putTransient(QueryCompletedAuditFilter.RESPONSE_STATUS_TRANSIENT, 200);
+            ActionListener<ActionResponse> wrapped = inv.getArgument(3);
+            wrapped.onResponse(mock(ActionResponse.class));
+            return null;
+        }).when(chain).proceed(any(), any(), any(), any());
+
+        filter.apply(mock(Task.class), QueryCompletedAuditFilter.PPL_ACTION, new PathPplRequest(requestPath), null, downstream, chain);
+        return TestAuditlogImpl.messages.size();
+    }
+
+    @Test
+    public void ignoreRequestsExactPath_writesNoRecord() {
+        assertEquals(0, recordsWithIgnoreRequests(List.of("/_plugins/_ppl"), "/_plugins/_ppl"));
+    }
+
+    @Test
+    public void ignoreRequestsWildcardPath_writesNoRecord() {
+        assertEquals(0, recordsWithIgnoreRequests(List.of("/_plugins/_ppl*"), "/_plugins/_ppl/explain"));
+    }
+
+    @Test
+    public void ignoreRequestsNonMatchingPath_writesOneRecord() {
+        assertEquals(1, recordsWithIgnoreRequests(List.of("/_plugins/_ppl*"), "/_plugins/_sql"));
+    }
+
+    @Test
+    public void ignoreRequestsTransportActionName_writesNoRecord() {
+        assertEquals(0, recordsWithIgnoreRequests(List.of(QueryCompletedAuditFilter.PPL_ACTION), "/_plugins/_ppl"));
+    }
+
+    @Test
+    public void ignoreRequestsActionMatchesWhenPathUnknown_writesNoRecord() {
+        assertEquals(0, recordsWithIgnoreRequests(List.of(QueryCompletedAuditFilter.PPL_ACTION), null));
     }
 }
