@@ -12,8 +12,10 @@
 package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -34,7 +36,9 @@ import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
+import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.support.SecurityJsonNode;
+import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.user.UserFilterType;
 import org.opensearch.security.user.UserService;
 import org.opensearch.security.user.UserServiceException;
@@ -213,13 +217,62 @@ public class InternalUsersApiAction extends AbstractApiAction {
                 content.put("enabled", request.param("enabled"));
             }
             content.put("name", username);
+            final var existingUser = existingUser(securityConfiguration);
             // FIXME add better solution for account and internal users
             final var updateConfiguration = userService.createOrUpdateAccount(content);
+            // the hash is final at this point, so a password change can be detected
+            stampTimestamps(content, existingUser, now());
             // remove extra user in case we deal with the new one. not nice better to redesign account users.
             if (!securityConfiguration.entityExists()) updateConfiguration.remove(securityConfiguration.entityName());
             return ValidationResult.success(SecurityConfiguration.of(content, username, updateConfiguration));
         } catch (UserServiceException ex) {
             return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(ex.getMessage()));
+        }
+    }
+
+    /** The current time in the format set by {@link SecuritySettings#RESTAPI_INTERNAL_USER_TIMESTAMP_FORMAT}. */
+    private String now() {
+        return clusterService.getClusterSettings().get(SecuritySettings.RESTAPI_INTERNAL_USER_TIMESTAMP_FORMAT).format(Instant.now());
+    }
+
+    private static InternalUserV7 existingUser(final SecurityConfiguration securityConfiguration) {
+        if (securityConfiguration.entityExists()
+            && securityConfiguration.configuration().getCEntry(securityConfiguration.entityName()) instanceof InternalUserV7 user) {
+            return user;
+        }
+        return null;
+    }
+
+    /**
+     * Sets the system managed attributes {@code _system.created_at} and {@code _system.password_changed_at}. Client supplied
+     * system attributes are discarded. The creation time is kept from the existing user and the password change time is only
+     * refreshed when the hash differs from the existing one. Users created before these attributes existed keep them unset until
+     * their password changes. Expects the final hash to be present in the content.
+     */
+    static void stampTimestamps(final ObjectNode content, final InternalUserV7 existing, final String now) {
+        final ObjectNode attributes = content.get("attributes") instanceof ObjectNode node ? node : content.putObject("attributes");
+        final var clientSupplied = attributes.properties()
+            .stream()
+            .map(Map.Entry::getKey)
+            .filter(name -> name.startsWith(InternalUserV7.SYSTEM_ATTRIBUTE_PREFIX))
+            .toList();
+        clientSupplied.forEach(attributes::remove);
+
+        if (existing == null) {
+            attributes.put(InternalUserV7.CREATED_AT_ATTRIBUTE, now);
+            attributes.put(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, now);
+            return;
+        }
+        final var createdAt = existing.systemAttribute(InternalUserV7.CREATED_AT_ATTRIBUTE);
+        if (createdAt != null) {
+            attributes.put(InternalUserV7.CREATED_AT_ATTRIBUTE, createdAt);
+        }
+        final var newHash = content.has("hash") ? content.get("hash").asText() : null;
+        final var passwordChangedAt = existing.systemAttribute(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE);
+        if (!Objects.equals(newHash, existing.getHash())) {
+            attributes.put(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, now);
+        } else if (passwordChangedAt != null) {
+            attributes.put(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, passwordChangedAt);
         }
     }
 
@@ -264,6 +317,10 @@ public class InternalUsersApiAction extends AbstractApiAction {
                 return EndpointValidator.super.onConfigChange(securityConfiguration).map(this::validateUserName)
                     .map(this::generateHashForPassword)
                     .map(InternalUsersApiAction.this::validateAndUpdatePassword)
+                    .map(sc -> {
+                        stampTimestamps((ObjectNode) sc.requestContent(), existingUser(sc), now());
+                        return ValidationResult.success(sc);
+                    })
                     .map(InternalUsersApiAction.this::validateSecurityRoles);
             }
 

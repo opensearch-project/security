@@ -11,6 +11,7 @@
 
 package org.opensearch.security.dlic.rest.api;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,8 +38,10 @@ import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
+import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.support.SecurityJsonNode;
+import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
 
@@ -185,6 +188,12 @@ public class AccountApiAction extends AbstractApiAction {
             );
         }
         internalUserEntry.setHash(hash);
+        if (internalUserEntry instanceof InternalUserV7 user) {
+            user.putAttribute(
+                InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE,
+                clusterService.getClusterSettings().get(SecuritySettings.RESTAPI_INTERNAL_USER_TIMESTAMP_FORMAT).format(Instant.now())
+            );
+        }
         return ValidationResult.success(securityConfiguration);
     }
 

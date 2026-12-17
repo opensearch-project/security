@@ -40,6 +40,7 @@ import org.opensearch.test.framework.cluster.TestRestClient;
 import org.opensearch.test.framework.cluster.TestRestClient.HttpResponse;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.not;
@@ -298,10 +299,11 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         );
         // patch
         assertThat(client.patch(apiPath(), patch(addOp(randomAsciiAlphanumOfLength(10), EMPTY_BODY))), isBadRequest());
-        for (String field : List.of("opendistro_security_roles", "backend_roles", "attributes")) {
-
+        for (String field : List.of("opendistro_security_roles", "backend_roles")) {
             assertThat(client.patch(apiPath(predefinedUserName), patch(replaceOp(field, EMPTY_BODY))), isBadRequest());
         }
+        // every user has system managed attributes, so the path exists and the value has to be the wrong type to be rejected
+        assertThat(client.patch(apiPath(predefinedUserName), patch(replaceOp("attributes", configJsonArray("a")))), isBadRequest());
         assertThat(client.patch(apiPath(), patch(addOp(randomAsciiAlphanumOfLength(5), (ToXContentObject) (builder, params) -> {
             builder.startObject();
             builder.field("unknown_json_property");
@@ -466,12 +468,22 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         assertThat(actualObjectNode.toPrettyString(), actualObjectNode.get("reserved").asBoolean(), is(expectedReserved));
         assertThat(actualObjectNode.toPrettyString(), not(actualObjectNode.has("hash")));
         assertThat(actualObjectNode.toPrettyString(), actualObjectNode.get("backend_roles"), is(expectedObjectNode.get("backend_roles")));
-        assertThat(actualObjectNode.toPrettyString(), actualObjectNode.get("attributes"), is(expectedObjectNode.get("attributes")));
+        assertThat(
+            actualObjectNode.toPrettyString(),
+            withoutSystemAttributes(actualObjectNode.get("attributes")),
+            is(expectedObjectNode.get("attributes"))
+        );
         assertThat(
             actualObjectNode.toPrettyString(),
             actualObjectNode.get("opendistro_security_roles"),
             is(expectedObjectNode.get("opendistro_security_roles"))
         );
+    }
+
+    static JsonNode withoutSystemAttributes(final JsonNode attributes) {
+        final var copy = (ObjectNode) attributes.deepCopy();
+        copy.properties().stream().map(Map.Entry::getKey).filter(name -> name.startsWith("_system.")).toList().forEach(copy::remove);
+        return copy;
     }
 
     String filterBy(final String value) {
@@ -688,6 +700,74 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                 ),
                 isOk()
             );
+        }
+    }
+
+    private static final String CREATED_AT = "_system.created_at";
+    private static final String PASSWORD_CHANGED_AT = "_system.password_changed_at";
+
+    @Test
+    public void passwordAuditTimestamps() throws Exception {
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            // client supplied system attributes are ignored, other attributes are kept
+            assertThat(
+                client.putJson(
+                    apiPath("audit_user"),
+                    (builder, params) -> builder.startObject()
+                        .field("password", randomAsciiAlphanumOfLength(10))
+                        .startObject("attributes")
+                        .field("department", "engineering")
+                        .field(CREATED_AT, "1999-01-01T00:00:00Z")
+                        .field(PASSWORD_CHANGED_AT, "1999-01-01T00:00:00Z")
+                        .endObject()
+                        .endObject()
+                ),
+                isCreated()
+            );
+            var attributes = client.get(apiPath("audit_user")).bodyAsJsonNode().get("audit_user").get("attributes");
+            final var createdAt = attributes.get(CREATED_AT).asText();
+            final var firstPasswordChange = attributes.get(PASSWORD_CHANGED_AT).asText();
+            assertThat(attributes.get("department").asText(), is("engineering"));
+            assertThat(createdAt, not("1999-01-01T00:00:00Z"));
+            assertThat(createdAt.matches("\\d{10}"), is(true)); // epoch seconds by default
+            assertThat(firstPasswordChange, is(createdAt));
+
+            Thread.sleep(1100); // time stamps are whole seconds
+
+            // unrelated update keeps both timestamps, also when the request carries no attributes at all
+            assertThat(
+                client.putJson(
+                    apiPath("audit_user"),
+                    (builder, params) -> builder.startObject().field("backend_roles", configJsonArray("role_a")).endObject()
+                ),
+                isOk()
+            );
+            attributes = client.get(apiPath("audit_user")).bodyAsJsonNode().get("audit_user").get("attributes");
+            assertThat(attributes.get(CREATED_AT).asText(), is(createdAt));
+            assertThat(attributes.get(PASSWORD_CHANGED_AT).asText(), is(firstPasswordChange));
+
+            Thread.sleep(1100); // time stamps are whole seconds
+
+            // PUT with a new password only moves password_changed_at
+            assertThat(
+                client.putJson(
+                    apiPath("audit_user"),
+                    (builder, params) -> builder.startObject().field("password", randomAsciiAlphanumOfLength(10)).endObject()
+                ),
+                isOk()
+            );
+            attributes = client.get(apiPath("audit_user")).bodyAsJsonNode().get("audit_user").get("attributes");
+            final var secondPasswordChange = attributes.get(PASSWORD_CHANGED_AT).asText();
+            assertThat(attributes.get(CREATED_AT).asText(), is(createdAt));
+            assertThat(secondPasswordChange, not(firstPasswordChange));
+
+            Thread.sleep(1100); // time stamps are whole seconds
+
+            // PATCH with a new password only moves password_changed_at
+            assertThat(client.patch(apiPath("audit_user"), patch(addOp("password", randomAsciiAlphanumOfLength(10)))), isOk());
+            attributes = client.get(apiPath("audit_user")).bodyAsJsonNode().get("audit_user").get("attributes");
+            assertThat(attributes.get(CREATED_AT).asText(), is(createdAt));
+            assertThat(attributes.get(PASSWORD_CHANGED_AT).asText(), not(secondPasswordChange));
         }
     }
 
