@@ -416,8 +416,11 @@ security_analytics_read_access:
 security_analytics_full_access:
   reserved: true
   cluster_permissions:
+    - 'cluster:admin/index/correlation/rules/*'
+    - 'cluster:admin/opendistro/securityanalytics/rules/*'
     - 'cluster:admin/opensearch/securityanalytics/alerts/*'
     - 'cluster:admin/opensearch/securityanalytics/connections/*'
+    - 'cluster:admin/opensearch/securityanalytics/correlation/*'
     - 'cluster:admin/opensearch/securityanalytics/correlationAlerts/*'
     - 'cluster:admin/opensearch/securityanalytics/correlations/*'
     - 'cluster:admin/opensearch/securityanalytics/detector/*'
@@ -425,6 +428,7 @@ security_analytics_full_access:
     - 'cluster:admin/opensearch/securityanalytics/logtype/*'
     - 'cluster:admin/opensearch/securityanalytics/mapping/*'
     - 'cluster:admin/opensearch/securityanalytics/rule/*'
+    - 'cluster:admin/opensearch/securityanalytics/rules/*'
     - 'cluster:admin/opensearch/securityanalytics/threatintel/*'
   index_permissions:
     - index_patterns:
