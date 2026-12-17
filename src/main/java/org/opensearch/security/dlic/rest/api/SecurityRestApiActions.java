@@ -26,6 +26,7 @@ import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ConfigurationRepository;
 import org.opensearch.security.configuration.SecurityConfigVersionHandler;
 import org.opensearch.security.configuration.SecurityConfigVersionsLoader;
+import org.opensearch.security.dlic.rest.validation.RolePermissionValidator;
 import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.privileges.PrivilegesConfiguration;
 import org.opensearch.security.privileges.RoleMapper;
@@ -34,6 +35,7 @@ import org.opensearch.security.resources.ResourceSharingIndexHandler;
 import org.opensearch.security.resources.api.migrate.MigrateResourceSharingInfoApiAction;
 import org.opensearch.security.ssl.SslSettingsManager;
 import org.opensearch.security.ssl.transport.PrincipalExtractor;
+import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.user.UserService;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.Client;
@@ -59,7 +61,9 @@ public class SecurityRestApiActions {
         final PasswordHasher passwordHasher,
         final ResourceSharingIndexHandler resourceSharingIndexHandler,
         final ResourcePluginInfo resourcePluginInfo,
-        final ApiTokenRepository apiTokenRepository
+        final ApiTokenRepository apiTokenRepository,
+        final RolePermissionValidator permissionValidator,
+        final RegisteredActions registeredActions
     ) {
         final var restApiAuthorizationEvaluator = new RestApiAuthorizationEvaluator(
             settings,
@@ -78,12 +82,15 @@ public class SecurityRestApiActions {
             auditLog,
             settings
         );
+        clusterService.getClusterSettings()
+            .addSettingsUpdateConsumer(SecuritySettings.RESTAPI_MAX_STRING_LENGTH, securityApiDependencies::updateRestApiMaxStringLength);
         List<RestHandler> handler = new ArrayList<>(
             List.of(
                 new InternalUsersApiAction(clusterService, threadPool, userService, securityApiDependencies, passwordHasher),
                 new RolesMappingApiAction(clusterService, threadPool, securityApiDependencies),
-                new RolesApiAction(clusterService, threadPool, securityApiDependencies),
-                new ActionGroupsApiAction(clusterService, threadPool, securityApiDependencies),
+                new RolesApiAction(clusterService, threadPool, securityApiDependencies, permissionValidator),
+                new PermissionsApiAction(clusterService, threadPool, securityApiDependencies, registeredActions),
+                new ActionGroupsApiAction(clusterService, threadPool, securityApiDependencies, permissionValidator),
                 new FlushCacheApiAction(clusterService, threadPool, securityApiDependencies, apiTokenRepository),
                 new SecurityConfigApiAction(clusterService, threadPool, securityApiDependencies),
                 // FIXME Change inheritance for PermissionsInfoAction

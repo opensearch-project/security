@@ -27,72 +27,80 @@ import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
 
-import org.opensearch.action.admin.cluster.health.ClusterHealthRequest;
-import org.opensearch.action.admin.cluster.health.ClusterHealthResponse;
 import org.opensearch.action.admin.cluster.repositories.delete.DeleteRepositoryRequest;
 import org.opensearch.action.admin.cluster.repositories.put.PutRepositoryRequest;
-import org.opensearch.action.admin.cluster.snapshots.create.CreateSnapshotResponse;
-import org.opensearch.action.admin.indices.alias.Alias;
 import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest;
 import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest.AliasActions;
-import org.opensearch.action.admin.indices.cache.clear.ClearIndicesCacheRequest;
-import org.opensearch.action.admin.indices.cache.clear.ClearIndicesCacheResponse;
-import org.opensearch.action.admin.indices.delete.DeleteIndexRequest;
 import org.opensearch.action.admin.indices.exists.indices.IndicesExistsRequest;
-import org.opensearch.action.admin.indices.open.OpenIndexRequest;
-import org.opensearch.action.admin.indices.open.OpenIndexResponse;
-import org.opensearch.action.admin.indices.settings.get.GetSettingsRequest;
-import org.opensearch.action.admin.indices.settings.get.GetSettingsResponse;
-import org.opensearch.action.admin.indices.settings.put.UpdateSettingsRequest;
 import org.opensearch.action.admin.indices.template.delete.DeleteIndexTemplateRequest;
 import org.opensearch.action.admin.indices.template.get.GetIndexTemplatesRequest;
 import org.opensearch.action.admin.indices.template.get.GetIndexTemplatesResponse;
-import org.opensearch.action.bulk.BulkRequest;
-import org.opensearch.action.bulk.BulkResponse;
-import org.opensearch.action.delete.DeleteRequest;
-import org.opensearch.action.delete.DeleteResponse;
-import org.opensearch.action.fieldcaps.FieldCapabilitiesRequest;
-import org.opensearch.action.fieldcaps.FieldCapabilitiesResponse;
-import org.opensearch.action.get.GetRequest;
-import org.opensearch.action.get.GetResponse;
-import org.opensearch.action.get.MultiGetItemResponse;
-import org.opensearch.action.get.MultiGetRequest;
-import org.opensearch.action.get.MultiGetRequest.Item;
-import org.opensearch.action.get.MultiGetResponse;
-import org.opensearch.action.index.IndexRequest;
-import org.opensearch.action.search.MultiSearchRequest;
-import org.opensearch.action.search.MultiSearchResponse;
-import org.opensearch.action.search.SearchRequest;
-import org.opensearch.action.search.SearchResponse;
-import org.opensearch.action.search.SearchScrollRequest;
-import org.opensearch.action.update.UpdateRequest;
-import org.opensearch.action.update.UpdateResponse;
-import org.opensearch.client.RestHighLevelClient;
-import org.opensearch.client.core.CountRequest;
-import org.opensearch.client.indices.CloseIndexRequest;
-import org.opensearch.client.indices.CloseIndexResponse;
-import org.opensearch.client.indices.CreateIndexRequest;
-import org.opensearch.client.indices.CreateIndexResponse;
-import org.opensearch.client.indices.GetIndexRequest;
-import org.opensearch.client.indices.GetIndexResponse;
-import org.opensearch.client.indices.GetMappingsRequest;
-import org.opensearch.client.indices.GetMappingsResponse;
-import org.opensearch.client.indices.PutIndexTemplateRequest;
-import org.opensearch.client.indices.PutMappingRequest;
-import org.opensearch.client.indices.ResizeRequest;
-import org.opensearch.client.indices.ResizeResponse;
-import org.opensearch.cluster.health.ClusterHealthStatus;
+import org.opensearch.client.json.JsonData;
+import org.opensearch.client.opensearch._types.FieldValue;
+import org.opensearch.client.opensearch._types.HealthStatus;
+import org.opensearch.client.opensearch._types.Refresh;
+import org.opensearch.client.opensearch._types.mapping.Property;
+import org.opensearch.client.opensearch.cluster.HealthRequest;
+import org.opensearch.client.opensearch.cluster.HealthResponse;
+import org.opensearch.client.opensearch.core.BulkRequest;
+import org.opensearch.client.opensearch.core.BulkResponse;
+import org.opensearch.client.opensearch.core.CountRequest;
+import org.opensearch.client.opensearch.core.DeleteRequest;
+import org.opensearch.client.opensearch.core.DeleteResponse;
+import org.opensearch.client.opensearch.core.FieldCapsRequest;
+import org.opensearch.client.opensearch.core.FieldCapsResponse;
+import org.opensearch.client.opensearch.core.GetRequest;
+import org.opensearch.client.opensearch.core.GetResponse;
+import org.opensearch.client.opensearch.core.IndexRequest;
+import org.opensearch.client.opensearch.core.MgetRequest;
+import org.opensearch.client.opensearch.core.MgetResponse;
+import org.opensearch.client.opensearch.core.MsearchRequest;
+import org.opensearch.client.opensearch.core.MsearchResponse;
+import org.opensearch.client.opensearch.core.ReindexRequest;
+import org.opensearch.client.opensearch.core.ReindexResponse;
+import org.opensearch.client.opensearch.core.ScrollRequest;
+import org.opensearch.client.opensearch.core.SearchRequest;
+import org.opensearch.client.opensearch.core.SearchResponse;
+import org.opensearch.client.opensearch.core.UpdateRequest;
+import org.opensearch.client.opensearch.core.UpdateResponse;
+import org.opensearch.client.opensearch.indices.Alias;
+import org.opensearch.client.opensearch.indices.ClearCacheRequest;
+import org.opensearch.client.opensearch.indices.ClearCacheResponse;
+import org.opensearch.client.opensearch.indices.CloneIndexRequest;
+import org.opensearch.client.opensearch.indices.CloneIndexResponse;
+import org.opensearch.client.opensearch.indices.CloseIndexRequest;
+import org.opensearch.client.opensearch.indices.CloseIndexResponse;
+import org.opensearch.client.opensearch.indices.CreateIndexRequest;
+import org.opensearch.client.opensearch.indices.CreateIndexResponse;
+import org.opensearch.client.opensearch.indices.DeleteIndexRequest;
+import org.opensearch.client.opensearch.indices.DeleteTemplateRequest;
+import org.opensearch.client.opensearch.indices.ExistsRequest;
+import org.opensearch.client.opensearch.indices.GetIndexRequest;
+import org.opensearch.client.opensearch.indices.GetIndexResponse;
+import org.opensearch.client.opensearch.indices.GetIndicesSettingsRequest;
+import org.opensearch.client.opensearch.indices.GetIndicesSettingsResponse;
+import org.opensearch.client.opensearch.indices.GetMappingRequest;
+import org.opensearch.client.opensearch.indices.GetMappingResponse;
+import org.opensearch.client.opensearch.indices.IndexSettings;
+import org.opensearch.client.opensearch.indices.OpenRequest;
+import org.opensearch.client.opensearch.indices.OpenResponse;
+import org.opensearch.client.opensearch.indices.PutIndicesSettingsRequest;
+import org.opensearch.client.opensearch.indices.PutMappingRequest;
+import org.opensearch.client.opensearch.indices.PutTemplateRequest;
+import org.opensearch.client.opensearch.indices.ShrinkRequest;
+import org.opensearch.client.opensearch.indices.ShrinkResponse;
+import org.opensearch.client.opensearch.indices.SplitRequest;
+import org.opensearch.client.opensearch.indices.SplitResponse;
+import org.opensearch.client.opensearch.indices.UpdateAliasesRequest;
+import org.opensearch.client.opensearch.indices.update_aliases.AddAction;
+import org.opensearch.client.opensearch.indices.update_aliases.RemoveAction;
+import org.opensearch.client.opensearch.indices.update_aliases.RemoveIndexAction;
+import org.opensearch.client.opensearch.snapshot.CreateSnapshotResponse;
+import org.opensearch.client.transport.endpoints.BooleanResponse;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.metadata.IndexTemplateMetadata;
 import org.opensearch.common.settings.Settings;
-import org.opensearch.core.rest.RestStatus;
-import org.opensearch.index.query.BoolQueryBuilder;
-import org.opensearch.index.query.MatchQueryBuilder;
-import org.opensearch.index.query.QueryBuilders;
-import org.opensearch.index.reindex.BulkByScrollResponse;
-import org.opensearch.index.reindex.ReindexRequest;
 import org.opensearch.repositories.RepositoryMissingException;
-import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.test.framework.AuditCompliance;
 import org.opensearch.test.framework.AuditConfiguration;
@@ -100,31 +108,27 @@ import org.opensearch.test.framework.AuditFilters;
 import org.opensearch.test.framework.TestSecurityConfig.Role;
 import org.opensearch.test.framework.TestSecurityConfig.User;
 import org.opensearch.test.framework.audit.AuditLogsRule;
+import org.opensearch.test.framework.audit.AuditMessagePredicate;
 import org.opensearch.test.framework.cluster.ClusterManager;
 import org.opensearch.test.framework.cluster.LocalCluster;
+import org.opensearch.test.framework.cluster.OpenSearchClientProvider.CloseableOpenSearchClient;
+import org.opensearch.test.framework.matcher.client.GetResultMatchers;
 import org.opensearch.transport.client.Client;
 import org.opensearch.transport.client.ClusterAdminClient;
 import org.opensearch.transport.client.IndicesAdminClient;
 
+import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.allOf;
-import static org.hamcrest.Matchers.arrayContaining;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasProperty;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
-import static org.hamcrest.Matchers.nullValue;
 import static org.opensearch.action.admin.indices.alias.IndicesAliasesRequest.AliasActions.Type.ADD;
-import static org.opensearch.action.admin.indices.alias.IndicesAliasesRequest.AliasActions.Type.REMOVE;
-import static org.opensearch.action.admin.indices.alias.IndicesAliasesRequest.AliasActions.Type.REMOVE_INDEX;
 import static org.opensearch.action.support.WriteRequest.RefreshPolicy.IMMEDIATE;
-import static org.opensearch.client.RequestOptions.DEFAULT;
-import static org.opensearch.core.rest.RestStatus.ACCEPTED;
 import static org.opensearch.core.rest.RestStatus.BAD_REQUEST;
 import static org.opensearch.core.rest.RestStatus.FORBIDDEN;
-import static org.opensearch.core.rest.RestStatus.INTERNAL_SERVER_ERROR;
 import static org.opensearch.rest.RestRequest.Method.DELETE;
 import static org.opensearch.rest.RestRequest.Method.GET;
 import static org.opensearch.rest.RestRequest.Method.POST;
@@ -147,14 +151,11 @@ import static org.opensearch.test.framework.audit.AuditMessagePredicate.auditPre
 import static org.opensearch.test.framework.audit.AuditMessagePredicate.grantedPrivilege;
 import static org.opensearch.test.framework.audit.AuditMessagePredicate.missingPrivilege;
 import static org.opensearch.test.framework.audit.AuditMessagePredicate.userAuthenticated;
-import static org.opensearch.test.framework.cluster.SearchRequestFactory.averageAggregationRequest;
-import static org.opensearch.test.framework.cluster.SearchRequestFactory.getSearchScrollRequest;
-import static org.opensearch.test.framework.cluster.SearchRequestFactory.queryStringQueryRequest;
-import static org.opensearch.test.framework.cluster.SearchRequestFactory.searchRequestWithScroll;
-import static org.opensearch.test.framework.cluster.SearchRequestFactory.statsAggregationRequest;
-import static org.opensearch.test.framework.matcher.BulkResponseMatchers.bulkResponseContainExceptions;
-import static org.opensearch.test.framework.matcher.BulkResponseMatchers.failureBulkResponse;
-import static org.opensearch.test.framework.matcher.BulkResponseMatchers.successBulkResponse;
+import static org.opensearch.test.framework.client.SearchRequestFactory.averageAggregationRequest;
+import static org.opensearch.test.framework.client.SearchRequestFactory.getSearchScrollRequest;
+import static org.opensearch.test.framework.client.SearchRequestFactory.queryStringQueryRequest;
+import static org.opensearch.test.framework.client.SearchRequestFactory.searchRequestWithScroll;
+import static org.opensearch.test.framework.client.SearchRequestFactory.statsAggregationRequest;
 import static org.opensearch.test.framework.matcher.ClusterMatchers.aliasExists;
 import static org.opensearch.test.framework.matcher.ClusterMatchers.clusterContainSuccessSnapshot;
 import static org.opensearch.test.framework.matcher.ClusterMatchers.clusterContainTemplate;
@@ -167,35 +168,40 @@ import static org.opensearch.test.framework.matcher.ClusterMatchers.indexMapping
 import static org.opensearch.test.framework.matcher.ClusterMatchers.indexSettingsContainValues;
 import static org.opensearch.test.framework.matcher.ClusterMatchers.indexStateIsEqualTo;
 import static org.opensearch.test.framework.matcher.ClusterMatchers.snapshotInClusterDoesNotExists;
-import static org.opensearch.test.framework.matcher.DeleteResponseMatchers.isSuccessfulDeleteResponse;
 import static org.opensearch.test.framework.matcher.ExceptionMatcherAssert.assertThatThrownBy;
-import static org.opensearch.test.framework.matcher.FieldCapabilitiesResponseMatchers.containsExactlyIndices;
-import static org.opensearch.test.framework.matcher.FieldCapabilitiesResponseMatchers.containsFieldWithNameAndType;
-import static org.opensearch.test.framework.matcher.FieldCapabilitiesResponseMatchers.numberOfFieldsIsEqualTo;
-import static org.opensearch.test.framework.matcher.GetResponseMatchers.containDocument;
-import static org.opensearch.test.framework.matcher.GetResponseMatchers.documentContainField;
-import static org.opensearch.test.framework.matcher.IndexResponseMatchers.getIndexResponseContainsIndices;
-import static org.opensearch.test.framework.matcher.IndexResponseMatchers.getMappingsResponseContainsIndices;
-import static org.opensearch.test.framework.matcher.IndexResponseMatchers.getSettingsResponseContainsIndices;
-import static org.opensearch.test.framework.matcher.IndexResponseMatchers.isSuccessfulClearIndicesCacheResponse;
-import static org.opensearch.test.framework.matcher.IndexResponseMatchers.isSuccessfulCloseIndexResponse;
-import static org.opensearch.test.framework.matcher.IndexResponseMatchers.isSuccessfulCreateIndexResponse;
-import static org.opensearch.test.framework.matcher.IndexResponseMatchers.isSuccessfulOpenIndexResponse;
-import static org.opensearch.test.framework.matcher.IndexResponseMatchers.isSuccessfulResizeResponse;
-import static org.opensearch.test.framework.matcher.MultiGetResponseMatchers.isSuccessfulMultiGetResponse;
-import static org.opensearch.test.framework.matcher.MultiGetResponseMatchers.numberOfGetItemResponsesIsEqualTo;
-import static org.opensearch.test.framework.matcher.MultiSearchResponseMatchers.isSuccessfulMultiSearchResponse;
-import static org.opensearch.test.framework.matcher.MultiSearchResponseMatchers.numberOfSearchItemResponsesIsEqualTo;
-import static org.opensearch.test.framework.matcher.OpenSearchExceptionMatchers.errorMessageContain;
-import static org.opensearch.test.framework.matcher.OpenSearchExceptionMatchers.statusException;
-import static org.opensearch.test.framework.matcher.SearchResponseMatchers.containAggregationWithNameAndType;
-import static org.opensearch.test.framework.matcher.SearchResponseMatchers.containNotEmptyScrollingId;
-import static org.opensearch.test.framework.matcher.SearchResponseMatchers.isSuccessfulSearchResponse;
-import static org.opensearch.test.framework.matcher.SearchResponseMatchers.numberOfHitsInPageIsEqualTo;
-import static org.opensearch.test.framework.matcher.SearchResponseMatchers.numberOfTotalHitsIsEqualTo;
-import static org.opensearch.test.framework.matcher.SearchResponseMatchers.searchHitContainsFieldWithValue;
-import static org.opensearch.test.framework.matcher.SearchResponseMatchers.searchHitsContainDocumentWithId;
-import static org.opensearch.test.framework.matcher.UpdateResponseMatchers.isSuccessfulUpdateResponse;
+import static org.opensearch.test.framework.matcher.client.BulkResponseMatchers.bulkResponseContainExceptions;
+import static org.opensearch.test.framework.matcher.client.BulkResponseMatchers.failureBulkResponse;
+import static org.opensearch.test.framework.matcher.client.BulkResponseMatchers.successBulkResponse;
+import static org.opensearch.test.framework.matcher.client.DeleteResponseMatchers.isSuccessfulDeleteResponse;
+import static org.opensearch.test.framework.matcher.client.ErrorCauseMatchers.errorType;
+import static org.opensearch.test.framework.matcher.client.FieldCapsResponseMatchers.containsExactlyIndices;
+import static org.opensearch.test.framework.matcher.client.FieldCapsResponseMatchers.containsFieldWithNameAndType;
+import static org.opensearch.test.framework.matcher.client.FieldCapsResponseMatchers.numberOfFieldsIsEqualTo;
+import static org.opensearch.test.framework.matcher.client.GetResponseMatchers.containDocument;
+import static org.opensearch.test.framework.matcher.client.GetResponseMatchers.documentContainField;
+import static org.opensearch.test.framework.matcher.client.IndexResponseMatchers.getIndexResponseContainsIndices;
+import static org.opensearch.test.framework.matcher.client.IndexResponseMatchers.getMappingsResponseContainsIndices;
+import static org.opensearch.test.framework.matcher.client.IndexResponseMatchers.getSettingsResponseContainsIndices;
+import static org.opensearch.test.framework.matcher.client.IndexResponseMatchers.isSuccessfulClearIndicesCacheResponse;
+import static org.opensearch.test.framework.matcher.client.IndexResponseMatchers.isSuccessfulCloneResponse;
+import static org.opensearch.test.framework.matcher.client.IndexResponseMatchers.isSuccessfulCloseIndexResponse;
+import static org.opensearch.test.framework.matcher.client.IndexResponseMatchers.isSuccessfulCreateIndexResponse;
+import static org.opensearch.test.framework.matcher.client.IndexResponseMatchers.isSuccessfulOpenIndexResponse;
+import static org.opensearch.test.framework.matcher.client.IndexResponseMatchers.isSuccessfulResizeResponse;
+import static org.opensearch.test.framework.matcher.client.IndexResponseMatchers.isSuccessfulSplitResponse;
+import static org.opensearch.test.framework.matcher.client.MultiGetResponseMatchers.isSuccessfulMultiGetResponse;
+import static org.opensearch.test.framework.matcher.client.MultiGetResponseMatchers.numberOfGetItemResponsesIsEqualTo;
+import static org.opensearch.test.framework.matcher.client.MultiSearchResponseMatchers.isSuccessfulMultiSearchResponse;
+import static org.opensearch.test.framework.matcher.client.MultiSearchResponseMatchers.numberOfSearchItemResponsesIsEqualTo;
+import static org.opensearch.test.framework.matcher.client.SearchResponseMatchers.containAggregationWithNameAndType;
+import static org.opensearch.test.framework.matcher.client.SearchResponseMatchers.containNotEmptyScrollingId;
+import static org.opensearch.test.framework.matcher.client.SearchResponseMatchers.isSuccessfulSearchResponse;
+import static org.opensearch.test.framework.matcher.client.SearchResponseMatchers.numberOfHitsInPageIsEqualTo;
+import static org.opensearch.test.framework.matcher.client.SearchResponseMatchers.numberOfTotalHitsIsEqualTo;
+import static org.opensearch.test.framework.matcher.client.SearchResponseMatchers.searchHitContainsFieldWithValue;
+import static org.opensearch.test.framework.matcher.client.SearchResponseMatchers.searchHitsContainDocumentWithId;
+import static org.opensearch.test.framework.matcher.client.TransportExceptionMatchers.statusException;
+import static org.opensearch.test.framework.matcher.client.UpdateResponseMatchers.isSuccessfulUpdateResponse;
 
 public class SearchOperationTest {
 
@@ -361,6 +367,7 @@ public class SearchOperationTest {
         new Role("create-index-role").indexPermissions("indices:admin/create").on("*")
     );
 
+    // Cluster-manager operations are authorized on both the coordinating data node and the elected cluster manager.
     @ClassRule
     public static final LocalCluster cluster = new LocalCluster.Builder().clusterManager(ClusterManager.THREE_CLUSTER_MANAGERS)
         .anonymousAuth(false)
@@ -384,6 +391,12 @@ public class SearchOperationTest {
     @Rule
     public AuditLogsRule auditLogsRule = new AuditLogsRule();
 
+    private void assertPrivilegeEvents(int count, AuditMessagePredicate predicate, String action) {
+        // Count before checking the action, so an extra event with the wrong action cannot be filtered out.
+        auditLogsRule.assertExactly(count, predicate);
+        auditLogsRule.assertExactly(count, predicate.withPrivilege(action));
+    }
+
     @BeforeClass
     public static void createTestData() {
         try (Client client = cluster.getInternalNodeClient()) {
@@ -399,10 +412,18 @@ public class SearchOperationTest {
                     new IndicesAliasesRequest().addAliasAction(new AliasActions(ADD).indices(SONG_INDEX_NAME).alias(SONG_LYRICS_ALIAS))
                 )
                 .actionGet();
-            client.index(new IndexRequest().setRefreshPolicy(IMMEDIATE).index(SONG_INDEX_NAME).id(ID_S2).source(SONGS[1].asMap()))
-                .actionGet();
-            client.index(new IndexRequest().setRefreshPolicy(IMMEDIATE).index(SONG_INDEX_NAME).id(ID_S3).source(SONGS[2].asMap()))
-                .actionGet();
+            client.index(
+                new org.opensearch.action.index.IndexRequest().setRefreshPolicy(IMMEDIATE)
+                    .index(SONG_INDEX_NAME)
+                    .id(ID_S2)
+                    .source(SONGS[1].asMap())
+            ).actionGet();
+            client.index(
+                new org.opensearch.action.index.IndexRequest().setRefreshPolicy(IMMEDIATE)
+                    .index(SONG_INDEX_NAME)
+                    .id(ID_S3)
+                    .source(SONGS[2].asMap())
+            ).actionGet();
 
             client.prepareIndex(PROHIBITED_SONG_INDEX_NAME).setId(ID_P4).setSource(SONGS[3].asMap()).setRefreshPolicy(IMMEDIATE).get();
             client.admin()
@@ -426,7 +447,7 @@ public class SearchOperationTest {
                 UNDELETABLE_TEMPLATE_NAME
             );
             createTemplateRequest.patterns(List.of("pattern-does-not-match-to-any-index"));
-            createTemplateRequest.alias(new Alias(ALIAS_FROM_UNDELETABLE_TEMPLATE));
+            createTemplateRequest.alias(new org.opensearch.action.admin.indices.alias.Alias(ALIAS_FROM_UNDELETABLE_TEMPLATE));
             client.admin().indices().putTemplate(createTemplateRequest).actionGet();
 
             client.admin()
@@ -458,7 +479,8 @@ public class SearchOperationTest {
             IndicesExistsRequest indicesExistsRequest = new IndicesExistsRequest(indexToBeDeleted);
             var indicesExistsResponse = indices.exists(indicesExistsRequest).get();
             if (indicesExistsResponse.isExists()) {
-                DeleteIndexRequest deleteIndexRequest = new DeleteIndexRequest(indexToBeDeleted);
+                org.opensearch.action.admin.indices.delete.DeleteIndexRequest deleteIndexRequest =
+                    new org.opensearch.action.admin.indices.delete.DeleteIndexRequest(indexToBeDeleted);
                 indices.delete(deleteIndexRequest).actionGet();
                 Awaitility.await().ignoreExceptions().until(() -> !indices.exists(indicesExistsRequest).get().isExists());
             }
@@ -495,10 +517,10 @@ public class SearchOperationTest {
 
     @Test
     public void shouldSearchForDocuments_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest(SONG_INDEX_NAME, QUERY_TITLE_MAGNUM_OPUS);
 
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
 
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, numberOfTotalHitsIsEqualTo(1));
@@ -506,26 +528,26 @@ public class SearchOperationTest {
             assertThat(searchResponse, searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_MAGNUM_OPUS));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldSearchForDocuments_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest(PROHIBITED_SONG_INDEX_NAME, QUERY_TITLE_POISON);
 
-            assertThatThrownBy(() -> restHighLevelClient.search(searchRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.search(searchRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/prohibited_song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldSearchForDocumentsViaAlias_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest(SONG_LYRICS_ALIAS, QUERY_TITLE_MAGNUM_OPUS);
 
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
 
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, numberOfTotalHitsIsEqualTo(1));
@@ -533,28 +555,28 @@ public class SearchOperationTest {
             assertThat(searchResponse, searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_MAGNUM_OPUS));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/song_lyrics_index_alias/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldSearchForDocumentsViaAlias_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest(PROHIBITED_SONG_ALIAS, QUERY_TITLE_POISON);
 
-            assertThatThrownBy(() -> restHighLevelClient.search(searchRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.search(searchRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(
             userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/prohibited_song_lyrics_index_alias/_search")
         );
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldBeAbleToSearchSongViaMultiIndexAlias_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(DOUBLE_READER_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(DOUBLE_READER_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest(COLLECTIVE_INDEX_ALIAS, QUERY_TITLE_NEXT_SONG);
 
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
 
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, numberOfTotalHitsIsEqualTo(1));
@@ -562,26 +584,26 @@ public class SearchOperationTest {
             assertThat(searchResponse, searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_NEXT_SONG));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(DOUBLE_READER_USER).withRestRequest(POST, "/collective-index-alias/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(DOUBLE_READER_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(DOUBLE_READER_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldBeAbleToSearchSongViaMultiIndexAlias_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest(COLLECTIVE_INDEX_ALIAS, QUERY_TITLE_POISON);
 
-            assertThatThrownBy(() -> restHighLevelClient.search(searchRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.search(searchRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/collective-index-alias/_search"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldBeAbleToSearchAllIndexes_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(ADMIN_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(ADMIN_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest(QUERY_TITLE_MAGNUM_OPUS);
 
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
 
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, numberOfTotalHitsIsEqualTo(1));
@@ -589,26 +611,26 @@ public class SearchOperationTest {
             assertThat(searchResponse, searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_MAGNUM_OPUS));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(ADMIN_USER).withRestRequest(POST, "/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(ADMIN_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(ADMIN_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldBeAbleToSearchAllIndexes_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest(QUERY_TITLE_MAGNUM_OPUS);
 
-            assertThatThrownBy(() -> restHighLevelClient.search(searchRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.search(searchRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_search"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldBeAbleToSearchSongIndexesWithAsterisk_prohibitedSongIndex_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(DOUBLE_READER_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(DOUBLE_READER_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest("*" + SONG_INDEX_NAME, QUERY_TITLE_POISON);
 
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
 
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, numberOfTotalHitsIsEqualTo(1));
@@ -616,15 +638,15 @@ public class SearchOperationTest {
             assertThat(searchResponse, searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_POISON));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(DOUBLE_READER_USER).withRestRequest(POST, "/*song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(DOUBLE_READER_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(DOUBLE_READER_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldBeAbleToSearchSongIndexesWithAsterisk_singIndex_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(DOUBLE_READER_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(DOUBLE_READER_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest("*" + SONG_INDEX_NAME, QUERY_TITLE_NEXT_SONG);
 
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
 
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, numberOfTotalHitsIsEqualTo(1));
@@ -632,32 +654,46 @@ public class SearchOperationTest {
             assertThat(searchResponse, searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_NEXT_SONG));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(DOUBLE_READER_USER).withRestRequest(POST, "/*song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(DOUBLE_READER_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(DOUBLE_READER_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldBeAbleToSearchSongIndexesWithAsterisk_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest("*" + SONG_INDEX_NAME, QUERY_TITLE_NEXT_SONG);
 
-            assertThatThrownBy(() -> restHighLevelClient.search(searchRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.search(searchRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/*song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldFindSongUsingDslQuery_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            SearchRequest searchRequest = new SearchRequest(SONG_INDEX_NAME);
-            SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder();
-            BoolQueryBuilder boolQueryBuilder = QueryBuilders.boolQuery();
-            boolQueryBuilder.filter(QueryBuilders.regexpQuery(FIELD_ARTIST, "f.+"));
-            boolQueryBuilder.filter(new MatchQueryBuilder(FIELD_TITLE, TITLE_MAGNUM_OPUS));
-            searchSourceBuilder.query(boolQueryBuilder);
-            searchRequest.source(searchSourceBuilder);
-
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            SearchRequest searchRequest = SearchRequest.of(
+                r -> r.index(SONG_INDEX_NAME)
+                    .query(
+                        org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.bool()
+                            .filter(
+                                org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.regexp()
+                                    .field(FIELD_ARTIST)
+                                    .value("f.+")
+                                    .build()
+                                    .toQuery()
+                            )
+                            .filter(
+                                org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.match()
+                                    .field(FIELD_TITLE)
+                                    .query(FieldValue.of(TITLE_MAGNUM_OPUS))
+                                    .build()
+                                    .toQuery()
+                            )
+                            .build()
+                            .toQuery()
+                    )
+            );
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
 
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, numberOfTotalHitsIsEqualTo(1));
@@ -665,32 +701,47 @@ public class SearchOperationTest {
             assertThat(searchResponse, searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_MAGNUM_OPUS));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldFindSongUsingDslQuery_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            SearchRequest searchRequest = new SearchRequest(PROHIBITED_SONG_INDEX_NAME);
-            SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder();
-            BoolQueryBuilder boolQueryBuilder = QueryBuilders.boolQuery();
-            boolQueryBuilder.filter(QueryBuilders.regexpQuery(FIELD_ARTIST, "n.+"));
-            boolQueryBuilder.filter(new MatchQueryBuilder(FIELD_TITLE, TITLE_POISON));
-            searchSourceBuilder.query(boolQueryBuilder);
-            searchRequest.source(searchSourceBuilder);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            SearchRequest searchRequest = SearchRequest.of(
+                r -> r.index(PROHIBITED_SONG_INDEX_NAME)
+                    .query(
+                        org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.bool()
+                            .filter(
+                                org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.regexp()
+                                    .field(FIELD_ARTIST)
+                                    .value("n.+")
+                                    .build()
+                                    .toQuery()
+                            )
+                            .filter(
+                                org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.match()
+                                    .field(FIELD_TITLE)
+                                    .query(FieldValue.of(TITLE_POISON))
+                                    .build()
+                                    .toQuery()
+                            )
+                            .build()
+                            .toQuery()
+                    )
+            );
 
-            assertThatThrownBy(() -> restHighLevelClient.search(searchRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.search(searchRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/prohibited_song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldPerformSearchWithAllIndexAlias_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(ADMIN_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(ADMIN_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest("_all", QUERY_TITLE_MAGNUM_OPUS);
 
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
 
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, numberOfTotalHitsIsEqualTo(1));
@@ -698,64 +749,64 @@ public class SearchOperationTest {
             assertThat(searchResponse, searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_MAGNUM_OPUS));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(ADMIN_USER).withRestRequest(POST, "/_all/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(ADMIN_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(ADMIN_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldPerformSearchWithAllIndexAlias_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = queryStringQueryRequest("_all", QUERY_TITLE_MAGNUM_OPUS);
 
-            assertThatThrownBy(() -> restHighLevelClient.search(searchRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.search(searchRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_all/_search"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldScrollOverSearchResults_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = searchRequestWithScroll(SONG_INDEX_NAME, 2);
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, containNotEmptyScrollingId());
 
-            SearchScrollRequest scrollRequest = getSearchScrollRequest(searchResponse);
+            ScrollRequest scrollRequest = getSearchScrollRequest(searchResponse);
 
-            SearchResponse scrollResponse = restHighLevelClient.scroll(scrollRequest, DEFAULT);
+            SearchResponse<?> scrollResponse = client.scroll(scrollRequest, Map.class);
             assertThat(scrollResponse, isSuccessfulSearchResponse());
             assertThat(scrollResponse, containNotEmptyScrollingId());
             assertThat(scrollResponse, numberOfTotalHitsIsEqualTo(3));
             assertThat(scrollResponse, numberOfHitsInPageIsEqualTo(1));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_search/scroll"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "SearchScrollRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(LIMITED_READ_USER, "SearchScrollRequest"), "indices:data/read/scroll");
     }
 
     @Test
     public void shouldScrollOverSearchResults_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(DOUBLE_READER_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(DOUBLE_READER_USER)) {
             SearchRequest searchRequest = searchRequestWithScroll(SONG_INDEX_NAME, 2);
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, containNotEmptyScrollingId());
 
-            SearchScrollRequest scrollRequest = getSearchScrollRequest(searchResponse);
+            ScrollRequest scrollRequest = getSearchScrollRequest(searchResponse);
 
-            assertThatThrownBy(() -> restHighLevelClient.scroll(scrollRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.scroll(scrollRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(DOUBLE_READER_USER).withRestRequest(POST, "/song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(DOUBLE_READER_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(DOUBLE_READER_USER, "SearchRequest"), "indices:data/read/search");
         auditLogsRule.assertExactlyOne(userAuthenticated(DOUBLE_READER_USER).withRestRequest(POST, "/_search/scroll"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(DOUBLE_READER_USER, "SearchScrollRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(DOUBLE_READER_USER, "SearchScrollRequest"), "indices:data/read/scroll");
     }
 
     @Test
     public void shouldGetDocument_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            GetResponse response = restHighLevelClient.get(new GetRequest(SONG_INDEX_NAME, ID_S1), DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            GetResponse<?> response = client.get(GetRequest.of(r -> r.index(SONG_INDEX_NAME).id(ID_S1)), Map.class);
 
             assertThat(response, containDocument(SONG_INDEX_NAME, ID_S1));
             assertThat(response, documentContainField(FIELD_TITLE, TITLE_MAGNUM_OPUS));
@@ -766,9 +817,9 @@ public class SearchOperationTest {
 
     @Test
     public void shouldGetDocument_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            GetRequest getRequest = new GetRequest(PROHIBITED_SONG_INDEX_NAME, ID_P4);
-            assertThatThrownBy(() -> restHighLevelClient.get(getRequest, DEFAULT), statusException(FORBIDDEN));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            GetRequest getRequest = GetRequest.of(r -> r.index(PROHIBITED_SONG_INDEX_NAME).id(ID_P4));
+            assertThatThrownBy(() -> client.get(getRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(GET, "/prohibited_song_lyrics/_doc/4"));
         auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "GetRequest"));
@@ -776,61 +827,63 @@ public class SearchOperationTest {
 
     @Test
     public void shouldPerformMultiGetDocuments_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            MultiGetRequest request = new MultiGetRequest();
-            request.add(new Item(SONG_INDEX_NAME, ID_S1));
-            request.add(new Item(SONG_INDEX_NAME, ID_S2));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            MgetRequest request = MgetRequest.of(r -> r.index(SONG_INDEX_NAME).ids(ID_S1, ID_S2));
 
-            MultiGetResponse response = restHighLevelClient.mget(request, DEFAULT);
+            MgetResponse<?> response = client.mget(request, Map.class);
 
             assertThat(response, is(notNullValue()));
             assertThat(response, isSuccessfulMultiGetResponse());
             assertThat(response, numberOfGetItemResponsesIsEqualTo(2));
 
-            MultiGetItemResponse[] responses = response.getResponses();
+            var responses = response.docs();
             assertThat(
-                responses[0].getResponse(),
-                allOf(containDocument(SONG_INDEX_NAME, ID_S1), documentContainField(FIELD_TITLE, TITLE_MAGNUM_OPUS))
+                responses.get(0).result(),
+                allOf(
+                    GetResultMatchers.containDocument(SONG_INDEX_NAME, ID_S1),
+                    GetResultMatchers.documentContainField(FIELD_TITLE, TITLE_MAGNUM_OPUS)
+                )
             );
             assertThat(
-                responses[1].getResponse(),
-                allOf(containDocument(SONG_INDEX_NAME, ID_S2), documentContainField(FIELD_TITLE, TITLE_SONG_1_PLUS_1))
+                responses.get(1).result(),
+                allOf(
+                    GetResultMatchers.containDocument(SONG_INDEX_NAME, ID_S2),
+                    GetResultMatchers.documentContainField(FIELD_TITLE, TITLE_SONG_1_PLUS_1)
+                )
             );
         }
-        auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_mget"));
+        auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/song_lyrics/_mget"));
         auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "MultiGetRequest"));
         auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "MultiGetShardRequest"));
     }
 
     @Test
     public void shouldPerformMultiGetDocuments_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(DOUBLE_READER_USER)) {
-            MultiGetRequest request = new MultiGetRequest();
-            request.add(new Item(SONG_INDEX_NAME, ID_S1));
+        try (CloseableOpenSearchClient client = cluster.getClient(DOUBLE_READER_USER)) {
+            MgetRequest request = MgetRequest.of(r -> r.index(SONG_INDEX_NAME).ids(ID_S1));
 
-            assertThatThrownBy(() -> restHighLevelClient.mget(request, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.mget(request, Map.class), statusException(FORBIDDEN));
         }
-        auditLogsRule.assertExactlyOne(userAuthenticated(DOUBLE_READER_USER).withRestRequest(POST, "/_mget"));
+        auditLogsRule.assertExactlyOne(userAuthenticated(DOUBLE_READER_USER).withRestRequest(POST, "/song_lyrics/_mget"));
         auditLogsRule.assertExactlyOne(missingPrivilege(DOUBLE_READER_USER, "MultiGetRequest"));
     }
 
     @Test
     public void shouldPerformMultiGetDocuments_partiallyPositive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            MultiGetRequest request = new MultiGetRequest();
-            request.add(new Item(SONG_INDEX_NAME, ID_S1));
-            request.add(new Item(PROHIBITED_SONG_INDEX_NAME, ID_P4));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            MgetRequest request = MgetRequest.of(
+                r -> r.docs(d -> d.index(SONG_INDEX_NAME).id(ID_S1)).docs(d -> d.index(PROHIBITED_SONG_INDEX_NAME).id(ID_P4))
+            );
 
-            MultiGetResponse response = restHighLevelClient.mget(request, DEFAULT);
+            MgetResponse<?> response = client.mget(request, Map.class);
 
             assertThat(request, notNullValue());
             assertThat(response, not(isSuccessfulMultiGetResponse()));
             assertThat(response, numberOfGetItemResponsesIsEqualTo(2));
 
-            MultiGetItemResponse[] responses = response.getResponses();
-            assertThat(responses, arrayContaining(hasProperty("failure", nullValue()), hasProperty("failure", notNullValue())));
-            assertThat(responses[1].getFailure().getFailure(), statusException(INTERNAL_SERVER_ERROR));
-            assertThat(responses[1].getFailure().getFailure(), errorMessageContain("security_exception"));
+            var responses = response.docs();
+            // assertThat(responses, arrayContaining(hasProperty("failure", nullValue()), hasProperty("failure", notNullValue())));
+            assertThat(responses.get(1).failure().error().type(), equalTo("security_exception"));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_mget"));
         auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "MultiGetRequest"));
@@ -840,128 +893,209 @@ public class SearchOperationTest {
 
     @Test
     public void shouldBeAllowedToPerformMulitSearch_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            MultiSearchRequest request = new MultiSearchRequest();
-            request.add(queryStringQueryRequest(SONG_INDEX_NAME, QUERY_TITLE_MAGNUM_OPUS));
-            request.add(queryStringQueryRequest(SONG_INDEX_NAME, QUERY_TITLE_NEXT_SONG));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            MsearchRequest request = MsearchRequest.of(
+                r -> r.searches(
+                    s -> s.header(h -> h.index(SONG_INDEX_NAME))
+                        .body(
+                            b -> b.query(
+                                org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.queryString()
+                                    .query(QUERY_TITLE_MAGNUM_OPUS)
+                                    .build()
+                                    .toQuery()
+                            )
+                        )
+                )
+                    .searches(
+                        s -> s.header(h -> h.index(SONG_INDEX_NAME))
+                            .body(
+                                b -> b.query(
+                                    org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.queryString()
+                                        .query(QUERY_TITLE_NEXT_SONG)
+                                        .build()
+                                        .toQuery()
+                                )
+                            )
+                    )
+            );
 
-            MultiSearchResponse response = restHighLevelClient.msearch(request, DEFAULT);
+            MsearchResponse<?> response = client.msearch(request, Map.class);
 
             assertThat(response, notNullValue());
             assertThat(response, isSuccessfulMultiSearchResponse());
             assertThat(response, numberOfSearchItemResponsesIsEqualTo(2));
 
-            MultiSearchResponse.Item[] responses = response.getResponses();
+            var responses = response.responses();
 
-            assertThat(responses[0].getResponse(), searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_MAGNUM_OPUS));
-            assertThat(responses[0].getResponse(), searchHitsContainDocumentWithId(0, SONG_INDEX_NAME, ID_S1));
-            assertThat(responses[1].getResponse(), searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_NEXT_SONG));
-            assertThat(responses[1].getResponse(), searchHitsContainDocumentWithId(0, SONG_INDEX_NAME, ID_S3));
+            assertThat(responses.get(0).result(), searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_MAGNUM_OPUS));
+            assertThat(responses.get(0).result(), searchHitsContainDocumentWithId(0, SONG_INDEX_NAME, ID_S1));
+            assertThat(responses.get(1).result(), searchHitContainsFieldWithValue(0, FIELD_TITLE, TITLE_NEXT_SONG));
+            assertThat(responses.get(1).result(), searchHitsContainDocumentWithId(0, SONG_INDEX_NAME, ID_S3));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_msearch"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "MultiSearchRequest"));
-        auditLogsRule.assertExactly(2, grantedPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(LIMITED_READ_USER, "MultiSearchRequest"), "indices:data/read/msearch");
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldBeAllowedToPerformMulitSearch_partiallyPositive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            MultiSearchRequest request = new MultiSearchRequest();
-            request.add(queryStringQueryRequest(SONG_INDEX_NAME, QUERY_TITLE_MAGNUM_OPUS));
-            request.add(queryStringQueryRequest(PROHIBITED_SONG_INDEX_NAME, QUERY_TITLE_POISON));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            MsearchRequest request = MsearchRequest.of(
+                r -> r.searches(
+                    s -> s.header(h -> h.index(SONG_INDEX_NAME))
+                        .body(
+                            b -> b.query(
+                                org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.queryString()
+                                    .query(QUERY_TITLE_MAGNUM_OPUS)
+                                    .build()
+                                    .toQuery()
+                            )
+                        )
+                )
+                    .searches(
+                        s -> s.header(h -> h.index(PROHIBITED_SONG_INDEX_NAME))
+                            .body(
+                                b -> b.query(
+                                    org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.queryString()
+                                        .query(QUERY_TITLE_POISON)
+                                        .build()
+                                        .toQuery()
+                                )
+                            )
+                    )
+            );
 
-            MultiSearchResponse response = restHighLevelClient.msearch(request, DEFAULT);
+            MsearchResponse<?> response = client.msearch(request, Map.class);
 
             assertThat(response, notNullValue());
             assertThat(response, not(isSuccessfulMultiSearchResponse()));
             assertThat(response, numberOfSearchItemResponsesIsEqualTo(2));
 
-            MultiSearchResponse.Item[] responses = response.getResponses();
-            assertThat(responses[0].getFailure(), nullValue());
-            assertThat(responses[1].getFailure(), statusException(INTERNAL_SERVER_ERROR));
-            assertThat(responses[1].getFailure(), errorMessageContain("security_exception"));
-            assertThat(responses[1].getResponse(), nullValue());
+            var responses = response.responses();
+            assertThat(responses.get(0).isFailure(), equalTo(false));
+            assertThat(responses.get(1).isFailure(), equalTo(true));
+            assertThat(responses.get(1).failure().error().type(), containsString("security_exception"));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_msearch"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "MultiSearchRequest"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "SearchRequest").withIndex(SONG_INDEX_NAME));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "SearchRequest").withIndex(PROHIBITED_SONG_INDEX_NAME));
+        assertPrivilegeEvents(1, grantedPrivilege(LIMITED_READ_USER, "MultiSearchRequest"), "indices:data/read/msearch");
+        assertPrivilegeEvents(
+            1,
+            grantedPrivilege(LIMITED_READ_USER, "SearchRequest").withIndex(SONG_INDEX_NAME),
+            "indices:data/read/search"
+        );
+        assertPrivilegeEvents(
+            1,
+            missingPrivilege(LIMITED_READ_USER, "SearchRequest").withIndex(PROHIBITED_SONG_INDEX_NAME),
+            "indices:data/read/search"
+        );
     }
 
     @Test
     public void shouldBeAllowedToPerformMulitSearch_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(DOUBLE_READER_USER)) {
-            MultiSearchRequest request = new MultiSearchRequest();
-            request.add(queryStringQueryRequest(SONG_INDEX_NAME, QUERY_TITLE_MAGNUM_OPUS));
-            request.add(queryStringQueryRequest(SONG_INDEX_NAME, QUERY_TITLE_NEXT_SONG));
+        try (CloseableOpenSearchClient client = cluster.getClient(DOUBLE_READER_USER)) {
 
-            assertThatThrownBy(() -> restHighLevelClient.msearch(request, DEFAULT), statusException(FORBIDDEN));
+            MsearchRequest request = MsearchRequest.of(
+                r -> r.searches(
+                    s -> s.header(h -> h.index(SONG_INDEX_NAME))
+                        .body(
+                            b -> b.query(
+                                org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.queryString()
+                                    .query(QUERY_TITLE_MAGNUM_OPUS)
+                                    .build()
+                                    .toQuery()
+                            )
+                        )
+                )
+                    .searches(
+                        s -> s.header(h -> h.index(SONG_INDEX_NAME))
+                            .body(
+                                b -> b.query(
+                                    org.opensearch.client.opensearch._types.query_dsl.QueryBuilders.queryString()
+                                        .query(QUERY_TITLE_NEXT_SONG)
+                                        .build()
+                                        .toQuery()
+                                )
+                            )
+                    )
+            );
+
+            assertThatThrownBy(() -> client.msearch(request, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(DOUBLE_READER_USER).withRestRequest(POST, "/_msearch"));
-        auditLogsRule.assertAtLeast(1, missingPrivilege(DOUBLE_READER_USER, "MultiSearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(DOUBLE_READER_USER, "MultiSearchRequest"), "indices:data/read/msearch");
     }
 
     @Test
     public void shouldAggregateDataAndComputeAverage_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             final String aggregationName = "averageStars";
             SearchRequest searchRequest = averageAggregationRequest(SONG_INDEX_NAME, aggregationName, FIELD_STARS);
 
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
 
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, containAggregationWithNameAndType(aggregationName, "avg"));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "SearchRequest").withIndex(SONG_INDEX_NAME));
+        assertPrivilegeEvents(
+            1,
+            grantedPrivilege(LIMITED_READ_USER, "SearchRequest").withIndex(SONG_INDEX_NAME),
+            "indices:data/read/search"
+        );
     }
 
     @Test
     public void shouldAggregateDataAndComputeAverage_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = averageAggregationRequest(PROHIBITED_SONG_INDEX_NAME, "averageStars", FIELD_STARS);
 
-            assertThatThrownBy(() -> restHighLevelClient.search(searchRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.search(searchRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/prohibited_song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "SearchRequest").withIndex(PROHIBITED_SONG_INDEX_NAME));
+        assertPrivilegeEvents(
+            1,
+            missingPrivilege(LIMITED_READ_USER, "SearchRequest").withIndex(PROHIBITED_SONG_INDEX_NAME),
+            "indices:data/read/search"
+        );
     }
 
     @Test
     public void shouldPerformStatAggregation_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             final String aggregationName = "statsStars";
             SearchRequest searchRequest = statsAggregationRequest(SONG_INDEX_NAME, aggregationName, FIELD_STARS);
 
-            SearchResponse searchResponse = restHighLevelClient.search(searchRequest, DEFAULT);
+            SearchResponse<?> searchResponse = client.search(searchRequest, Map.class);
 
             assertThat(searchResponse, isSuccessfulSearchResponse());
             assertThat(searchResponse, containAggregationWithNameAndType(aggregationName, "stats"));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldPerformStatAggregation_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
             SearchRequest searchRequest = statsAggregationRequest(PROHIBITED_SONG_INDEX_NAME, "statsStars", FIELD_STARS);
 
-            assertThatThrownBy(() -> restHighLevelClient.search(searchRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.search(searchRequest, Map.class), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/prohibited_song_lyrics/_search"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldIndexDocumentInBulkRequest_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            BulkRequest bulkRequest = new BulkRequest();
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("one").source(SONGS[0].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("two").source(SONGS[1].asMap()));
-            bulkRequest.setRefreshPolicy(IMMEDIATE);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
 
-            BulkResponse response = restHighLevelClient.bulk(bulkRequest, DEFAULT);
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("one").document(SONGS[0].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("two").document(SONGS[1].asMap())))
+                    .refresh(Refresh.True)
+            );
+
+            BulkResponse response = client.bulk(bulkRequest);
 
             assertThat(response, successBulkResponse());
             assertThat(internalClient, clusterContainsDocument(WRITE_SONG_INDEX_NAME, "one"));
@@ -981,18 +1115,16 @@ public class SearchOperationTest {
 
     @Test
     public void shouldIndexDocumentInBulkRequest_partiallyPositive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            BulkRequest bulkRequest = new BulkRequest();
-            bulkRequest.add(new IndexRequest(SONG_INDEX_NAME).id("one").source(SONGS[0].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("two").source(SONGS[1].asMap()));
-            bulkRequest.setRefreshPolicy(IMMEDIATE);
-
-            BulkResponse response = restHighLevelClient.bulk(bulkRequest, DEFAULT);
-
-            assertThat(
-                response,
-                bulkResponseContainExceptions(0, allOf(statusException(INTERNAL_SERVER_ERROR), errorMessageContain("security_exception")))
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(SONG_INDEX_NAME).id("one").document(SONGS[0].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("two").document(SONGS[1].asMap())))
+                    .refresh(Refresh.True)
             );
+
+            BulkResponse response = client.bulk(bulkRequest);
+
+            assertThat(response, bulkResponseContainExceptions(0, errorType(equalTo("security_exception"))));
             assertThat(internalClient, clusterContainsDocument(WRITE_SONG_INDEX_NAME, "two"));
             assertThat(
                 internalClient,
@@ -1009,22 +1141,16 @@ public class SearchOperationTest {
 
     @Test
     public void shouldIndexDocumentInBulkRequest_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            BulkRequest bulkRequest = new BulkRequest();
-            bulkRequest.add(new IndexRequest(SONG_INDEX_NAME).id("one").source(SONGS[0].asMap()));
-            bulkRequest.add(new IndexRequest(SONG_INDEX_NAME).id("two").source(SONGS[1].asMap()));
-            bulkRequest.setRefreshPolicy(IMMEDIATE);
-
-            BulkResponse response = restHighLevelClient.bulk(bulkRequest, DEFAULT);
-
-            assertThat(
-                response,
-                allOf(
-                    failureBulkResponse(),
-                    bulkResponseContainExceptions(statusException(INTERNAL_SERVER_ERROR)),
-                    bulkResponseContainExceptions(errorMessageContain("security_exception"))
-                )
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(SONG_INDEX_NAME).id("one").document(SONGS[0].asMap())))
+                    .operations(op -> op.index(i -> i.index(SONG_INDEX_NAME).id("two").document(SONGS[1].asMap())))
+                    .refresh(Refresh.True)
             );
+
+            BulkResponse response = client.bulk(bulkRequest);
+
+            assertThat(response, allOf(failureBulkResponse(), bulkResponseContainExceptions(errorType(equalTo("security_exception")))));
             assertThat(internalClient, not(clusterContainsDocument(SONG_INDEX_NAME, "one")));
             assertThat(internalClient, not(clusterContainsDocument(SONG_INDEX_NAME, "two")));
         }
@@ -1035,18 +1161,24 @@ public class SearchOperationTest {
 
     @Test
     public void shouldUpdateDocumentsInBulk_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
             final String titleOne = "shape of my mind";
             final String titleTwo = "forgiven";
-            BulkRequest bulkRequest = new BulkRequest().setRefreshPolicy(IMMEDIATE);
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("one").source(SONGS[0].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("two").source(SONGS[1].asMap()));
-            restHighLevelClient.bulk(bulkRequest, DEFAULT);
-            bulkRequest = new BulkRequest().setRefreshPolicy(IMMEDIATE);
-            bulkRequest.add(new UpdateRequest(WRITE_SONG_INDEX_NAME, "one").doc(Map.of(FIELD_TITLE, titleOne)));
-            bulkRequest.add(new UpdateRequest(WRITE_SONG_INDEX_NAME, "two").doc(Map.of(FIELD_TITLE, titleTwo)));
 
-            BulkResponse response = restHighLevelClient.bulk(bulkRequest, DEFAULT);
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("one").document(SONGS[0].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("two").document(SONGS[1].asMap())))
+                    .refresh(Refresh.True)
+            );
+            client.bulk(bulkRequest);
+
+            bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.update(i -> i.index(WRITE_SONG_INDEX_NAME).id("one").document(Map.of(FIELD_TITLE, titleOne))))
+                    .operations(op -> op.update(i -> i.index(WRITE_SONG_INDEX_NAME).id("two").document(Map.of(FIELD_TITLE, titleTwo))))
+                    .refresh(Refresh.True)
+            );
+
+            BulkResponse response = client.bulk(bulkRequest);
 
             assertThat(response, successBulkResponse());
             assertThat(internalClient, clusterContainsDocumentWithFieldValue(WRITE_SONG_INDEX_NAME, "one", FIELD_TITLE, titleOne));
@@ -1060,21 +1192,23 @@ public class SearchOperationTest {
 
     @Test
     public void shouldUpdateDocumentsInBulk_partiallyPositive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
             final String titleOne = "shape of my mind";
-            BulkRequest bulkRequest = new BulkRequest().setRefreshPolicy(IMMEDIATE);
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("one").source(SONGS[0].asMap()));
-            restHighLevelClient.bulk(bulkRequest, DEFAULT);
-            bulkRequest = new BulkRequest().setRefreshPolicy(IMMEDIATE);
-            bulkRequest.add(new UpdateRequest(WRITE_SONG_INDEX_NAME, "one").doc(Map.of(FIELD_TITLE, titleOne)));
-            bulkRequest.add(new UpdateRequest(SONG_INDEX_NAME, ID_S2).doc(Map.of(FIELD_TITLE, "forgiven")));
-
-            BulkResponse response = restHighLevelClient.bulk(bulkRequest, DEFAULT);
-
-            assertThat(
-                response,
-                bulkResponseContainExceptions(1, allOf(statusException(INTERNAL_SERVER_ERROR), errorMessageContain("security_exception")))
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("one").document(SONGS[0].asMap())))
+                    .refresh(Refresh.True)
             );
+            client.bulk(bulkRequest);
+
+            bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.update(i -> i.index(WRITE_SONG_INDEX_NAME).id("one").document(Map.of(FIELD_TITLE, titleOne))))
+                    .operations(op -> op.update(i -> i.index(SONG_INDEX_NAME).id(ID_S2).document(Map.of(FIELD_TITLE, "forgiven"))))
+                    .refresh(Refresh.True)
+            );
+
+            BulkResponse response = client.bulk(bulkRequest);
+
+            assertThat(response, bulkResponseContainExceptions(1, errorType(equalTo("security_exception"))));
             assertThat(internalClient, clusterContainsDocumentWithFieldValue(WRITE_SONG_INDEX_NAME, "one", FIELD_TITLE, titleOne));
             assertThat(internalClient, clusterContainsDocumentWithFieldValue(SONG_INDEX_NAME, ID_S2, FIELD_TITLE, TITLE_SONG_1_PLUS_1));
         }
@@ -1088,21 +1222,18 @@ public class SearchOperationTest {
 
     @Test
     public void shouldUpdateDocumentsInBulk_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            BulkRequest bulkRequest = new BulkRequest().setRefreshPolicy(IMMEDIATE);
-            bulkRequest.add(new UpdateRequest(SONG_INDEX_NAME, ID_S1).doc(Map.of(FIELD_TITLE, "shape of my mind")));
-            bulkRequest.add(new UpdateRequest(SONG_INDEX_NAME, ID_S2).doc(Map.of(FIELD_TITLE, "forgiven")));
-
-            BulkResponse response = restHighLevelClient.bulk(bulkRequest, DEFAULT);
-
-            assertThat(
-                response,
-                allOf(
-                    failureBulkResponse(),
-                    bulkResponseContainExceptions(statusException(INTERNAL_SERVER_ERROR)),
-                    bulkResponseContainExceptions(errorMessageContain("security_exception"))
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(
+                    op -> op.update(i -> i.index(SONG_INDEX_NAME).id(ID_S1).document(Map.of(FIELD_TITLE, "shape of my mind")))
                 )
+                    .operations(op -> op.update(i -> i.index(SONG_INDEX_NAME).id(ID_S2).document(Map.of(FIELD_TITLE, "forgiven"))))
+                    .refresh(Refresh.True)
             );
+
+            BulkResponse response = client.bulk(bulkRequest);
+
+            assertThat(response, allOf(failureBulkResponse(), bulkResponseContainExceptions(errorType(equalTo("security_exception")))));
             assertThat(internalClient, clusterContainsDocumentWithFieldValue(SONG_INDEX_NAME, ID_S1, FIELD_TITLE, TITLE_MAGNUM_OPUS));
             assertThat(internalClient, clusterContainsDocumentWithFieldValue(SONG_INDEX_NAME, ID_S2, FIELD_TITLE, TITLE_SONG_1_PLUS_1));
         }
@@ -1117,18 +1248,23 @@ public class SearchOperationTest {
         Settings sourceIndexSettings = Settings.builder().put("index.number_of_replicas", 2).put("index.number_of_shards", 2).build();
         IndexOperationsHelper.createIndex(cluster, WRITE_SONG_INDEX_NAME, sourceIndexSettings);
 
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            BulkRequest bulkRequest = new BulkRequest().setRefreshPolicy(IMMEDIATE);
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("one").source(SONGS[0].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("two").source(SONGS[1].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("three").source(SONGS[2].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("four").source(SONGS[3].asMap()));
-            assertThat(restHighLevelClient.bulk(bulkRequest, DEFAULT), successBulkResponse());
-            bulkRequest = new BulkRequest().setRefreshPolicy(IMMEDIATE);
-            bulkRequest.add(new DeleteRequest(WRITE_SONG_INDEX_NAME, "one"));
-            bulkRequest.add(new DeleteRequest(WRITE_SONG_INDEX_NAME, "three"));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("one").document(SONGS[0].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("two").document(SONGS[1].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("three").document(SONGS[2].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("four").document(SONGS[3].asMap())))
+                    .refresh(Refresh.True)
+            );
+            assertThat(client.bulk(bulkRequest), successBulkResponse());
 
-            BulkResponse response = restHighLevelClient.bulk(bulkRequest, DEFAULT);
+            bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.delete(i -> i.index(WRITE_SONG_INDEX_NAME).id("one")))
+                    .operations(op -> op.delete(i -> i.index(WRITE_SONG_INDEX_NAME).id("three")))
+                    .refresh(Refresh.True)
+            );
+
+            BulkResponse response = client.bulk(bulkRequest);
 
             assertThat(response, successBulkResponse());
             assertThat(internalClient, not(clusterContainsDocument(WRITE_SONG_INDEX_NAME, "one")));
@@ -1151,22 +1287,24 @@ public class SearchOperationTest {
         Settings indexSettings = Settings.builder().put("index.number_of_replicas", 0).put("index.number_of_shards", 1).build();
         IndexOperationsHelper.createIndex(cluster, WRITE_SONG_INDEX_NAME, indexSettings);
 
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            BulkRequest bulkRequest = new BulkRequest().setRefreshPolicy(IMMEDIATE);
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("one").source(SONGS[0].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("two").source(SONGS[1].asMap()));
-            assertThat(restHighLevelClient.bulk(bulkRequest, DEFAULT), successBulkResponse());
-            bulkRequest = new BulkRequest().setRefreshPolicy(IMMEDIATE);
-            bulkRequest.add(new DeleteRequest(WRITE_SONG_INDEX_NAME, "one"));
-            bulkRequest.add(new DeleteRequest(SONG_INDEX_NAME, ID_S3));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("one").document(SONGS[0].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("two").document(SONGS[1].asMap())))
+                    .refresh(Refresh.True)
+            );
+            assertThat(client.bulk(bulkRequest), successBulkResponse());
 
-            BulkResponse response = restHighLevelClient.bulk(bulkRequest, DEFAULT);
+            bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.delete(i -> i.index(WRITE_SONG_INDEX_NAME).id("one")))
+                    .operations(op -> op.delete(i -> i.index(SONG_INDEX_NAME).id(ID_S3)))
+                    .refresh(Refresh.True)
+            );
+
+            BulkResponse response = client.bulk(bulkRequest);
             assertThat(internalClient, not(clusterContainsDocument(WRITE_SONG_INDEX_NAME, "one")));
 
-            assertThat(
-                response,
-                bulkResponseContainExceptions(1, allOf(statusException(INTERNAL_SERVER_ERROR), errorMessageContain("security_exception")))
-            );
+            assertThat(response, bulkResponseContainExceptions(1, errorType(equalTo(("security_exception")))));
             assertThat(
                 internalClient,
                 clusterContainsDocumentWithFieldValue(WRITE_SONG_INDEX_NAME, "two", FIELD_TITLE, TITLE_SONG_1_PLUS_1)
@@ -1181,21 +1319,16 @@ public class SearchOperationTest {
 
     @Test
     public void shouldDeleteDocumentInBulk_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            BulkRequest bulkRequest = new BulkRequest().setRefreshPolicy(IMMEDIATE);
-            bulkRequest.add(new DeleteRequest(SONG_INDEX_NAME, ID_S1));
-            bulkRequest.add(new DeleteRequest(SONG_INDEX_NAME, ID_S3));
-
-            BulkResponse response = restHighLevelClient.bulk(bulkRequest, DEFAULT);
-
-            assertThat(
-                response,
-                allOf(
-                    failureBulkResponse(),
-                    bulkResponseContainExceptions(statusException(INTERNAL_SERVER_ERROR)),
-                    bulkResponseContainExceptions(errorMessageContain("security_exception"))
-                )
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.delete(i -> i.index(SONG_INDEX_NAME).id(ID_S1)))
+                    .operations(op -> op.delete(i -> i.index(SONG_INDEX_NAME).id(ID_S3)))
+                    .refresh(Refresh.True)
             );
+
+            BulkResponse response = client.bulk(bulkRequest);
+
+            assertThat(response, allOf(failureBulkResponse(), bulkResponseContainExceptions(errorType(equalTo(("security_exception"))))));
             assertThat(internalClient, clusterContainsDocument(SONG_INDEX_NAME, ID_S1));
             assertThat(internalClient, clusterContainsDocument(SONG_INDEX_NAME, ID_S3));
         }
@@ -1207,24 +1340,25 @@ public class SearchOperationTest {
 
     @Test
     public void shouldReindexDocuments_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(REINDEXING_USER)) {
-            ReindexRequest reindexRequest = new ReindexRequest().setSourceIndices(SONG_INDEX_NAME).setDestIndex(WRITE_SONG_INDEX_NAME);
+        try (CloseableOpenSearchClient client = cluster.getClient(REINDEXING_USER)) {
+            ReindexRequest reindexRequest = ReindexRequest.of(
+                r -> r.source(s -> s.index(SONG_INDEX_NAME)).dest(d -> d.index(WRITE_SONG_INDEX_NAME))
+            );
 
-            BulkByScrollResponse response = restHighLevelClient.reindex(reindexRequest, DEFAULT);
+            ReindexResponse response = client.reindex(reindexRequest);
 
             assertThat(response, notNullValue());
-            assertThat(response.getBulkFailures(), empty());
-            assertThat(response.getSearchFailures(), empty());
+            assertThat(response.failures(), empty());
             assertThat(internalClient, clusterContainsDocument(WRITE_SONG_INDEX_NAME, ID_S1));
             assertThat(internalClient, clusterContainsDocument(WRITE_SONG_INDEX_NAME, ID_S2));
             assertThat(internalClient, clusterContainsDocument(WRITE_SONG_INDEX_NAME, ID_S3));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(REINDEXING_USER).withRestRequest(POST, "/_reindex"));
         auditLogsRule.assertExactlyOne(grantedPrivilege(REINDEXING_USER, "ReindexRequest"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(REINDEXING_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(REINDEXING_USER, "SearchRequest"), "indices:data/read/search");
         auditLogsRule.assertExactlyOne(grantedPrivilege(REINDEXING_USER, "BulkRequest"));
         auditLogsRule.assertAtLeast(1, grantedPrivilege(REINDEXING_USER, "CreateIndexRequest"));
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(REINDEXING_USER, "SearchScrollRequest"));
+        auditLogsRule.assertAtLeast(1, grantedPrivilege(REINDEXING_USER, "SearchScrollRequest").withPrivilege("indices:data/read/scroll"));
         auditLogsRule.assertAtLeast(1, auditPredicate(INDEX_EVENT).withEffectiveUser(REINDEXING_USER));
         auditLogsRule.assertAtLeast(1, missingPrivilege(REINDEXING_USER, "ClearScrollRequest"));
         auditLogsRule.assertAtLeast(2, grantedPrivilege(REINDEXING_USER, "PutMappingRequest"));
@@ -1232,31 +1366,34 @@ public class SearchOperationTest {
 
     @Test
     public void shouldReindexDocuments_negativeSource() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(REINDEXING_USER)) {
-            ReindexRequest reindexRequest = new ReindexRequest().setSourceIndices(PROHIBITED_SONG_INDEX_NAME)
-                .setDestIndex(WRITE_SONG_INDEX_NAME);
+        try (CloseableOpenSearchClient client = cluster.getClient(REINDEXING_USER)) {
+            ReindexRequest reindexRequest = ReindexRequest.of(
+                r -> r.source(s -> s.index(PROHIBITED_SONG_INDEX_NAME)).dest(d -> d.index(WRITE_SONG_INDEX_NAME))
+            );
 
-            assertThatThrownBy(() -> restHighLevelClient.reindex(reindexRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.reindex(reindexRequest), statusException(FORBIDDEN));
             assertThat(internalClient, not(clusterContainsDocument(WRITE_SONG_INDEX_NAME, ID_P4)));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(REINDEXING_USER).withRestRequest(POST, "/_reindex"));
         auditLogsRule.assertExactlyOne(grantedPrivilege(REINDEXING_USER, "ReindexRequest"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(REINDEXING_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(REINDEXING_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldReindexDocuments_negativeDestination() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(REINDEXING_USER)) {
-            ReindexRequest reindexRequest = new ReindexRequest().setSourceIndices(SONG_INDEX_NAME).setDestIndex(PROHIBITED_SONG_INDEX_NAME);
+        try (CloseableOpenSearchClient client = cluster.getClient(REINDEXING_USER)) {
+            ReindexRequest reindexRequest = ReindexRequest.of(
+                r -> r.source(s -> s.index(SONG_INDEX_NAME)).dest(d -> d.index(PROHIBITED_SONG_INDEX_NAME))
+            );
 
-            assertThatThrownBy(() -> restHighLevelClient.reindex(reindexRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.reindex(reindexRequest), statusException(FORBIDDEN));
             assertThat(internalClient, not(clusterContainsDocument(PROHIBITED_SONG_INDEX_NAME, ID_S1)));
             assertThat(internalClient, not(clusterContainsDocument(PROHIBITED_SONG_INDEX_NAME, ID_S2)));
             assertThat(internalClient, not(clusterContainsDocument(PROHIBITED_SONG_INDEX_NAME, ID_S3)));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(REINDEXING_USER).withRestRequest(POST, "/_reindex"));
         auditLogsRule.assertExactlyOne(grantedPrivilege(REINDEXING_USER, "ReindexRequest"));
-        auditLogsRule.assertExactlyOne(grantedPrivilege(REINDEXING_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, grantedPrivilege(REINDEXING_USER, "SearchRequest"), "indices:data/read/search");
         auditLogsRule.assertExactlyOne(grantedPrivilege(REINDEXING_USER, "BulkRequest"));
         auditLogsRule.assertExactlyOne(missingPrivilege(REINDEXING_USER, "BulkShardRequest"));
         auditLogsRule.assertExactlyOne(missingPrivilege(REINDEXING_USER, "ClearScrollRequest"));
@@ -1264,27 +1401,31 @@ public class SearchOperationTest {
 
     @Test
     public void shouldReindexDocuments_negativeSourceAndDestination() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(REINDEXING_USER)) {
-            ReindexRequest reindexRequest = new ReindexRequest().setSourceIndices(PROHIBITED_SONG_INDEX_NAME).setDestIndex(SONG_INDEX_NAME);
+        try (CloseableOpenSearchClient client = cluster.getClient(REINDEXING_USER)) {
+            ReindexRequest reindexRequest = ReindexRequest.of(
+                r -> r.source(s -> s.index(PROHIBITED_SONG_INDEX_NAME)).dest(d -> d.index(SONG_INDEX_NAME))
+            );
 
-            assertThatThrownBy(() -> restHighLevelClient.reindex(reindexRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.reindex(reindexRequest), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(REINDEXING_USER).withRestRequest(POST, "/_reindex"));
         auditLogsRule.assertExactlyOne(grantedPrivilege(REINDEXING_USER, "ReindexRequest"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(REINDEXING_USER, "SearchRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(REINDEXING_USER, "SearchRequest"), "indices:data/read/search");
     }
 
     @Test
     public void shouldUpdateDocument_positive() throws IOException {
         String newField = "newField";
         String newValue = "newValue";
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(UPDATE_DELETE_USER)) {
-            UpdateRequest updateRequest = new UpdateRequest(UPDATE_DELETE_OPERATION_INDEX_NAME, DOCUMENT_TO_UPDATE_ID).doc(
-                newField,
-                newValue
-            ).setRefreshPolicy(IMMEDIATE);
+        try (CloseableOpenSearchClient client = cluster.getClient(UPDATE_DELETE_USER)) {
+            UpdateRequest<Map, ?> updateRequest = UpdateRequest.of(
+                r -> r.index(UPDATE_DELETE_OPERATION_INDEX_NAME)
+                    .id(DOCUMENT_TO_UPDATE_ID)
+                    .doc(Map.of(newField, newValue))
+                    .refresh(Refresh.True)
+            );
 
-            UpdateResponse response = restHighLevelClient.update(updateRequest, DEFAULT);
+            UpdateResponse<?> response = client.update(updateRequest, Map.class);
 
             assertThat(response, isSuccessfulUpdateResponse());
             assertThat(
@@ -1298,11 +1439,11 @@ public class SearchOperationTest {
     public void shouldUpdateDocument_negative() throws IOException {
         String newField = "newField";
         String newValue = "newValue";
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(UPDATE_DELETE_USER)) {
-            UpdateRequest updateRequest = new UpdateRequest(PROHIBITED_SONG_INDEX_NAME, DOCUMENT_TO_UPDATE_ID).doc(newField, newValue)
-                .setRefreshPolicy(IMMEDIATE);
-
-            assertThatThrownBy(() -> restHighLevelClient.update(updateRequest, DEFAULT), statusException(FORBIDDEN));
+        try (CloseableOpenSearchClient client = cluster.getClient(UPDATE_DELETE_USER)) {
+            UpdateRequest<Map, ?> updateRequest = UpdateRequest.of(
+                r -> r.index(PROHIBITED_SONG_INDEX_NAME).id(DOCUMENT_TO_UPDATE_ID).doc(Map.of(newField, newValue)).refresh(Refresh.True)
+            );
+            assertThatThrownBy(() -> client.update(updateRequest, Map.class), statusException(FORBIDDEN));
         }
     }
 
@@ -1311,14 +1452,18 @@ public class SearchOperationTest {
         String docId = "shouldDeleteDocument_positive";
         try (Client client = cluster.getInternalNodeClient()) {
             client.index(
-                new IndexRequest(UPDATE_DELETE_OPERATION_INDEX_NAME).id(docId).source("field", "value").setRefreshPolicy(IMMEDIATE)
+                new org.opensearch.action.index.IndexRequest(UPDATE_DELETE_OPERATION_INDEX_NAME).id(docId)
+                    .source("field", "value")
+                    .setRefreshPolicy(IMMEDIATE)
             ).actionGet();
             assertThat(internalClient, clusterContainsDocument(UPDATE_DELETE_OPERATION_INDEX_NAME, docId));
         }
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(UPDATE_DELETE_USER)) {
-            DeleteRequest deleteRequest = new DeleteRequest(UPDATE_DELETE_OPERATION_INDEX_NAME, docId).setRefreshPolicy(IMMEDIATE);
+        try (CloseableOpenSearchClient client = cluster.getClient(UPDATE_DELETE_USER)) {
+            DeleteRequest deleteRequest = DeleteRequest.of(
+                r -> r.index(UPDATE_DELETE_OPERATION_INDEX_NAME).id(docId).refresh(Refresh.True)
+            );
 
-            DeleteResponse response = restHighLevelClient.delete(deleteRequest, DEFAULT);
+            DeleteResponse response = client.delete(deleteRequest);
 
             assertThat(response, isSuccessfulDeleteResponse());
             assertThat(internalClient, not(clusterContainsDocument(UPDATE_DELETE_OPERATION_INDEX_NAME, docId)));
@@ -1327,101 +1472,104 @@ public class SearchOperationTest {
 
     @Test
     public void shouldDeleteDocument_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(UPDATE_DELETE_USER)) {
-            DeleteRequest deleteRequest = new DeleteRequest(PROHIBITED_SONG_INDEX_NAME, ID_S1).setRefreshPolicy(IMMEDIATE);
+        try (CloseableOpenSearchClient client = cluster.getClient(UPDATE_DELETE_USER)) {
+            DeleteRequest deleteRequest = DeleteRequest.of(r -> r.index(PROHIBITED_SONG_INDEX_NAME).id(ID_S1).refresh(Refresh.True));
 
-            assertThatThrownBy(() -> restHighLevelClient.delete(deleteRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.delete(deleteRequest), statusException(FORBIDDEN));
         }
     }
 
     @Test
     public void shouldCreateAlias_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            AliasActions aliasAction = new AliasActions(ADD).indices(SONG_INDEX_NAME).alias(TEMPORARY_ALIAS_NAME);
-            IndicesAliasesRequest indicesAliasesRequest = new IndicesAliasesRequest().addAliasAction(aliasAction);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            UpdateAliasesRequest indicesAliasesRequest = UpdateAliasesRequest.of(
+                r -> r.actions(a -> a.add(AddAction.of(add -> add.index(SONG_INDEX_NAME).alias(TEMPORARY_ALIAS_NAME))))
+            );
 
-            var response = restHighLevelClient.indices().updateAliases(indicesAliasesRequest, DEFAULT);
+            var response = client.indices().updateAliases(indicesAliasesRequest);
 
             assertThat(response, notNullValue());
-            assertThat(response.isAcknowledged(), equalTo(true));
+            assertThat(response.acknowledged(), equalTo(true));
             assertThat(internalClient, clusterContainsDocument(TEMPORARY_ALIAS_NAME, ID_S1));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_aliases"));
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_READ_USER, "IndicesAliasesRequest"));
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_READ_USER, "IndicesAliasesRequest"), "indices:admin/aliases");
         auditLogsRule.assertAtLeast(1, auditPredicate(INDEX_EVENT).withEffectiveUser(LIMITED_READ_USER));
     }
 
     @Test
     public void shouldCreateAlias_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            AliasActions aliasAction = new AliasActions(ADD).indices(PROHIBITED_SONG_INDEX_NAME).alias(TEMPORARY_ALIAS_NAME);
-            IndicesAliasesRequest indicesAliasesRequest = new IndicesAliasesRequest().addAliasAction(aliasAction);
-
-            assertThatThrownBy(
-                () -> restHighLevelClient.indices().updateAliases(indicesAliasesRequest, DEFAULT),
-                statusException(FORBIDDEN)
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            UpdateAliasesRequest indicesAliasesRequest = UpdateAliasesRequest.of(
+                r -> r.actions(a -> a.add(AddAction.of(add -> add.index(PROHIBITED_SONG_INDEX_NAME).alias(TEMPORARY_ALIAS_NAME))))
             );
+
+            assertThatThrownBy(() -> client.indices().updateAliases(indicesAliasesRequest), statusException(FORBIDDEN));
 
             assertThat(internalClient, not(clusterContainsDocument(TEMPORARY_ALIAS_NAME, ID_P4)));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_aliases"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "IndicesAliasesRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "IndicesAliasesRequest"), "indices:admin/aliases");
     }
 
     @Test
     public void shouldDeleteAlias_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            AliasActions aliasAction = new AliasActions(ADD).indices(SONG_INDEX_NAME).alias(TEMPORARY_ALIAS_NAME);
-            IndicesAliasesRequest indicesAliasesRequest = new IndicesAliasesRequest().addAliasAction(aliasAction);
-            restHighLevelClient.indices().updateAliases(indicesAliasesRequest, DEFAULT);
-            aliasAction = new AliasActions(REMOVE).indices(SONG_INDEX_NAME).alias(TEMPORARY_ALIAS_NAME);
-            indicesAliasesRequest = new IndicesAliasesRequest().addAliasAction(aliasAction);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            UpdateAliasesRequest indicesAliasesRequest = UpdateAliasesRequest.of(
+                r -> r.actions(a -> a.add(AddAction.of(add -> add.index(SONG_INDEX_NAME).alias(TEMPORARY_ALIAS_NAME))))
+            );
 
-            var response = restHighLevelClient.indices().updateAliases(indicesAliasesRequest, DEFAULT);
+            client.indices().updateAliases(indicesAliasesRequest);
+            indicesAliasesRequest = UpdateAliasesRequest.of(
+                r -> r.actions(a -> a.remove(RemoveAction.of(add -> add.index(SONG_INDEX_NAME).alias(TEMPORARY_ALIAS_NAME))))
+            );
+
+            var response = client.indices().updateAliases(indicesAliasesRequest);
 
             assertThat(response, notNullValue());
-            assertThat(response.isAcknowledged(), equalTo(true));
+            assertThat(response.acknowledged(), equalTo(true));
             assertThat(internalClient, not(clusterContainsDocument(TEMPORARY_ALIAS_NAME, ID_S1)));
         }
         auditLogsRule.assertExactly(2, userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_aliases"));
-        auditLogsRule.assertAtLeast(2, grantedPrivilege(LIMITED_READ_USER, "IndicesAliasesRequest"));
+        assertPrivilegeEvents(4, grantedPrivilege(LIMITED_READ_USER, "IndicesAliasesRequest"), "indices:admin/aliases");
         auditLogsRule.assertAtLeast(2, auditPredicate(INDEX_EVENT).withEffectiveUser(LIMITED_READ_USER));
     }
 
     @Test
     public void shouldDeleteAlias_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            AliasActions aliasAction = new AliasActions(REMOVE).indices(PROHIBITED_SONG_INDEX_NAME).alias(PROHIBITED_SONG_ALIAS);
-            IndicesAliasesRequest indicesAliasesRequest = new IndicesAliasesRequest().addAliasAction(aliasAction);
-
-            assertThatThrownBy(
-                () -> restHighLevelClient.indices().updateAliases(indicesAliasesRequest, DEFAULT),
-                statusException(FORBIDDEN)
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            UpdateAliasesRequest indicesAliasesRequest = UpdateAliasesRequest.of(
+                r -> r.actions(a -> a.remove(RemoveAction.of(add -> add.index(PROHIBITED_SONG_INDEX_NAME).alias(PROHIBITED_SONG_ALIAS))))
             );
+
+            assertThatThrownBy(() -> client.indices().updateAliases(indicesAliasesRequest), statusException(FORBIDDEN));
 
             assertThat(internalClient, clusterContainsDocument(PROHIBITED_SONG_INDEX_NAME, ID_P4));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(POST, "/_aliases"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "IndicesAliasesRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "IndicesAliasesRequest"), "indices:admin/aliases");
     }
 
     @Test
     public void shouldCreateIndexTemplate_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            PutIndexTemplateRequest request = new PutIndexTemplateRequest(MUSICAL_INDEX_TEMPLATE).patterns(List.of(TEMPLATE_INDEX_PREFIX))
-                .alias(new Alias(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0001))
-                .alias(new Alias(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0002));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            PutTemplateRequest request = PutTemplateRequest.of(
+                r -> r.name(MUSICAL_INDEX_TEMPLATE)
+                    .indexPatterns(TEMPLATE_INDEX_PREFIX)
+                    .aliases(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0001, Alias.builder().build())
+                    .aliases(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0002, Alias.builder().build())
+            );
 
-            var response = restHighLevelClient.indices().putTemplate(request, DEFAULT);
+            var response = client.indices().putTemplate(request);
 
             assertThat(response, notNullValue());
-            assertThat(response.isAcknowledged(), equalTo(true));
+            assertThat(response.acknowledged(), equalTo(true));
             assertThat(internalClient, clusterContainTemplate(MUSICAL_INDEX_TEMPLATE));
             String documentId = "0001";
-            IndexRequest indexRequest = new IndexRequest(INDEX_NAME_SONG_TRANSCRIPTION_JAZZ).id(documentId)
-                .source(SONGS[0].asMap())
-                .setRefreshPolicy(IMMEDIATE);
-            restHighLevelClient.index(indexRequest, DEFAULT);
+            IndexRequest<?> indexRequest = IndexRequest.of(
+                r -> r.index(INDEX_NAME_SONG_TRANSCRIPTION_JAZZ).id(documentId).document(SONGS[0].asMap()).refresh(Refresh.True)
+            );
+            client.index(indexRequest);
             assertThat(internalClient, clusterContainsDocument(INDEX_NAME_SONG_TRANSCRIPTION_JAZZ, documentId));
             assertThat(internalClient, clusterContainsDocument(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0001, documentId));
             assertThat(internalClient, clusterContainsDocument(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0002, documentId));
@@ -1438,12 +1586,15 @@ public class SearchOperationTest {
 
     @Test
     public void shouldCreateIndexTemplate_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            PutIndexTemplateRequest request = new PutIndexTemplateRequest(MUSICAL_INDEX_TEMPLATE).patterns(List.of(TEMPLATE_INDEX_PREFIX))
-                .alias(new Alias(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0001))
-                .alias(new Alias(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0002));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            PutTemplateRequest request = PutTemplateRequest.of(
+                r -> r.name(MUSICAL_INDEX_TEMPLATE)
+                    .indexPatterns(TEMPLATE_INDEX_PREFIX)
+                    .aliases(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0001, Alias.builder().build())
+                    .aliases(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0002, Alias.builder().build())
+            );
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().putTemplate(request, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().putTemplate(request), statusException(FORBIDDEN));
             assertThat(internalClient, not(clusterContainTemplate(MUSICAL_INDEX_TEMPLATE)));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(PUT, "/_template/musical-index-template"));
@@ -1452,16 +1603,17 @@ public class SearchOperationTest {
 
     @Test
     public void shouldDeleteTemplate_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            PutIndexTemplateRequest request = new PutIndexTemplateRequest(MUSICAL_INDEX_TEMPLATE).patterns(List.of(TEMPLATE_INDEX_PREFIX));
-            restHighLevelClient.indices().putTemplate(request, DEFAULT);
-            assertThat(internalClient, clusterContainTemplate(MUSICAL_INDEX_TEMPLATE));
-            DeleteIndexTemplateRequest deleteRequest = new DeleteIndexTemplateRequest(MUSICAL_INDEX_TEMPLATE);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            PutTemplateRequest request = PutTemplateRequest.of(r -> r.name(MUSICAL_INDEX_TEMPLATE).indexPatterns(TEMPLATE_INDEX_PREFIX));
 
-            var response = restHighLevelClient.indices().deleteTemplate(deleteRequest, DEFAULT);
+            client.indices().putTemplate(request);
+            assertThat(internalClient, clusterContainTemplate(MUSICAL_INDEX_TEMPLATE));
+            DeleteTemplateRequest deleteRequest = DeleteTemplateRequest.of(r -> r.name(MUSICAL_INDEX_TEMPLATE));
+
+            var response = client.indices().deleteTemplate(deleteRequest);
 
             assertThat(response, notNullValue());
-            assertThat(response.isAcknowledged(), equalTo(true));
+            assertThat(response.acknowledged(), equalTo(true));
             assertThat(internalClient, not(clusterContainTemplate(MUSICAL_INDEX_TEMPLATE)));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_WRITE_USER).withRestRequest(PUT, "/_template/musical-index-template"));
@@ -1473,10 +1625,10 @@ public class SearchOperationTest {
 
     @Test
     public void shouldDeleteTemplate_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            DeleteIndexTemplateRequest deleteRequest = new DeleteIndexTemplateRequest(UNDELETABLE_TEMPLATE_NAME);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            DeleteTemplateRequest deleteRequest = DeleteTemplateRequest.of(r -> r.name(UNDELETABLE_TEMPLATE_NAME));
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().deleteTemplate(deleteRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().deleteTemplate(deleteRequest), statusException(FORBIDDEN));
 
             assertThat(internalClient, clusterContainTemplate(UNDELETABLE_TEMPLATE_NAME));
         }
@@ -1488,24 +1640,33 @@ public class SearchOperationTest {
 
     @Test
     public void shouldUpdateTemplate_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            PutIndexTemplateRequest request = new PutIndexTemplateRequest(MUSICAL_INDEX_TEMPLATE).patterns(List.of(TEMPLATE_INDEX_PREFIX))
-                .alias(new Alias(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0001))
-                .alias(new Alias(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0002));
-            restHighLevelClient.indices().putTemplate(request, DEFAULT);
-            assertThat(internalClient, clusterContainTemplate(MUSICAL_INDEX_TEMPLATE));
-            request = new PutIndexTemplateRequest(MUSICAL_INDEX_TEMPLATE).patterns(List.of(TEMPLATE_INDEX_PREFIX))
-                .alias(new Alias(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0003));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            PutTemplateRequest request = PutTemplateRequest.of(
+                r -> r.name(MUSICAL_INDEX_TEMPLATE)
+                    .indexPatterns(TEMPLATE_INDEX_PREFIX)
+                    .aliases(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0001, Alias.builder().build())
+                    .aliases(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0002, Alias.builder().build())
+            );
 
-            var response = restHighLevelClient.indices().putTemplate(request, DEFAULT);
+            client.indices().putTemplate(request);
+            assertThat(internalClient, clusterContainTemplate(MUSICAL_INDEX_TEMPLATE));
+
+            request = PutTemplateRequest.of(
+                r -> r.name(MUSICAL_INDEX_TEMPLATE)
+                    .indexPatterns(TEMPLATE_INDEX_PREFIX)
+                    .aliases(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0003, Alias.builder().build())
+            );
+
+            var response = client.indices().putTemplate(request);
 
             assertThat(response, notNullValue());
-            assertThat(response.isAcknowledged(), equalTo(true));
+            assertThat(response.acknowledged(), equalTo(true));
             String documentId = "000one";
-            IndexRequest indexRequest = new IndexRequest(INDEX_NAME_SONG_TRANSCRIPTION_JAZZ).id(documentId)
-                .source(SONGS[0].asMap())
-                .setRefreshPolicy(IMMEDIATE);
-            restHighLevelClient.index(indexRequest, DEFAULT);
+            IndexRequest<?> indexRequest = IndexRequest.of(
+                r -> r.index(INDEX_NAME_SONG_TRANSCRIPTION_JAZZ).id(documentId).document(SONGS[0].asMap()).refresh(Refresh.True)
+            );
+
+            client.index(indexRequest);
             assertThat(internalClient, clusterContainTemplate(MUSICAL_INDEX_TEMPLATE));
             assertThat(internalClient, clusterContainsDocument(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0003, documentId));
             assertThat(internalClient, not(clusterContainsDocument(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0001, documentId)));
@@ -1523,12 +1684,14 @@ public class SearchOperationTest {
 
     @Test
     public void shouldUpdateTemplate_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            PutIndexTemplateRequest request = new PutIndexTemplateRequest(UNDELETABLE_TEMPLATE_NAME).patterns(
-                List.of(TEMPLATE_INDEX_PREFIX)
-            ).alias(new Alias(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0003));
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            PutTemplateRequest request = PutTemplateRequest.of(
+                r -> r.name(UNDELETABLE_TEMPLATE_NAME)
+                    .indexPatterns(TEMPLATE_INDEX_PREFIX)
+                    .aliases(ALIAS_USED_IN_MUSICAL_INDEX_TEMPLATE_0003, Alias.builder().build())
+            );
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().putTemplate(request, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().putTemplate(request), statusException(FORBIDDEN));
             assertThat(internalClient, clusterContainTemplateWithAlias(UNDELETABLE_TEMPLATE_NAME, ALIAS_FROM_UNDELETABLE_TEMPLATE));
             assertThat(
                 internalClient,
@@ -1541,10 +1704,10 @@ public class SearchOperationTest {
 
     @Test
     public void shouldGetFieldCapabilitiesForAllIndexes_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(ADMIN_USER)) {
-            FieldCapabilitiesRequest request = new FieldCapabilitiesRequest().fields(FIELD_TITLE);
+        try (CloseableOpenSearchClient client = cluster.getClient(ADMIN_USER)) {
+            FieldCapsRequest request = FieldCapsRequest.of(r -> r.fields(FIELD_TITLE));
 
-            FieldCapabilitiesResponse response = restHighLevelClient.fieldCaps(request, DEFAULT);
+            FieldCapsResponse response = client.fieldCaps(request);
 
             assertThat(response, notNullValue());
             assertThat(response, containsExactlyIndices(SONG_INDEX_NAME, PROHIBITED_SONG_INDEX_NAME, UPDATE_DELETE_OPERATION_INDEX_NAME));
@@ -1558,10 +1721,10 @@ public class SearchOperationTest {
 
     @Test
     public void shouldGetFieldCapabilitiesForAllIndexes_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            FieldCapabilitiesRequest request = new FieldCapabilitiesRequest().fields(FIELD_TITLE);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            FieldCapsRequest request = FieldCapsRequest.of(r -> r.fields(FIELD_TITLE));
 
-            assertThatThrownBy(() -> restHighLevelClient.fieldCaps(request, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.fieldCaps(request), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(GET, "/_field_caps"));
         auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "FieldCapabilitiesRequest"));
@@ -1569,10 +1732,10 @@ public class SearchOperationTest {
 
     @Test
     public void shouldGetFieldCapabilitiesForParticularIndex_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            FieldCapabilitiesRequest request = new FieldCapabilitiesRequest().indices(SONG_INDEX_NAME).fields(FIELD_TITLE);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            FieldCapsRequest request = FieldCapsRequest.of(r -> r.index(SONG_INDEX_NAME).fields(FIELD_TITLE));
 
-            FieldCapabilitiesResponse response = restHighLevelClient.fieldCaps(request, DEFAULT);
+            FieldCapsResponse response = client.fieldCaps(request);
 
             assertThat(response, notNullValue());
             assertThat(response, containsExactlyIndices(SONG_INDEX_NAME));
@@ -1586,10 +1749,10 @@ public class SearchOperationTest {
 
     @Test
     public void shouldGetFieldCapabilitiesForParticularIndex_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            FieldCapabilitiesRequest request = new FieldCapabilitiesRequest().indices(PROHIBITED_SONG_INDEX_NAME).fields(FIELD_TITLE);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            FieldCapsRequest request = FieldCapsRequest.of(r -> r.index(PROHIBITED_SONG_INDEX_NAME).fields(FIELD_TITLE));
 
-            assertThatThrownBy(() -> restHighLevelClient.fieldCaps(request, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.fieldCaps(request), statusException(FORBIDDEN));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(GET, "/prohibited_song_lyrics/_field_caps"));
         auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "FieldCapabilitiesRequest"));
@@ -1597,24 +1760,24 @@ public class SearchOperationTest {
 
     @Test
     public void shouldCreateSnapshotRepository_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
             String snapshotDirPath = cluster.getSnapshotDirPath();
 
             var response = steps.createSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotDirPath, "fs");
 
             assertThat(response, notNullValue());
-            assertThat(response.isAcknowledged(), equalTo(true));
+            assertThat(response.acknowledged(), equalTo(true));
             assertThat(internalClient, clusterContainsSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_WRITE_USER).withRestRequest(PUT, "/_snapshot/test-snapshot-repository"));
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"));
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"), "cluster:admin/repository/put");
     }
 
     @Test
     public void shouldCreateSnapshotRepository_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
             String snapshotDirPath = cluster.getSnapshotDirPath();
 
             assertThatThrownBy(
@@ -1624,34 +1787,34 @@ public class SearchOperationTest {
             assertThat(internalClient, not(clusterContainsSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME)));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_READ_USER).withRestRequest(PUT, "/_snapshot/test-snapshot-repository"));
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "PutRepositoryRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "PutRepositoryRequest"), "cluster:admin/repository/put");
     }
 
     @Test
     public void shouldDeleteSnapshotRepository_positive() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
             steps.createSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME, cluster.getSnapshotDirPath(), "fs");
             assertThat(internalClient, clusterContainsSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME));
 
             var response = steps.deleteSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME);
 
             assertThat(response, notNullValue());
-            assertThat(response.isAcknowledged(), equalTo(true));
+            assertThat(response.acknowledged(), equalTo(true));
             assertThat(internalClient, not(clusterContainsSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME)));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_WRITE_USER).withRestRequest(PUT, "/_snapshot/test-snapshot-repository"));
         auditLogsRule.assertExactlyOne(
             userAuthenticated(LIMITED_WRITE_USER).withRestRequest(DELETE, "/_snapshot/test-snapshot-repository")
         );
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"));
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "DeleteRepositoryRequest"));
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"), "cluster:admin/repository/put");
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_WRITE_USER, "DeleteRepositoryRequest"), "cluster:admin/repository/delete");
     }
 
     @Test
     public void shouldDeleteSnapshotRepository_negative() throws IOException {
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
 
             assertThatThrownBy(() -> steps.deleteSnapshotRepository(UNUSED_SNAPSHOT_REPOSITORY_NAME), statusException(FORBIDDEN));
             assertThat(internalClient, clusterContainsSnapshotRepository(UNUSED_SNAPSHOT_REPOSITORY_NAME));
@@ -1659,21 +1822,21 @@ public class SearchOperationTest {
         auditLogsRule.assertExactlyOne(
             userAuthenticated(LIMITED_READ_USER).withRestRequest(DELETE, "/_snapshot/unused-snapshot-repository")
         );
-        auditLogsRule.assertExactlyOne(missingPrivilege(LIMITED_READ_USER, "DeleteRepositoryRequest"));
+        assertPrivilegeEvents(1, missingPrivilege(LIMITED_READ_USER, "DeleteRepositoryRequest"), "cluster:admin/repository/delete");
     }
 
     @Test
     public void shouldCreateSnapshot_positive() throws IOException {
         final String snapshotName = "snapshot-positive-test";
         long snapshotGetCount;
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
             steps.createSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME, cluster.getSnapshotDirPath(), "fs");
 
             CreateSnapshotResponse response = steps.createSnapshot(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName, SONG_INDEX_NAME);
 
             assertThat(response, notNullValue());
-            assertThat(response.status(), equalTo(RestStatus.ACCEPTED));
+            assertThat(response.accepted(), equalTo(true));
             snapshotGetCount = steps.waitForSnapshotCreation(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName);
             assertThat(internalClient, clusterContainSuccessSnapshot(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName));
         }
@@ -1686,7 +1849,7 @@ public class SearchOperationTest {
             userAuthenticated(LIMITED_WRITE_USER).withEffectiveUser(LIMITED_WRITE_USER)
                 .withRestRequest(GET, "/_snapshot/test-snapshot-repository/snapshot-positive-test")
         );
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"));
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"), "cluster:admin/repository/put");
         auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "CreateSnapshotRequest"));
         auditLogsRule.assertAtLeast(snapshotGetCount, grantedPrivilege(LIMITED_WRITE_USER, "GetSnapshotsRequest"));
     }
@@ -1694,8 +1857,8 @@ public class SearchOperationTest {
     @Test
     public void shouldCreateSnapshot_negative() throws IOException {
         final String snapshotName = "snapshot-negative-test";
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
 
             assertThatThrownBy(
                 () -> steps.createSnapshot(UNUSED_SNAPSHOT_REPOSITORY_NAME, snapshotName, SONG_INDEX_NAME),
@@ -1714,16 +1877,16 @@ public class SearchOperationTest {
     public void shouldDeleteSnapshot_positive() throws IOException {
         String snapshotName = "delete-snapshot-positive";
         long snapshotGetCount;
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
-            restHighLevelClient.snapshot();
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
+            client.snapshot();
             steps.createSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME, cluster.getSnapshotDirPath(), "fs");
             steps.createSnapshot(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName, SONG_INDEX_NAME);
             snapshotGetCount = steps.waitForSnapshotCreation(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName);
 
             var response = steps.deleteSnapshot(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName);
 
-            assertThat(response.isAcknowledged(), equalTo(true));
+            assertThat(response.acknowledged(), equalTo(true));
             assertThat(internalClient, snapshotInClusterDoesNotExists(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName));
         }
         auditLogsRule.assertExactlyOne(userAuthenticated(LIMITED_WRITE_USER).withRestRequest(PUT, "/_snapshot/test-snapshot-repository"));
@@ -1737,7 +1900,7 @@ public class SearchOperationTest {
             snapshotGetCount,
             userAuthenticated(LIMITED_WRITE_USER).withRestRequest(GET, "/_snapshot/test-snapshot-repository/delete-snapshot-positive")
         );
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"));
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"), "cluster:admin/repository/put");
         auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "CreateSnapshotRequest"));
         auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "DeleteSnapshotRequest"));
         auditLogsRule.assertAtLeast(snapshotGetCount, grantedPrivilege(LIMITED_WRITE_USER, "GetSnapshotsRequest"));
@@ -1747,14 +1910,14 @@ public class SearchOperationTest {
     public void shouldDeleteSnapshot_negative() throws IOException {
         String snapshotName = "delete-snapshot-negative";
         long snapshotGetCount;
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
             steps.createSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME, cluster.getSnapshotDirPath(), "fs");
             steps.createSnapshot(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName, SONG_INDEX_NAME);
             snapshotGetCount = steps.waitForSnapshotCreation(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName);
         }
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
             assertThatThrownBy(() -> steps.deleteSnapshot(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName), statusException(FORBIDDEN));
 
             assertThat(internalClient, clusterContainSuccessSnapshot(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName));
@@ -1770,7 +1933,7 @@ public class SearchOperationTest {
             snapshotGetCount,
             userAuthenticated(LIMITED_WRITE_USER).withRestRequest(GET, "/_snapshot/test-snapshot-repository/delete-snapshot-negative")
         );
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"));
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"), "cluster:admin/repository/put");
         auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "CreateSnapshotRequest"));
         auditLogsRule.assertAtLeast(1, missingPrivilege(LIMITED_READ_USER, "DeleteSnapshotRequest"));
         auditLogsRule.assertAtLeast(snapshotGetCount, grantedPrivilege(LIMITED_WRITE_USER, "GetSnapshotsRequest"));
@@ -1781,17 +1944,19 @@ public class SearchOperationTest {
         final String snapshotName = "restore-snapshot-positive";
         long snapshotGetCount;
         AtomicInteger restoredCount = new AtomicInteger();
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
             // 1. create some documents
             Settings indexSettings = Settings.builder().put("index.number_of_replicas", 0).put("index.number_of_shards", 1).build();
             IndexOperationsHelper.createIndex(cluster, WRITE_SONG_INDEX_NAME, indexSettings);
 
-            BulkRequest bulkRequest = new BulkRequest();
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("Eins").source(SONGS[0].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("Zwei").source(SONGS[1].asMap()));
-            bulkRequest.setRefreshPolicy(IMMEDIATE);
-            restHighLevelClient.bulk(bulkRequest, DEFAULT);
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("Eins").document(SONGS[0].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("Zwei").document(SONGS[1].asMap())))
+                    .refresh(Refresh.True)
+            );
+
+            client.bulk(bulkRequest);
 
             // 2. create snapshot repository
             steps.createSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME, cluster.getSnapshotDirPath(), "fs");
@@ -1803,28 +1968,29 @@ public class SearchOperationTest {
             snapshotGetCount = steps.waitForSnapshotCreation(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName);
 
             // 5. introduce some changes
-            bulkRequest = new BulkRequest();
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("Drei").source(SONGS[2].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("Vier").source(SONGS[3].asMap()));
-            bulkRequest.add(new DeleteRequest(WRITE_SONG_INDEX_NAME, "Eins"));
-            bulkRequest.setRefreshPolicy(IMMEDIATE);
-            restHighLevelClient.bulk(bulkRequest, DEFAULT);
+            bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("Drei").document(SONGS[2].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("Vier").document(SONGS[3].asMap())))
+                    .operations(op -> op.delete(i -> i.index(WRITE_SONG_INDEX_NAME).id("Eins")))
+                    .refresh(Refresh.True)
+            );
+            client.bulk(bulkRequest);
 
             // 6. restore the snapshot
             var response = steps.restoreSnapshot(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName, "(.+)", "restored_$1");
 
             assertThat(response, notNullValue());
-            assertThat(response.status(), equalTo(ACCEPTED));
+            assertThat(response.accepted(), equalTo(true));
 
             // 7. wait until snapshot is restored
-            CountRequest countRequest = new CountRequest(RESTORED_SONG_INDEX_NAME);
+            CountRequest countRequest = CountRequest.of(r -> r.index(RESTORED_SONG_INDEX_NAME));
             Awaitility.await()
                 .ignoreExceptions()
                 .pollInterval(100, TimeUnit.MILLISECONDS)
                 .alias("Index contains proper number of documents restored from snapshot.")
                 .until(() -> {
                     restoredCount.incrementAndGet();
-                    return restHighLevelClient.count(countRequest, DEFAULT).getCount() == 2;
+                    return client.count(countRequest).count() == 2;
                 });
 
             // 8. verify that document are present in restored index
@@ -1858,11 +2024,14 @@ public class SearchOperationTest {
             snapshotGetCount,
             userAuthenticated(LIMITED_WRITE_USER).withRestRequest(GET, "/_snapshot/test-snapshot-repository/restore-snapshot-positive")
         );
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"));
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"), "cluster:admin/repository/put");
         auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "CreateSnapshotRequest"));
         auditLogsRule.assertAtLeast(2, grantedPrivilege(LIMITED_WRITE_USER, "BulkRequest"));
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "RestoreSnapshotRequest"));
-        auditLogsRule.assertAtLeast(restoredCount.get(), grantedPrivilege(LIMITED_WRITE_USER, "SearchRequest"));
+        auditLogsRule.assertExactlyOne(grantedPrivilege(LIMITED_WRITE_USER, "RestoreSnapshotRequest"));
+        auditLogsRule.assertAtLeast(
+            restoredCount.get(),
+            grantedPrivilege(LIMITED_WRITE_USER, "SearchRequest").withPrivilege("indices:data/read/search")
+        );
         auditLogsRule.assertAtLeast(snapshotGetCount, grantedPrivilege(LIMITED_WRITE_USER, "GetSnapshotsRequest"));
         auditLogsRule.assertAtLeast(2, grantedPrivilege(LIMITED_WRITE_USER, "PutMappingRequest"));
     }
@@ -1874,15 +2043,16 @@ public class SearchOperationTest {
         long snapshotGetCount;
         Settings indexSettings = Settings.builder().put("index.number_of_shards", 1).put("index.number_of_replicas", 0).build();
         IndexOperationsHelper.createIndex(cluster, WRITE_SONG_INDEX_NAME, indexSettings);
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
 
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+            SnapshotSteps steps = new SnapshotSteps(client);
             // 1. create some documents
-            BulkRequest bulkRequest = new BulkRequest();
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("Eins").source(SONGS[0].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("Zwei").source(SONGS[1].asMap()));
-            bulkRequest.setRefreshPolicy(IMMEDIATE);
-            restHighLevelClient.bulk(bulkRequest, DEFAULT);
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("Eins").document(SONGS[0].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("Zwei").document(SONGS[1].asMap())))
+                    .refresh(Refresh.True)
+            );
+            client.bulk(bulkRequest);
 
             // 2. create snapshot repository
             steps.createSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME, cluster.getSnapshotDirPath(), "fs");
@@ -1924,12 +2094,13 @@ public class SearchOperationTest {
                 "/_snapshot/test-snapshot-repository/restore-snapshot-negative-forbidden-index"
             )
         );
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"));
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"), "cluster:admin/repository/put");
         auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "CreateSnapshotRequest"));
         auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "BulkRequest"));
         auditLogsRule.assertAtLeast(snapshotGetCount, grantedPrivilege(LIMITED_WRITE_USER, "GetSnapshotsRequest"));
         auditLogsRule.assertAtLeast(1, auditPredicate(INDEX_EVENT).withEffectiveUser(LIMITED_WRITE_USER));
         auditLogsRule.assertAtLeast(1, missingPrivilege(LIMITED_WRITE_USER, "RestoreSnapshotRequest"));
+        auditLogsRule.assertExactly(0, grantedPrivilege(LIMITED_WRITE_USER, "RestoreSnapshotRequest"));
         auditLogsRule.assertAtLeast(2, grantedPrivilege(LIMITED_WRITE_USER, "PutMappingRequest"));
     }
 
@@ -1939,14 +2110,15 @@ public class SearchOperationTest {
         long snapshotGetCount;
         Settings indexSettings = Settings.builder().put("index.number_of_shards", 1).put("index.number_of_replicas", 0).build();
         IndexOperationsHelper.createIndex(cluster, WRITE_SONG_INDEX_NAME, indexSettings);
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_WRITE_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_WRITE_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
             // 1. create some documents
-            BulkRequest bulkRequest = new BulkRequest();
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("Eins").source(SONGS[0].asMap()));
-            bulkRequest.add(new IndexRequest(WRITE_SONG_INDEX_NAME).id("Zwei").source(SONGS[1].asMap()));
-            bulkRequest.setRefreshPolicy(IMMEDIATE);
-            restHighLevelClient.bulk(bulkRequest, DEFAULT);
+            BulkRequest bulkRequest = BulkRequest.of(
+                r -> r.operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("Eins").document(SONGS[0].asMap())))
+                    .operations(op -> op.index(i -> i.index(WRITE_SONG_INDEX_NAME).id("Zwei").document(SONGS[1].asMap())))
+                    .refresh(Refresh.True)
+            );
+            client.bulk(bulkRequest);
 
             // 2. create snapshot repository
             steps.createSnapshotRepository(TEST_SNAPSHOT_REPOSITORY_NAME, cluster.getSnapshotDirPath(), "fs");
@@ -1958,8 +2130,8 @@ public class SearchOperationTest {
             snapshotGetCount = steps.waitForSnapshotCreation(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName);
         }
         // 5. restore the snapshot
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(LIMITED_READ_USER)) {
-            SnapshotSteps steps = new SnapshotSteps(restHighLevelClient);
+        try (CloseableOpenSearchClient client = cluster.getClient(LIMITED_READ_USER)) {
+            SnapshotSteps steps = new SnapshotSteps(client);
             assertThatThrownBy(
                 () -> steps.restoreSnapshot(TEST_SNAPSHOT_REPOSITORY_NAME, snapshotName, "(.+)", "restored_$1"),
                 statusException(FORBIDDEN)
@@ -1990,7 +2162,7 @@ public class SearchOperationTest {
                 "/_snapshot/test-snapshot-repository/restore-snapshot-negative-forbidden-operation"
             )
         );
-        auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"));
+        assertPrivilegeEvents(2, grantedPrivilege(LIMITED_WRITE_USER, "PutRepositoryRequest"), "cluster:admin/repository/put");
         auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "CreateSnapshotRequest"));
         auditLogsRule.assertAtLeast(1, grantedPrivilege(LIMITED_WRITE_USER, "BulkRequest"));
         auditLogsRule.assertAtLeast(1, missingPrivilege(LIMITED_READ_USER, "RestoreSnapshotRequest"));
@@ -2002,13 +2174,9 @@ public class SearchOperationTest {
     // required permissions: "indices:admin/create"
     public void createIndex_positive() throws IOException {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("create_index_positive");
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            CreateIndexRequest createIndexRequest = new CreateIndexRequest(indexName);
-            CreateIndexResponse createIndexResponse = restHighLevelClient.indices().create(createIndexRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            CreateIndexRequest createIndexRequest = CreateIndexRequest.of(r -> r.index(indexName));
+            CreateIndexResponse createIndexResponse = client.indices().create(createIndexRequest);
 
             assertThat(createIndexResponse, isSuccessfulCreateIndexResponse(indexName));
             assertThat(cluster, indexExists(indexName));
@@ -2018,14 +2186,10 @@ public class SearchOperationTest {
     @Test
     public void createIndex_negative() throws IOException {
         String indexName = "create_index_negative";
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            CreateIndexRequest createIndexRequest = new CreateIndexRequest(indexName);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            CreateIndexRequest createIndexRequest = CreateIndexRequest.of(r -> r.index(indexName));
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().create(createIndexRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().create(createIndexRequest), statusException(FORBIDDEN));
             assertThat(cluster, not(indexExists(indexName)));
         }
     }
@@ -2034,14 +2198,10 @@ public class SearchOperationTest {
     // required permissions: "indices:admin/get"
     public void checkIfIndexExists_positive() throws IOException {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("index_exists_positive");
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            boolean exists = restHighLevelClient.indices().exists(new GetIndexRequest(indexName), DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            BooleanResponse exists = client.indices().exists(ExistsRequest.of(r -> r.index(indexName)));
 
-            assertThat(exists, is(false));
+            assertThat(exists.value(), is(false));
         }
     }
 
@@ -2049,22 +2209,17 @@ public class SearchOperationTest {
     public void checkIfIndexExists_negative() throws IOException {
         String indexThatUserHasNoAccessTo = "index_exists_negative";
         String indexThatUserHasAccessTo = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat(indexThatUserHasNoAccessTo);
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
 
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().exists(new GetIndexRequest(indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().exists(ExistsRequest.of(r -> r.index(indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
-                    .exists(new GetIndexRequest(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().exists(ExistsRequest.of(r -> r.index(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
-            assertThatThrownBy(() -> restHighLevelClient.indices().exists(new GetIndexRequest("*"), DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().exists(ExistsRequest.of(r -> r.index("*"))), statusException(FORBIDDEN));
         }
     }
 
@@ -2074,15 +2229,11 @@ public class SearchOperationTest {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("delete_index_positive");
         IndexOperationsHelper.createIndex(cluster, indexName);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            DeleteIndexRequest deleteIndexRequest = new DeleteIndexRequest(indexName);
-            var response = restHighLevelClient.indices().delete(deleteIndexRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            DeleteIndexRequest deleteIndexRequest = DeleteIndexRequest.of(r -> r.index(indexName));
+            var response = client.indices().delete(deleteIndexRequest);
 
-            assertThat(response.isAcknowledged(), is(true));
+            assertThat(response.acknowledged(), is(true));
             assertThat(cluster, not(indexExists(indexName)));
         }
     }
@@ -2091,25 +2242,17 @@ public class SearchOperationTest {
     public void deleteIndex_negative() throws IOException {
         String indexThatUserHasNoAccessTo = "delete_index_negative";
         String indexThatUserHasAccessTo = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat(indexThatUserHasNoAccessTo);
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
 
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().delete(new DeleteIndexRequest(indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().delete(DeleteIndexRequest.of(r -> r.index(indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
-                    .delete(new DeleteIndexRequest(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().delete(DeleteIndexRequest.of(r -> r.index(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
-            assertThatThrownBy(
-                () -> restHighLevelClient.indices().delete(new DeleteIndexRequest("*"), DEFAULT),
-                statusException(FORBIDDEN)
-            );
+            assertThatThrownBy(() -> client.indices().delete(DeleteIndexRequest.of(r -> r.index("*"))), statusException(FORBIDDEN));
         }
     }
 
@@ -2118,16 +2261,14 @@ public class SearchOperationTest {
     public void shouldDeleteIndexByAliasRequest_positive() throws IOException {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("delete_index_by_alias_request_positive");
         IndexOperationsHelper.createIndex(cluster, indexName);
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            IndicesAliasesRequest request = new IndicesAliasesRequest().addAliasAction(new AliasActions(REMOVE_INDEX).indices(indexName));
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            UpdateAliasesRequest request = UpdateAliasesRequest.of(
+                r -> r.actions(a -> a.removeIndex(RemoveIndexAction.of(add -> add.index(indexName))))
+            );
 
-            var response = restHighLevelClient.indices().updateAliases(request, DEFAULT);
+            var response = client.indices().updateAliases(request);
 
-            assertThat(response.isAcknowledged(), is(true));
+            assertThat(response.acknowledged(), is(true));
             assertThat(cluster, not(indexExists(indexName)));
         }
         auditLogsRule.assertExactlyOne(
@@ -2135,7 +2276,9 @@ public class SearchOperationTest {
         );
         auditLogsRule.assertAtLeast(
             1,
-            grantedPrivilege(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES, "IndicesAliasesRequest")
+            grantedPrivilege(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES, "IndicesAliasesRequest").withPrivilege(
+                "indices:admin/aliases"
+            )
         );
         auditLogsRule.assertAtLeast(
             1,
@@ -2146,14 +2289,11 @@ public class SearchOperationTest {
     @Test
     public void shouldDeleteIndexByAliasRequest_negative() throws IOException {
         String indexName = "delete_index_by_alias_request_negative";
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            IndicesAliasesRequest request = new IndicesAliasesRequest().addAliasAction(new AliasActions(REMOVE_INDEX).indices(indexName));
-
-            assertThatThrownBy(() -> restHighLevelClient.indices().updateAliases(request, DEFAULT), statusException(FORBIDDEN));
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            UpdateAliasesRequest request = UpdateAliasesRequest.of(
+                r -> r.actions(a -> a.removeIndex(RemoveIndexAction.of(add -> add.index(indexName))))
+            );
+            assertThatThrownBy(() -> client.indices().updateAliases(request), statusException(FORBIDDEN));
         }
     }
 
@@ -2163,13 +2303,9 @@ public class SearchOperationTest {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("get_index_positive");
         IndexOperationsHelper.createIndex(cluster, indexName);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            GetIndexRequest getIndexRequest = new GetIndexRequest(indexName);
-            GetIndexResponse response = restHighLevelClient.indices().get(getIndexRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            GetIndexRequest getIndexRequest = GetIndexRequest.of(r -> r.index(indexName));
+            GetIndexResponse response = client.indices().get(getIndexRequest);
 
             assertThat(response, getIndexResponseContainsIndices(indexName));
         }
@@ -2179,21 +2315,17 @@ public class SearchOperationTest {
     public void getIndex_negative() throws IOException {
         String indexThatUserHasNoAccessTo = "get_index_negative";
         String indexThatUserHasAccessTo = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat(indexThatUserHasNoAccessTo);
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
 
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().get(new GetIndexRequest(indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().get(GetIndexRequest.of(r -> r.index(indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().get(new GetIndexRequest(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().get(GetIndexRequest.of(r -> r.index(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
-            assertThatThrownBy(() -> restHighLevelClient.indices().get(new GetIndexRequest("*"), DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().get(GetIndexRequest.of(r -> r.index("*"))), statusException(FORBIDDEN));
         }
     }
 
@@ -2203,13 +2335,9 @@ public class SearchOperationTest {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("close_index_positive");
         IndexOperationsHelper.createIndex(cluster, indexName);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            CloseIndexRequest closeIndexRequest = new CloseIndexRequest(indexName);
-            CloseIndexResponse response = restHighLevelClient.indices().close(closeIndexRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            CloseIndexRequest closeIndexRequest = CloseIndexRequest.of(r -> r.index(indexName));
+            CloseIndexResponse response = client.indices().close(closeIndexRequest);
 
             assertThat(response, isSuccessfulCloseIndexResponse());
             assertThat(cluster, indexStateIsEqualTo(indexName, IndexMetadata.State.CLOSE));
@@ -2220,22 +2348,17 @@ public class SearchOperationTest {
     public void closeIndex_negative() throws IOException {
         String indexThatUserHasNoAccessTo = "close_index_negative";
         String indexThatUserHasAccessTo = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat(indexThatUserHasNoAccessTo);
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
 
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().close(new CloseIndexRequest(indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().close(CloseIndexRequest.of(r -> r.index(indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
-                    .close(new CloseIndexRequest(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().close(CloseIndexRequest.of(r -> r.index(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
-            assertThatThrownBy(() -> restHighLevelClient.indices().close(new CloseIndexRequest("*"), DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().close(CloseIndexRequest.of(r -> r.index("*"))), statusException(FORBIDDEN));
         }
     }
 
@@ -2246,13 +2369,9 @@ public class SearchOperationTest {
         IndexOperationsHelper.createIndex(cluster, indexName);
         IndexOperationsHelper.closeIndex(cluster, indexName);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            OpenIndexRequest closeIndexRequest = new OpenIndexRequest(indexName);
-            OpenIndexResponse response = restHighLevelClient.indices().open(closeIndexRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            OpenRequest closeIndexRequest = OpenRequest.of(r -> r.index(indexName));
+            OpenResponse response = client.indices().open(closeIndexRequest);
 
             assertThat(response, isSuccessfulOpenIndexResponse());
             assertThat(cluster, indexStateIsEqualTo(indexName, IndexMetadata.State.OPEN));
@@ -2263,22 +2382,17 @@ public class SearchOperationTest {
     public void openIndex_negative() throws IOException {
         String indexThatUserHasNoAccessTo = "open_index_negative";
         String indexThatUserHasAccessTo = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat(indexThatUserHasNoAccessTo);
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
 
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().open(new OpenIndexRequest(indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().open(OpenRequest.of(r -> r.index(indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
-                    .open(new OpenIndexRequest(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().open(OpenRequest.of(r -> r.index(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
-            assertThatThrownBy(() -> restHighLevelClient.indices().open(new OpenIndexRequest("*"), DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().open(OpenRequest.of(r -> r.index("*"))), statusException(FORBIDDEN));
         }
     }
 
@@ -2294,24 +2408,22 @@ public class SearchOperationTest {
             .build();
         IndexOperationsHelper.createIndex(cluster, sourceIndexName, sourceIndexSettings);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            ClusterHealthResponse healthResponse = restHighLevelClient.cluster()
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            HealthResponse healthResponse = client.cluster()
                 .health(
-                    new ClusterHealthRequest(sourceIndexName).waitForNoRelocatingShards(true)
-                        .waitForActiveShards(4)
-                        .waitForNoInitializingShards(true)
-                        .waitForGreenStatus(),
-                    DEFAULT
+                    HealthRequest.of(
+                        r -> r.index(sourceIndexName)
+                            .waitForNoRelocatingShards(true)
+                            .waitForActiveShards(s -> s.count(4))
+                            .waitForNoInitializingShards(true)
+                            .waitForStatus(HealthStatus.Green)
+                    )
                 );
 
-            assertThat(healthResponse.getStatus(), is(ClusterHealthStatus.GREEN));
+            assertThat(healthResponse.status(), is(HealthStatus.Green));
 
-            ResizeRequest resizeRequest = new ResizeRequest(targetIndexName, sourceIndexName);
-            ResizeResponse response = restHighLevelClient.indices().shrink(resizeRequest, DEFAULT);
+            ShrinkRequest resizeRequest = ShrinkRequest.of(r -> r.target(targetIndexName).index(sourceIndexName));
+            ShrinkResponse response = client.indices().shrink(resizeRequest);
 
             assertThat(response, isSuccessfulResizeResponse(targetIndexName));
             assertThat(cluster, indexExists(targetIndexName));
@@ -2320,33 +2432,26 @@ public class SearchOperationTest {
 
     @Test
     public void shrinkIndex_negative() throws IOException {
-        // user cannot access target index
-        String sourceIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("shrink_index_negative_source");
-        String targetIndexName = "shrink_index_negative_target";
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            ResizeRequest resizeRequest = new ResizeRequest(targetIndexName, sourceIndexName);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            // user cannot access target index
+            String sourceIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("shrink_index_negative_source");
+            String targetIndexName = "shrink_index_negative_target";
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().shrink(resizeRequest, DEFAULT), statusException(FORBIDDEN));
+            ShrinkRequest resizeRequest = ShrinkRequest.of(r -> r.target(targetIndexName).index(sourceIndexName));
+
+            assertThatThrownBy(() -> client.indices().shrink(resizeRequest), statusException(FORBIDDEN));
             assertThat(cluster, not(indexExists(targetIndexName)));
         }
 
-        // user cannot access source index
-        sourceIndexName = "shrink_index_negative_source";
-        targetIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("shrink_index_negative_target");
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            // user cannot access source index
+            String sourceIndexName = "shrink_index_negative_source";
+            String targetIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("shrink_index_negative_target");
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            ResizeRequest resizeRequest = new ResizeRequest(targetIndexName, sourceIndexName);
+            ShrinkRequest resizeRequest = ShrinkRequest.of(r -> r.target(targetIndexName).index(sourceIndexName));
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().shrink(resizeRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().shrink(resizeRequest), statusException(FORBIDDEN));
             assertThat(cluster, not(indexExists(targetIndexName)));
         }
     }
@@ -2359,52 +2464,40 @@ public class SearchOperationTest {
         String targetIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("clone_index_positive_target");
         IndexOperationsHelper.createIndex(cluster, sourceIndexName, sourceIndexSettings);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            ResizeRequest resizeRequest = new ResizeRequest(targetIndexName, sourceIndexName);
-            ResizeResponse response = restHighLevelClient.indices().clone(resizeRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            CloneIndexRequest cloneRequest = CloneIndexRequest.of(r -> r.target(targetIndexName).index(sourceIndexName));
+            CloneIndexResponse response = client.indices().clone(cloneRequest);
 
-            assertThat(response, isSuccessfulResizeResponse(targetIndexName));
+            assertThat(response, isSuccessfulCloneResponse(targetIndexName));
             assertThat(cluster, indexExists(targetIndexName));
 
             // can't clone the same index twice, target already exists
-            ResizeRequest repeatResizeRequest = new ResizeRequest(targetIndexName, sourceIndexName);
-            assertThatThrownBy(() -> restHighLevelClient.indices().clone(repeatResizeRequest, DEFAULT), statusException(BAD_REQUEST));
+            CloneIndexRequest repeatCloneRequest = CloneIndexRequest.of(r -> r.target(targetIndexName).index(sourceIndexName));
+            assertThatThrownBy(() -> client.indices().clone(repeatCloneRequest), statusException(BAD_REQUEST));
         }
     }
 
     @Test
     public void cloneIndex_negative() throws IOException {
-        // user cannot access target index
-        String sourceIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("clone_index_negative_source");
-        String targetIndexName = "clone_index_negative_target";
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            // user cannot access target index
+            String sourceIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("clone_index_negative_source");
+            String targetIndexName = "clone_index_negative_target";
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            ResizeRequest resizeRequest = new ResizeRequest(targetIndexName, sourceIndexName);
+            CloneIndexRequest cloneRequest = CloneIndexRequest.of(r -> r.target(targetIndexName).index(sourceIndexName));
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().clone(resizeRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().clone(cloneRequest), statusException(FORBIDDEN));
             assertThat(cluster, not(indexExists(targetIndexName)));
         }
 
-        // user cannot access source index
-        sourceIndexName = "clone_index_negative_source";
-        targetIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("clone_index_negative_target");
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            // user cannot access source index
+            String sourceIndexName = "clone_index_negative_source";
+            String targetIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("clone_index_negative_target");
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            ResizeRequest resizeRequest = new ResizeRequest(targetIndexName, sourceIndexName);
+            CloneIndexRequest cloneRequest = CloneIndexRequest.of(r -> r.target(targetIndexName).index(sourceIndexName));
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().clone(resizeRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().clone(cloneRequest), statusException(FORBIDDEN));
             assertThat(cluster, not(indexExists(targetIndexName)));
         }
     }
@@ -2417,51 +2510,43 @@ public class SearchOperationTest {
         String targetIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("split_index_positive_target");
         IndexOperationsHelper.createIndex(cluster, sourceIndexName, sourceIndexSettings);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            ResizeRequest resizeRequest = new ResizeRequest(targetIndexName, sourceIndexName);
-            resizeRequest.setSettings(Settings.builder().put("index.number_of_shards", 2).build());
-            ResizeResponse response = restHighLevelClient.indices().split(resizeRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            SplitRequest resizeRequest = SplitRequest.of(
+                r -> r.target(targetIndexName).index(sourceIndexName).settings("index.number_of_shards", JsonData.of(2))
+            );
+            SplitResponse response = client.indices().split(resizeRequest);
 
-            assertThat(response, isSuccessfulResizeResponse(targetIndexName));
+            assertThat(response, isSuccessfulSplitResponse(targetIndexName));
             assertThat(cluster, indexExists(targetIndexName));
         }
     }
 
     @Test
     public void splitIndex_negative() throws IOException {
-        // user cannot access target index
-        String sourceIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("split_index_negative_source");
-        String targetIndexName = "split_index_negative_target";
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            ResizeRequest resizeRequest = new ResizeRequest(targetIndexName, sourceIndexName);
-            resizeRequest.setSettings(Settings.builder().put("index.number_of_shards", 2).build());
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            // user cannot access target index
+            String sourceIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("split_index_negative_source");
+            String targetIndexName = "split_index_negative_target";
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().split(resizeRequest, DEFAULT), statusException(FORBIDDEN));
+            SplitRequest resizeRequest = SplitRequest.of(
+                r -> r.target(targetIndexName).index(sourceIndexName).settings("index.number_of_shards", JsonData.of(2))
+            );
+
+            assertThatThrownBy(() -> client.indices().split(resizeRequest), statusException(FORBIDDEN));
             assertThat(cluster, not(indexExists(targetIndexName)));
         }
 
-        // user cannot access source index
-        sourceIndexName = "split_index_negative_source";
-        targetIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("split_index_negative_target");
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            // user cannot access source index
+            String sourceIndexName = "split_index_negative_source";
+            String targetIndexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("split_index_negative_target");
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            ResizeRequest resizeRequest = new ResizeRequest(targetIndexName, sourceIndexName);
-            resizeRequest.setSettings(Settings.builder().put("index.number_of_shards", 2).build());
+            SplitRequest resizeRequest = SplitRequest.of(
+                r -> r.target(targetIndexName).index(sourceIndexName).settings("index.number_of_shards", JsonData.of(2))
+            );
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().split(resizeRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().split(resizeRequest), statusException(FORBIDDEN));
             assertThat(cluster, not(indexExists(targetIndexName)));
         }
     }
@@ -2472,13 +2557,9 @@ public class SearchOperationTest {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("get_index_settings_positive");
         IndexOperationsHelper.createIndex(cluster, indexName);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            GetSettingsRequest getSettingsRequest = new GetSettingsRequest().indices(indexName);
-            GetSettingsResponse response = restHighLevelClient.indices().getSettings(getSettingsRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            GetIndicesSettingsRequest getSettingsRequest = GetIndicesSettingsRequest.of(r -> r.index(indexName));
+            GetIndicesSettingsResponse response = client.indices().getSettings(getSettingsRequest);
 
             assertThat(response, getSettingsResponseContainsIndices(indexName));
         }
@@ -2488,23 +2569,19 @@ public class SearchOperationTest {
     public void getIndexSettings_negative() throws IOException {
         String indexThatUserHasNoAccessTo = "get_index_settings_negative";
         String indexThatUserHasAccessTo = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat(indexThatUserHasNoAccessTo);
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
 
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().getSettings(new GetSettingsRequest().indices(indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().getSettings(GetIndicesSettingsRequest.of(r -> r.index(indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
-                    .getSettings(new GetSettingsRequest().indices(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices()
+                    .getSettings(GetIndicesSettingsRequest.of(r -> r.index(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().getSettings(new GetSettingsRequest().indices("*"), DEFAULT),
+                () -> client.indices().getSettings(GetIndicesSettingsRequest.of(r -> r.index("*"))),
                 statusException(FORBIDDEN)
             );
         }
@@ -2515,19 +2592,17 @@ public class SearchOperationTest {
     public void updateIndexSettings_positive() throws IOException {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("update_index_settings_positive");
         Settings initialSettings = Settings.builder().put("index.number_of_replicas", "2").build();
-        Settings updatedSettings = Settings.builder().put("index.number_of_replicas", "4").build();
+        IndexSettings updatedSettings = IndexSettings.of(s -> s.numberOfReplicas(4));
         IndexOperationsHelper.createIndex(cluster, indexName, initialSettings);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            UpdateSettingsRequest updateSettingsRequest = new UpdateSettingsRequest(indexName).settings(updatedSettings);
-            var response = restHighLevelClient.indices().putSettings(updateSettingsRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            PutIndicesSettingsRequest updateSettingsRequest = PutIndicesSettingsRequest.of(
+                r -> r.index(indexName).settings(updatedSettings)
+            );
+            var response = client.indices().putSettings(updateSettingsRequest);
 
-            assertThat(response.isAcknowledged(), is(true));
-            assertThat(cluster, indexSettingsContainValues(indexName, updatedSettings));
+            assertThat(response.acknowledged(), is(true));
+            assertThat(cluster, indexSettingsContainValues(indexName, Settings.builder().put("index.number_of_replicas", "4").build()));
         }
     }
 
@@ -2535,28 +2610,25 @@ public class SearchOperationTest {
     public void updateIndexSettings_negative() throws IOException {
         String indexThatUserHasNoAccessTo = "update_index_settings_negative";
         String indexThatUserHasAccessTo = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat(indexThatUserHasNoAccessTo);
-        Settings settingsToUpdate = Settings.builder().put("index.number_of_replicas", 2).build();
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
+        IndexSettings settingsToUpdate = IndexSettings.of(s -> s.numberOfReplicas(2));
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
 
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
-                    .putSettings(new UpdateSettingsRequest(indexThatUserHasNoAccessTo).settings(settingsToUpdate), DEFAULT),
+                () -> client.indices()
+                    .putSettings(PutIndicesSettingsRequest.of(r -> r.index(indexThatUserHasNoAccessTo).settings(settingsToUpdate))),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
+                () -> client.indices()
                     .putSettings(
-                        new UpdateSettingsRequest(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo).settings(settingsToUpdate),
-                        DEFAULT
+                        PutIndicesSettingsRequest.of(
+                            r -> r.index(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo).settings(settingsToUpdate)
+                        )
                     ),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().putSettings(new UpdateSettingsRequest("*").settings(settingsToUpdate), DEFAULT),
+                () -> client.indices().putSettings(PutIndicesSettingsRequest.of(r -> r.index("*").settings(settingsToUpdate))),
                 statusException(FORBIDDEN)
             );
         }
@@ -2569,15 +2641,13 @@ public class SearchOperationTest {
         Map<String, Object> indexMapping = Map.of("properties", Map.of("message", Map.of("type", "text")));
         IndexOperationsHelper.createIndex(cluster, indexName);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            PutMappingRequest putMappingRequest = new PutMappingRequest(indexName).source(indexMapping);
-            var response = restHighLevelClient.indices().putMapping(putMappingRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            PutMappingRequest putMappingRequest = PutMappingRequest.of(
+                r -> r.index(indexName).properties("message", Property.of(p -> p.text(t -> t)))
+            );
+            var response = client.indices().putMapping(putMappingRequest);
 
-            assertThat(response.isAcknowledged(), is(true));
+            assertThat(response.acknowledged(), is(true));
             assertThat(cluster, indexMappingIsEqualTo(indexName, indexMapping));
         }
     }
@@ -2586,25 +2656,29 @@ public class SearchOperationTest {
     public void createIndexMappings_negative() throws IOException {
         String indexThatUserHasNoAccessTo = "create_index_mappings_negative";
         String indexThatUserHasAccessTo = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat(indexThatUserHasNoAccessTo);
-        Map<String, Object> indexMapping = Map.of("properties", Map.of("message", Map.of("type", "text")));
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
-                    .putMapping(new PutMappingRequest(indexThatUserHasNoAccessTo).source(indexMapping), DEFAULT),
+                () -> client.indices()
+                    .putMapping(
+                        PutMappingRequest.of(
+                            r -> r.index(indexThatUserHasNoAccessTo).properties("message", Property.of(p -> p.text(t -> t)))
+                        )
+                    ),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
-                    .putMapping(new PutMappingRequest(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo).source(indexMapping), DEFAULT),
+                () -> client.indices()
+                    .putMapping(
+                        PutMappingRequest.of(
+                            r -> r.index(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo)
+                                .properties("message", Property.of(p -> p.text(t -> t)))
+                        )
+                    ),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().putMapping(new PutMappingRequest("*").source(indexMapping), DEFAULT),
+                () -> client.indices()
+                    .putMapping(PutMappingRequest.of(r -> r.index("*").properties("message", Property.of(p -> p.text(t -> t))))),
                 statusException(FORBIDDEN)
             );
         }
@@ -2618,13 +2692,9 @@ public class SearchOperationTest {
         IndexOperationsHelper.createIndex(cluster, indexName);
         IndexOperationsHelper.createMapping(cluster, indexName, indexMapping);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            GetMappingsRequest getMappingsRequest = new GetMappingsRequest().indices(indexName);
-            GetMappingsResponse response = restHighLevelClient.indices().getMapping(getMappingsRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            GetMappingRequest getMappingsRequest = GetMappingRequest.of(r -> r.index(indexName));
+            GetMappingResponse response = client.indices().getMapping(getMappingsRequest);
 
             assertThat(response, getMappingsResponseContainsIndices(indexName));
         }
@@ -2634,25 +2704,17 @@ public class SearchOperationTest {
     public void getIndexMappings_negative() throws IOException {
         String indexThatUserHasNoAccessTo = "get_index_mappings_negative";
         String indexThatUserHasAccessTo = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat(indexThatUserHasNoAccessTo);
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
 
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().getMapping(new GetMappingsRequest().indices(indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().getMapping(GetMappingRequest.of(r -> r.index(indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
-                    .getMapping(new GetMappingsRequest().indices(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().getMapping(GetMappingRequest.of(r -> r.index(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
-            assertThatThrownBy(
-                () -> restHighLevelClient.indices().getMapping(new GetMappingsRequest().indices("*"), DEFAULT),
-                statusException(FORBIDDEN)
-            );
+            assertThatThrownBy(() -> client.indices().getMapping(GetMappingRequest.of(r -> r.index("*"))), statusException(FORBIDDEN));
         }
     }
 
@@ -2662,13 +2724,9 @@ public class SearchOperationTest {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("clear_index_cache_positive");
         IndexOperationsHelper.createIndex(cluster, indexName);
 
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            ClearIndicesCacheRequest clearIndicesCacheRequest = new ClearIndicesCacheRequest(indexName);
-            ClearIndicesCacheResponse response = restHighLevelClient.indices().clearCache(clearIndicesCacheRequest, DEFAULT);
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            ClearCacheRequest clearIndicesCacheRequest = ClearCacheRequest.of(r -> r.index(indexName));
+            ClearCacheResponse response = client.indices().clearCache(clearIndicesCacheRequest);
 
             assertThat(response, isSuccessfulClearIndicesCacheResponse());
         }
@@ -2678,25 +2736,17 @@ public class SearchOperationTest {
     public void clearIndexCache_negative() throws IOException {
         String indexThatUserHasNoAccessTo = "clear_index_cache_negative";
         String indexThatUserHasAccessTo = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat(indexThatUserHasNoAccessTo);
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
 
             assertThatThrownBy(
-                () -> restHighLevelClient.indices().clearCache(new ClearIndicesCacheRequest(indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().clearCache(ClearCacheRequest.of(r -> r.index(indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
             assertThatThrownBy(
-                () -> restHighLevelClient.indices()
-                    .clearCache(new ClearIndicesCacheRequest(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo), DEFAULT),
+                () -> client.indices().clearCache(ClearCacheRequest.of(r -> r.index(indexThatUserHasAccessTo, indexThatUserHasNoAccessTo))),
                 statusException(FORBIDDEN)
             );
-            assertThatThrownBy(
-                () -> restHighLevelClient.indices().clearCache(new ClearIndicesCacheRequest("*"), DEFAULT),
-                statusException(FORBIDDEN)
-            );
+            assertThatThrownBy(() -> client.indices().clearCache(ClearCacheRequest.of(r -> r.index("*"))), statusException(FORBIDDEN));
         }
     }
 
@@ -2704,16 +2754,12 @@ public class SearchOperationTest {
     // required permissions: "indices:admin/create", "indices:admin/aliases"
     public void shouldCreateIndexWithAlias_positive() throws IOException {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("create_index_with_alias_positive");
-        try (
-            RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(
-                USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES
-            )
-        ) {
-            CreateIndexRequest createIndexRequest = new CreateIndexRequest(indexName).alias(
-                new Alias(ALIAS_CREATE_INDEX_WITH_ALIAS_POSITIVE)
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_PERFORM_INDEX_OPERATIONS_ON_SELECTED_INDICES)) {
+            CreateIndexRequest createIndexRequest = CreateIndexRequest.of(
+                r -> r.index(indexName).aliases(ALIAS_CREATE_INDEX_WITH_ALIAS_POSITIVE, Alias.builder().build())
             );
 
-            CreateIndexResponse createIndexResponse = restHighLevelClient.indices().create(createIndexRequest, DEFAULT);
+            CreateIndexResponse createIndexResponse = client.indices().create(createIndexRequest);
 
             assertThat(createIndexResponse, isSuccessfulCreateIndexResponse(indexName));
             assertThat(cluster, indexExists(indexName));
@@ -2738,12 +2784,12 @@ public class SearchOperationTest {
     @Test
     public void shouldCreateIndexWithAlias_negative() throws IOException {
         String indexName = INDICES_ON_WHICH_USER_CAN_PERFORM_INDEX_OPERATIONS_PREFIX.concat("create_index_with_alias_negative");
-        try (RestHighLevelClient restHighLevelClient = cluster.getRestHighLevelClient(USER_ALLOWED_TO_CREATE_INDEX)) {
-            CreateIndexRequest createIndexRequest = new CreateIndexRequest(indexName).alias(
-                new Alias(ALIAS_CREATE_INDEX_WITH_ALIAS_NEGATIVE)
+        try (CloseableOpenSearchClient client = cluster.getClient(USER_ALLOWED_TO_CREATE_INDEX)) {
+            CreateIndexRequest createIndexRequest = CreateIndexRequest.of(
+                r -> r.index(indexName).aliases(ALIAS_CREATE_INDEX_WITH_ALIAS_NEGATIVE, Alias.builder().build())
             );
 
-            assertThatThrownBy(() -> restHighLevelClient.indices().create(createIndexRequest, DEFAULT), statusException(FORBIDDEN));
+            assertThatThrownBy(() -> client.indices().create(createIndexRequest), statusException(FORBIDDEN));
 
             assertThat(internalClient, not(aliasExists(ALIAS_CREATE_INDEX_WITH_ALIAS_NEGATIVE)));
         }

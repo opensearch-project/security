@@ -262,3 +262,139 @@ description: ROLE/(186nn) con
  sists of\, special=
 uniqueMember: cn=ROLE/(186n) con
  sists of\, special\=chars\ ,ou=groups,o=TEST
+
+dn: cn=Dangling Ref,ou=people,o=TEST
+objectclass: inetOrgPerson
+cn: Dangling Ref
+sn: danglingref
+uid: danglingref
+userpassword: danglingref
+mail: danglingref@example.com
+# rolemo4 exists, the other two group DNs have no entry
+description: cn=rolemo4,ou=groups,o=TEST
+description: cn=doesnotexist,ou=groups,o=TEST
+description: CN=SCA-LDAP\0ACNF,ou=groups,o=TEST
+
+dn: cn=danglingnest,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: danglingnest
+uniqueMember: cn=Dangling Ref,ou=people,o=TEST
+# nested group DN that has no entry
+description: cn=alsomissing,ou=groups,o=TEST
+
+dn: cn=staleparent,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: staleparent
+# stale member reference to a group DN that has no entry
+uniqueMember: cn=doesnotexist,ou=groups,o=TEST
+
+dn: cn=Referral Ref,ou=people,o=TEST
+objectclass: inetOrgPerson
+cn: Referral Ref
+sn: referralref
+uid: referralref
+userpassword: referralref
+mail: referralref@example.com
+# rolemo4 exists, refmissing is a referral to a DN that has no entry
+description: cn=rolemo4,ou=groups,o=TEST
+description: cn=refmissing,ou=groups,o=TEST
+
+dn: cn=refmissing,ou=groups,o=TEST
+cn: refmissing
+objectClass: referral
+objectClass: extensibleObject
+ref: ldap://localhost:${port}/cn=refgone,ou=groups,o=TEST
+
+dn: cn=Cycle User,ou=people,o=TEST
+objectclass: inetOrgPerson
+cn: Cycle User
+sn: cycleuser
+uid: cycleuser
+userpassword: cycleuser
+mail: cycleuser@example.com
+
+# cyclea and cycleb are members of each other
+dn: cn=cyclea,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: cyclea
+uniqueMember: cn=Cycle User,ou=people,o=TEST
+uniqueMember: cn=cycleb,ou=groups,o=TEST
+
+dn: cn=cycleb,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: cycleb
+uniqueMember: cn=cyclea,ou=groups,o=TEST
+
+dn: cn=Diamond User,ou=people,o=TEST
+objectclass: inetOrgPerson
+cn: Diamond User
+sn: diamonduser
+uid: diamonduser
+userpassword: diamonduser
+mail: diamonduser@example.com
+
+# diamondtop is reached through diamondleft and through diamondright
+dn: cn=diamondbottom,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: diamondbottom
+uniqueMember: cn=Diamond User,ou=people,o=TEST
+
+dn: cn=diamondleft,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: diamondleft
+uniqueMember: cn=diamondbottom,ou=groups,o=TEST
+
+dn: cn=diamondright,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: diamondright
+uniqueMember: cn=diamondbottom,ou=groups,o=TEST
+
+dn: cn=diamondtop,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: diamondtop
+uniqueMember: cn=diamondleft,ou=groups,o=TEST
+uniqueMember: cn=diamondright,ou=groups,o=TEST
+
+dn: cn=Reexpand User,ou=people,o=TEST
+objectclass: inetOrgPerson
+cn: Reexpand User
+sn: reexpanduser
+uid: reexpanduser
+userpassword: reexpanduser
+mail: reexpanduser@example.com
+
+# The user is in reexpanda and reexpandc, which are members of each other, so whichever is
+# resolved first reaches the other at depth 2 before it is resolved as a direct role at depth 1.
+# reexpandc -> reexpandd -> reexpande and reexpanda -> reexpandf -> reexpandg are only found
+# within max_nested_depth 2 when started from depth 1.
+dn: cn=reexpanda,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: reexpanda
+uniqueMember: cn=Reexpand User,ou=people,o=TEST
+uniqueMember: cn=reexpandc,ou=groups,o=TEST
+
+dn: cn=reexpandc,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: reexpandc
+uniqueMember: cn=Reexpand User,ou=people,o=TEST
+uniqueMember: cn=reexpanda,ou=groups,o=TEST
+
+dn: cn=reexpandd,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: reexpandd
+uniqueMember: cn=reexpandc,ou=groups,o=TEST
+
+dn: cn=reexpande,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: reexpande
+uniqueMember: cn=reexpandd,ou=groups,o=TEST
+
+dn: cn=reexpandf,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: reexpandf
+uniqueMember: cn=reexpanda,ou=groups,o=TEST
+
+dn: cn=reexpandg,ou=groups,o=TEST
+objectClass: groupOfUniqueNames
+cn: reexpandg
+uniqueMember: cn=reexpandf,ou=groups,o=TEST

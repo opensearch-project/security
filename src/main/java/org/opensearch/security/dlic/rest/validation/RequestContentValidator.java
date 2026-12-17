@@ -32,6 +32,7 @@ import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.DefaultObjectMapper;
+import org.opensearch.security.support.SecuritySettings;
 
 import com.flipkart.zjsonpatch.Jackson3JsonDiff;
 import tools.jackson.core.JacksonException;
@@ -40,6 +41,7 @@ import tools.jackson.core.JsonToken;
 import tools.jackson.databind.JsonNode;
 
 import static org.opensearch.security.dlic.rest.api.Responses.payload;
+import static org.opensearch.security.support.ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_RESTAPI_PASSWORD_VALIDATION_ERROR_MESSAGE;
 
 public class RequestContentValidator implements ToXContent {
@@ -184,6 +186,9 @@ public class RequestContentValidator implements ToXContent {
 
     protected ValidationError validationError;
 
+    /** The effective max string length that was exceeded, captured so the error response can report the configured limit. */
+    protected int maxStringLengthLimit = SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT;
+
     protected final ValidationContext validationContext;
 
     protected final Map<String, String> wrongDataTypes = new HashMap<>();
@@ -297,6 +302,12 @@ public class RequestContentValidator implements ToXContent {
                             case INTEGER:
                                 if (valueToken != JsonToken.VALUE_NUMBER_INT) {
                                     wrongDataTypes.put(currentName, "Integer expected");
+                                } else if (fieldConfig != null && fieldConfig.getValidator() != null) {
+                                    try {
+                                        fieldConfig.validate(currentName, jsonContent.get(currentName));
+                                    } catch (IllegalArgumentException e) {
+                                        wrongDataTypes.put(currentName, e.getMessage());
+                                    }
                                 }
                                 break;
                             case STRING:
@@ -403,19 +414,48 @@ public class RequestContentValidator implements ToXContent {
     }
 
     private ValidationResult<JsonNode> validateStringLength(final JsonNode jsonContent) {
-        if (exceedsMaxStringLength(jsonContent)) {
+        final int maxStringLength = SecuritySettings.RESTAPI_MAX_STRING_LENGTH.get(validationContext.settings());
+        // A string that the stored entity already holds is not new input, so it must not block an update of other fields.
+        final Map<String, Integer> storedLongStrings = new HashMap<>();
+        collectLongStrings(originalContent, maxStringLength, storedLongStrings);
+        if (exceedsMaxStringLength(jsonContent, maxStringLength, storedLongStrings)) {
+            this.maxStringLengthLimit = maxStringLength;
             this.validationError = ValidationError.STRING_EXCEEDS_MAX_LENGTH;
             return ValidationResult.error(RestStatus.BAD_REQUEST, this);
         }
         return ValidationResult.success(jsonContent);
     }
 
-    private boolean exceedsMaxStringLength(final JsonNode node) {
-        if (node.isTextual() && node.asText().length() > MAX_STRING_LENGTH) {
-            return true;
+    private static void collectLongStrings(final JsonNode node, final int maxStringLength, final Map<String, Integer> longStrings) {
+        if (node == null) {
+            return;
+        }
+        if (node.isTextual() && node.asText().length() > maxStringLength) {
+            longStrings.merge(node.asText(), 1, Integer::sum);
         }
         for (final JsonNode child : node) {
-            if (exceedsMaxStringLength(child)) {
+            collectLongStrings(child, maxStringLength, longStrings);
+        }
+    }
+
+    private static boolean exceedsMaxStringLength(
+        final JsonNode node,
+        final int maxStringLength,
+        final Map<String, Integer> storedLongStrings
+    ) {
+        if (node.isTextual() && node.asText().length() > maxStringLength) {
+            // Each stored occurrence covers one occurrence; a value with none left is new input.
+            final String value = node.asText();
+            final Integer stored = storedLongStrings.remove(value);
+            if (stored == null) {
+                return true;
+            }
+            if (stored > 1) {
+                storedLongStrings.put(value, stored - 1);
+            }
+        }
+        for (final JsonNode child : node) {
+            if (exceedsMaxStringLength(child, maxStringLength, storedLongStrings)) {
                 return true;
             }
         }
@@ -472,6 +512,13 @@ public class RequestContentValidator implements ToXContent {
                 for (Map.Entry<String, String> entry : wrongDataTypes.entrySet()) {
                     builder.field(entry.getKey(), entry.getValue());
                 }
+                break;
+            case STRING_EXCEEDS_MAX_LENGTH:
+                builder.field("status", "error");
+                builder.field(
+                    "reason",
+                    ValidationError.STRING_EXCEEDS_MAX_LENGTH.message() + " of " + maxStringLengthLimit + " characters"
+                );
                 break;
             default:
                 builder.field("status", "error");
@@ -541,7 +588,7 @@ public class RequestContentValidator implements ToXContent {
         PAYLOAD_MANDATORY("Request body required for this action."),
         SECURITY_NOT_INITIALIZED("Security index not initialized"),
         NULL_ARRAY_ELEMENT("`null` or blank values are not allowed as json array elements"),
-        STRING_EXCEEDS_MAX_LENGTH("String value exceeds the maximum allowed length of " + MAX_STRING_LENGTH + " characters");
+        STRING_EXCEEDS_MAX_LENGTH("String value exceeds the maximum allowed length");
 
         private final String message;
 

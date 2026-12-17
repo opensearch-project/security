@@ -53,7 +53,7 @@ buildscript {
     }
 
     dependencies {
-        classpath "org.opensearch.gradle:build-tools:${opensearch_version}"
+        classpath "org.opensearch.gradle:build-tools:${rootProject.ext.opensearch_version}"
     }
 }
 
@@ -69,15 +69,15 @@ repositories {
 configurations.all {
     resolutionStrategy {
         force "org.hamcrest:hamcrest:2.2"
-        force "org.mockito:mockito-core:5.23.0"
+        force "org.mockito:mockito-core:5.24.0"
     }
 }
 
 dependencies {
     testImplementation "com.google.guava:guava:${versions.guava}"
-    testImplementation "org.opensearch.test:framework:${opensearch_version}"
+    testImplementation "org.opensearch.test:framework:${rootProject.ext.opensearch_version}"
     testImplementation "org.apache.logging.log4j:log4j-core:${versions.log4j}"
-    testImplementation "org.opensearch:common-utils:${common_utils_version}"
+    testImplementation "org.opensearch:common-utils:${rootProject.ext.common_utils_version}"
     testImplementation "tools.jackson.core:jackson-databind:${versions.jackson3_databind}"
     testImplementation "com.fasterxml.jackson.core:jackson-annotations:${versions.jackson_annotations}"
 
@@ -152,7 +152,7 @@ def String extractVersion(versionStr) {
                 node.setting("plugins.security.audit.type", "internal_opensearch")
                 node.setting("plugins.security.enable_snapshot_restore_privilege", "true")
                 node.setting("plugins.security.check_snapshot_restore_write_privileges", "true")
-                node.setting("plugins.security.restapi.roles_enabled", "[\"all_access\", \"security_rest_api_access\"]")
+                node.setting("plugins.security.restapi.roles_enabled", "[\"all_access\"]")
                 node.setting("plugins.security.system_indices.enabled", "true")
             }
 

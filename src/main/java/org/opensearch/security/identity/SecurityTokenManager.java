@@ -29,29 +29,31 @@ import org.opensearch.identity.noop.NoopSubject;
 import org.opensearch.identity.tokens.AuthToken;
 import org.opensearch.identity.tokens.OnBehalfOfClaims;
 import org.opensearch.identity.tokens.TokenManager;
+import org.opensearch.security.authtoken.jwt.EncryptionDecryptionUtil;
 import org.opensearch.security.authtoken.jwt.ExpiringBearerAuthToken;
 import org.opensearch.security.authtoken.jwt.JwtVendor;
+import org.opensearch.security.authtoken.jwt.LegacyRolesClaimFormat;
+import org.opensearch.security.authtoken.jwt.OnBehalfOfKeys;
 import org.opensearch.security.authtoken.jwt.claims.OBOJwtClaimsBuilder;
 import org.opensearch.security.privileges.RoleMapper;
 import org.opensearch.security.securityconf.DynamicConfigModel;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
-import org.opensearch.security.user.UserService;
 import org.opensearch.threadpool.ThreadPool;
 
 import org.greenrobot.eventbus.Subscribe;
 
 /**
  * This class is the Security Plugin's implementation of the TokenManager used by all Identity Plugins.
- * It handles the issuance of both Service Account Tokens and On Behalf Of tokens.
+ * It handles the issuance of On Behalf Of tokens. Service account tokens are no longer issued.
  */
 public class SecurityTokenManager implements TokenManager {
     private static final Logger logger = LogManager.getLogger(SecurityTokenManager.class);
 
     private final ClusterService cs;
     private final ThreadPool threadPool;
-    private final UserService userService;
     private final RoleMapper roleMapper;
+    private final OnBehalfOfKeys keystoreKeys;
 
     private Settings oboSettings = null;
     private final LongSupplier timeProvider = System::currentTimeMillis;
@@ -60,13 +62,13 @@ public class SecurityTokenManager implements TokenManager {
     public SecurityTokenManager(
         final ClusterService cs,
         final ThreadPool threadPool,
-        final UserService userService,
-        RoleMapper roleMapper
+        final RoleMapper roleMapper,
+        final OnBehalfOfKeys keystoreKeys
     ) {
         this.cs = cs;
         this.threadPool = threadPool;
-        this.userService = userService;
         this.roleMapper = roleMapper;
+        this.keystoreKeys = keystoreKeys;
     }
 
     @Subscribe
@@ -81,7 +83,7 @@ public class SecurityTokenManager implements TokenManager {
     /** For testing */
     JwtVendor createJwtVendor(final Settings settings) {
         try {
-            return new JwtVendor(settings);
+            return new JwtVendor(settings, keystoreKeys.signingKey());
         } catch (final Exception ex) {
             logger.error("Unable to create the JwtVendor instance", ex);
             return null;
@@ -129,7 +131,13 @@ public class SecurityTokenManager implements TokenManager {
             throw new IllegalArgumentException("Roles cannot be null");
         }
 
-        final OBOJwtClaimsBuilder claimsBuilder = new OBOJwtClaimsBuilder(oboSettings.get("encryption_key"));
+        final OBOJwtClaimsBuilder claimsBuilder = new OBOJwtClaimsBuilder(
+            EncryptionDecryptionUtil.fromSettings(
+                oboSettings,
+                keystoreKeys.encryptionKey(),
+                LegacyRolesClaimFormat.issuanceGate(() -> cs.state().nodes())
+            )
+        );
 
         // Add obo claims
         claimsBuilder.issuer(cs.getClusterName().value());
@@ -151,13 +159,12 @@ public class SecurityTokenManager implements TokenManager {
         }
     }
 
+    /**
+     * Service account tokens are no longer issued. This method remains only because it is part of the core
+     * {@link TokenManager} interface, and can be removed once the interface drops it.
+     */
     @Override
     public AuthToken issueServiceAccountToken(final String serviceId) {
-        try {
-            return userService.generateAuthToken(serviceId);
-        } catch (final Exception e) {
-            logger.error("Error creating sevice final account auth token, service " + serviceId, e);
-            throw new OpenSearchSecurityException("Unable to issue service account token");
-        }
+        throw new UnsupportedOperationException("Service account tokens are not supported by the Security plugin");
     }
 }

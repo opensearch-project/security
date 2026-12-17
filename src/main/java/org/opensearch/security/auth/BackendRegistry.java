@@ -86,7 +86,7 @@ import static org.opensearch.security.http.HTTPBasicAuthenticator.BASIC_TYPE;
 public class BackendRegistry {
 
     protected static final Logger log = LogManager.getLogger(BackendRegistry.class);
-    private static final Set<String> GRPC_SUPPORTED_AUTH = Set.of("jwt", "basic");
+    private static final Set<String> GRPC_SUPPORTED_AUTH = Set.of("jwt", "basic", "proxy");
 
     private SortedSet<AuthDomain> restAuthDomains;
     private Set<AuthorizationBackend> restAuthorizers;
@@ -240,6 +240,15 @@ public class BackendRegistry {
     }
 
     /**
+     * Checks if the request uses a SuperAdmin certificate. The certificate DN is read from the thread context.
+     */
+    public boolean hasSuperAdminCertificate() {
+        final String sslPrincipal = (String) this.threadPool.getThreadContext()
+            .getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
+        return adminDns.isAdminDN(sslPrincipal);
+    }
+
+    /**
      * Iterates through configured auth domains, extracting credentials from the request and thread context.
      * Credentials are authenticated with the auth backend. Resulting user and roles are stashed in the thread context.
      * @param request specifying HTTP headers, client ip, and channel to send error response.
@@ -248,7 +257,7 @@ public class BackendRegistry {
     public boolean authenticate(final SecurityRequestChannel request) {
         /*
         Over gRPC, we do not support the full set of authentication features.
-        - Auth domain support is limited to JWT only.
+        - Auth domain support is limited to JWT, Basic and Proxy only.
         - Authenticating as superuser is blocked over gRPC.
         - Tenant headers are unsupported.
         - Anonymous auth is unsupported.
@@ -267,9 +276,9 @@ public class BackendRegistry {
         auth backend.
          */
         ThreadContext threadContext = this.threadPool.getThreadContext();
-        final String sslPrincipal = (String) threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
-        if (adminDns.isAdminDN(sslPrincipal)) {
+        if (hasSuperAdminCertificate()) {
             // PKI authenticated REST call
+            final String sslPrincipal = (String) threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
             User superuser = new User(sslPrincipal);
             threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, superuser);
             threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, superuser);
@@ -348,6 +357,30 @@ public class BackendRegistry {
             }
 
             /*
+            The authenticator found a credential but refused it before authentication, for example a JWT subject with a
+            reserved prefix. An explicit rejection fails the request: later auth domains and anonymous login are not tried.
+            The rejected credential is never kept as authCredentials, so it cannot become the effective user.
+             */
+            if (ac != null && ac.isRejected()) {
+                final Optional<SecurityResponse> challengeResponse = firstChallengingHttpAuthenticator == null
+                    ? Optional.empty()
+                    : firstChallengingHttpAuthenticator.reRequestAuthentication(request, null);
+                auditLog.logFailedLogin(
+                    authCredentials == null ? "<NONE>" : authCredentials.getUsername(),
+                    false,
+                    null,
+                    request,
+                    ac.getAttemptedPrincipal(),
+                    ac.getFailureReason().name()
+                );
+                notifyIpAuthFailureListeners(request, authCredentials);
+                request.queueForSending(
+                    challengeResponse.orElseGet(() -> new SecurityResponse(SC_UNAUTHORIZED, "Authentication finally failed"))
+                );
+                return false;
+            }
+
+            /*
             User may be blocked from authenticating with this auth backend based on rate limiting configurations.
             Skip this auth domain if the user is blocked.
              */
@@ -369,8 +402,15 @@ public class BackendRegistry {
             Anonymous users are handled later outside of auth domain loop if no other user is authenticated.
             2. If auth domain is challenging and no credentials are found -> present challenge.
             SAML and basic auth for example redirect/re-request credentials from clients.
+
+            Retain credentials extracted by an earlier auth domain. In a SAML and Basic chain, Basic can reject the
+            credentials before HTTPSamlAuthenticator.extractCredentials() returns null because the request contains Basic
+            credentials. SAML still requires challenge: true in the current reRequestAuthentication flow so it can issue its
+            redirect; retaining the rejected credentials lets that challenge path audit the actual username.
              */
-            authCredentials = ac;
+            if (ac != null) {
+                authCredentials = ac;
+            }
             if (ac == null) {
                 // no credentials found in request
                 if (!gRPC && anonymousAuthEnabled && isRequestForAnonymousLogin(request.params(), request.getHeaders())) {
@@ -380,11 +420,17 @@ public class BackendRegistry {
                 if (authDomain.isChallenge()) {
                     final Optional<SecurityResponse> restResponse = httpAuthenticator.reRequestAuthentication(request, null);
                     if (restResponse.isPresent()) {
+                        final String authenticatorType = authDomain.getHttpAuthenticator().getType();
                         // saml will always hit this to re-request authentication
-                        if (!authDomain.getHttpAuthenticator().getType().equals(SAML_TYPE)) {
-                            auditLog.logFailedLogin("<NONE>", false, null, request);
+                        if (!authenticatorType.equals(SAML_TYPE) || authCredentials != null) {
+                            auditLog.logFailedLogin(
+                                authCredentials == null ? "<NONE>" : authCredentials.getUsername(),
+                                false,
+                                null,
+                                request
+                            );
                         }
-                        if (authDomain.getHttpAuthenticator().getType().equals(BASIC_TYPE)) {
+                        if (authenticatorType.equals(BASIC_TYPE)) {
                             log.warn("No 'Authorization' header, send 401 and 'WWW-Authenticate Basic'");
                         }
                         notifyIpAuthFailureListeners(request, authCredentials);
@@ -645,6 +691,11 @@ public class BackendRegistry {
     }
 
     private void notifyIpAuthFailureListeners(SecurityRequestChannel request, AuthCredentials authCredentials) {
+        // A request without credentials cannot guess any, and counting it lets unauthenticated traffic block a shared address.
+        // The header check keeps counting a token that its authenticator rejects during extraction, such as an invalid JWT.
+        if (authCredentials == null && request.header(HttpHeaders.AUTHORIZATION) == null) {
+            return;
+        }
         notifyIpAuthFailureListeners(request.getRemoteAddress().map(InetSocketAddress::getAddress).orElse(null), authCredentials, request);
     }
 
@@ -814,6 +865,13 @@ public class BackendRegistry {
 
         if (!isInitialized()) {
             throw new OpenSearchSecurityException("Could not check for impersonation because OpenSearch Security is not yet initialized");
+        }
+
+        if (User.hasReservedPrefix(impersonatedUserHeader)) {
+            throw new OpenSearchSecurityException(
+                "Cannot impersonate a user with a reserved username prefix '" + User.getReservedPrefix(impersonatedUserHeader) + "'",
+                RestStatus.FORBIDDEN
+            );
         }
 
         if (adminDns.isAdminDN(impersonatedUserHeader)) {

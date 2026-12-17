@@ -9,6 +9,7 @@
 package org.opensearch.security.resources;
 
 import java.io.IOException;
+import java.util.Set;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -28,8 +29,6 @@ import org.opensearch.transport.client.Client;
 
 /**
  * This class implements an index operation listener for operations performed on resources stored in plugin's indices.
- *
- * @opensearch.experimental
  */
 public class ResourceIndexListener implements IndexingOperationListener {
 
@@ -65,41 +64,104 @@ public class ResourceIndexListener implements IndexingOperationListener {
         }
         String resourceIndex = shardId.getIndexName();
 
+        // Every type on an index is protected or none is, so this check covers the document's own type
         if (!resourcePluginInfo.getResourceIndicesForProtectedTypes().contains(resourceIndex)) {
-            // type is marked as not protected
             return;
         }
 
         log.debug("postIndex called on {}", resourceIndex);
 
-        String resourceType = resourcePluginInfo.getResourceTypeForIndexOp(resourceIndex, index);
-
         String resourceId = index.id();
-        ResourceProvider provider = resourcePluginInfo.getResourceProvider(resourceType);
-        if (provider == null) {
-            log.warn(
-                "Failed to create a resource sharing entry for resource: {} with type: {}. The type is not declared as a protected type in plugins.security.experimental.resource_sharing.protected_types.",
-                resourceId,
-                resourceType
-            );
-            return;
-        }
-
-        // Only proceed if this was a create operation and for primary shard
+        // Records are written from the primary only, so a replica need not classify the document
         if (!index.origin().equals(Engine.Operation.Origin.PRIMARY)) {
             log.debug("Skipping resource sharing entry creation for {} as this operation was on a replica shard", resourceId);
             return;
         }
 
+        ResourceProvider provider = resourcePluginInfo.getResourceProviderForIndexOp(resourceIndex, index);
+        if (provider == null) {
+            log.debug("Document {} in index {} is not of any registered resource type; skipping", resourceId, resourceIndex);
+            return;
+        }
+        String resourceType = provider.resourceType();
+
         if (!result.isCreated()) {
+            // Restore all_shared_principals on the resource doc (guards against a direct write tampering with it).
             ActionListener<Void> listener = ActionListener.wrap(unused -> {
                 log.debug(
                     "postIndex: Successfully updated the resource visibility for resource {} within index {}",
                     resourceId,
                     resourceIndex
                 );
-            }, e -> { log.debug(e.getMessage()); });
-            this.resourceSharingIndexHandler.fetchAndUpdateResourceVisibility(resourceId, resourceIndex, listener);
+            },
+                e -> log.warn(
+                    "postIndex: Failed to restore the resource visibility for resource {} within index {}",
+                    resourceId,
+                    resourceIndex,
+                    e
+                )
+            );
+            ActionListener<Boolean> workspacesListener = ActionListener.wrap(
+                changed -> log.debug("postIndex: workspace reconcile for {} changed={}", resourceId, changed),
+                e -> log.warn("postIndex: failed to reconcile workspaces for {}: {}", resourceId, e.getMessage())
+            );
+            // The sharing record's workspaces follow the doc's current set; the op's seq_no is the monotonic guard
+            Set<String> currentWorkspaces = provider.workspacesField() == null
+                ? null
+                : ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index);
+            // The sharing record's parent follows the doc's current parent, so a moved child stops inheriting the old one
+            String parentIdField = provider.parentType() == null ? null : provider.parentIdField();
+            String parentId = parentIdField == null ? null : ResourcePluginInfo.extractFieldFromIndexOp(parentIdField, index);
+            ActionListener<Boolean> parentListener = ActionListener.wrap(
+                changed -> log.debug("postIndex: parent reconcile for {} changed={}", resourceId, changed),
+                e -> log.error("postIndex: failed to set the parent of {} in its sharing record to {}", resourceId, parentId, e)
+            );
+            ResourceVersion written = result.getResultType() == Engine.Result.Type.SUCCESS
+                ? new ResourceVersion(result.getSeqNo(), result.getTerm())
+                : ResourceVersion.UNKNOWN;
+            // A write with a known version guards the restore with it; any other write reads the document version first
+            if (written.isKnown()) {
+                this.resourceSharingIndexHandler.syncAfterResourceUpdate(
+                    new ResourceSharingIndexHandler.ResourceUpdate(
+                        resourceIndex,
+                        resourceId,
+                        written,
+                        ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(
+                            ResourceSharingIndexHandler.ALL_SHARED_PRINCIPALS_FIELD,
+                            index
+                        ),
+                        currentWorkspaces,
+                        parentIdField,
+                        provider.parentType(),
+                        parentId
+                    ),
+                    listener,
+                    workspacesListener,
+                    parentListener
+                );
+                return;
+            }
+            this.resourceSharingIndexHandler.fetchAndUpdateResourceVisibility(resourceId, resourceIndex, ResourceVersion.UNKNOWN, listener);
+            if (currentWorkspaces != null) {
+                this.resourceSharingIndexHandler.reconcileWorkspaces(
+                    resourceIndex,
+                    resourceId,
+                    currentWorkspaces,
+                    result.getSeqNo(),
+                    workspacesListener
+                );
+            }
+            // A write that did not succeed did not change the document, so it must not move the record's parent
+            if (parentIdField != null && result.getResultType() == Engine.Result.Type.SUCCESS) {
+                this.resourceSharingIndexHandler.reconcileParent(
+                    resourceIndex,
+                    resourceId,
+                    parentIdField,
+                    provider.parentType(),
+                    parentId,
+                    parentListener
+                );
+            }
             return;
         }
 
@@ -129,7 +191,17 @@ public class ResourceIndexListener implements IndexingOperationListener {
                 if (parentType != null) {
                     builder.parentType(parentType).parentId(parentId);
                 }
-                this.resourceSharingIndexHandler.indexResourceSharing(resourceIndex, builder.build(), listener);
+                // Stamp the resource's workspaces onto the sharing record (used by the write-path access-level
+                // fan-out). Providers that declare no workspaces field are unaffected.
+                if (provider.workspacesField() != null) {
+                    builder.workspaces(ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index));
+                }
+                this.resourceSharingIndexHandler.indexResourceSharing(
+                    resourceIndex,
+                    builder.build(),
+                    new ResourceVersion(result.getSeqNo(), result.getTerm()),
+                    listener
+                );
             } catch (IOException e) {
                 log.warn("Failed to create a resource sharing entry for resource: {}", resourceId, e);
             }
@@ -175,15 +247,19 @@ public class ResourceIndexListener implements IndexingOperationListener {
                 );
                 return;
             }
-            ResourceSharing sharingInfo = ResourceSharing.builder()
+            ResourceSharing.Builder childBuilder = ResourceSharing.builder()
                 .resourceId(resourceId)
                 .resourceType(resourceType)
                 .tenant(parentSharing.getTenant())
                 .createdBy(parentSharing.getCreatedBy())
                 .parentType(parentType)
-                .parentId(parentId)
-                .build();
-            this.resourceSharingIndexHandler.indexResourceSharing(resourceIndex, sharingInfo, listener);
+                .parentId(parentId);
+            // Stamp the child's own workspaces onto its record; ownership is still inherited from the parent above.
+            if (provider.workspacesField() != null) {
+                childBuilder.workspaces(ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index));
+            }
+            // The parent read above widens the window for a later write, so the field write reads the version itself
+            this.resourceSharingIndexHandler.indexResourceSharing(resourceIndex, childBuilder.build(), listener);
         },
             e -> log.warn(
                 "Failed to create a resource sharing entry for child resource {} in index {}: could not fetch parent {} sharing record: {}",
@@ -206,8 +282,8 @@ public class ResourceIndexListener implements IndexingOperationListener {
         }
         String resourceIndex = shardId.getIndexName();
 
+        // Gated per index because a delete has no document to classify
         if (!resourcePluginInfo.getResourceIndicesForProtectedTypes().contains(resourceIndex)) {
-            // type is marked as not protected
             return;
         }
 

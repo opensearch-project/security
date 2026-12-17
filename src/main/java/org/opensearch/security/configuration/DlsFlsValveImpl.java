@@ -12,6 +12,7 @@
 package org.opensearch.security.configuration;
 
 import java.lang.reflect.Field;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -30,7 +31,6 @@ import org.apache.lucene.util.BytesRef;
 
 import org.opensearch.OpenSearchException;
 import org.opensearch.OpenSearchSecurityException;
-import org.opensearch.Version;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.RealtimeRequest;
 import org.opensearch.action.admin.indices.shrink.ResizeRequest;
@@ -43,6 +43,7 @@ import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.cluster.metadata.OptionallyResolvedIndices;
 import org.opensearch.cluster.metadata.ResolvedIndices;
 import org.opensearch.cluster.service.ClusterService;
+import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
@@ -61,8 +62,10 @@ import org.opensearch.search.aggregations.BucketOrder;
 import org.opensearch.search.aggregations.InternalAggregation;
 import org.opensearch.search.aggregations.InternalAggregations;
 import org.opensearch.search.aggregations.bucket.MultiBucketsAggregation;
+import org.opensearch.search.aggregations.bucket.global.GlobalAggregationBuilder;
 import org.opensearch.search.aggregations.bucket.sampler.DiversifiedAggregationBuilder;
 import org.opensearch.search.aggregations.bucket.terms.InternalTerms;
+import org.opensearch.search.aggregations.bucket.terms.MultiTermsAggregationBuilder;
 import org.opensearch.search.aggregations.bucket.terms.SignificantTermsAggregationBuilder;
 import org.opensearch.search.aggregations.bucket.terms.StringTerms;
 import org.opensearch.search.aggregations.bucket.terms.StringTerms.Bucket;
@@ -99,7 +102,6 @@ import static org.opensearch.security.support.ConfigConstants.SECURITY_DLS_WRITE
 public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
     private static final String MAP_EXECUTION_HINT = "map";
-    private static final Version HYBRID_QUERY_DLS_FILTER_SUPPORTED_SINCE = Version.V_3_9_0;
     private static final Logger log = LogManager.getLogger(DlsFlsValveImpl.class);
 
     private final Client nodeClient;
@@ -159,6 +161,11 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                         config.getFieldMasking().setDfmEmptyOverridesAll(newDfmEmptyOverridesAll);
                     }
                 });
+            // Seed and keep the "allow now in DLS" flag current. Reading it from the base context (updated here)
+            // keeps the per-query DLS path off the cluster settings lookup.
+            dlsFlsBaseContext.setAllowNowInDlsQuery(SecuritySettings.ALLOW_NOW_IN_DLS.get(settings));
+            clusterService.getClusterSettings()
+                .addSettingsUpdateConsumer(SecuritySettings.ALLOW_NOW_IN_DLS, dlsFlsBaseContext::setAllowNowInDlsQuery);
         }
         this.resourceSharingEnabledSetting = resourceSharingEnabledSetting;
     }
@@ -191,7 +198,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                     IndexToRuleMap<DlsRestriction> sharedResourceMap = ResourceSharingDlsUtils.resourceRestrictions(
                         namedXContentRegistry,
                         resolvedIndexNames,
-                        user
+                        user,
+                        resourcePluginInfo
                     );
 
                     return DlsFilterLevelActionHandler.handle(
@@ -202,10 +210,13 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                         clusterService,
                         OpenSearchSecurityPlugin.GuiceHolder.getIndicesService(),
                         threadContext,
-                        false
+                        DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
                     );
                 }
             }
+            return true;
+        }
+        if (!DlsFlsBaseContext.usesRoleBasedRestrictions(context.getUser())) {
             return true;
         }
         DlsFlsProcessedConfig config = this.dlsFlsBaseContext.config();
@@ -235,7 +246,20 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 return true;
             }
 
-            if (threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null) {
+            if (request instanceof SearchRequest searchRequest && SuggestionUtils.containsVocabularySuggestion(searchRequest)) {
+                // Term and phrase suggestions draw candidates from the index's term dictionary and statistics, not from the
+                // documents or fields the user is permitted to see.
+                listener.onFailure(
+                    new OpenSearchSecurityException(
+                        "Term and phrase suggestions are not supported when DLS, FLS, or field masking is activated",
+                        RestStatus.FORBIDDEN
+                    )
+                );
+                return false;
+            }
+
+            if (threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null
+                || threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED) != null) {
                 if (log.isDebugEnabled()) {
                     log.debug("DLS query handling is already done for this request");
                 }
@@ -245,7 +269,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
             IndexToRuleMap<DlsRestriction> dlsRestrictionMap = null;
             boolean doFilterLevelDls;
-            boolean applyDlsFilterToHybridQuery = false;
+            boolean applyDlsFilterToHybridQuery = mode != Mode.LUCENE_LEVEL
+                && shouldApplyDlsFilterToHybridQuery(request, hasDlsRestrictions, isLocalOnlyRequest(resolved));
 
             if (mode == Mode.FILTER_LEVEL) {
                 doFilterLevelDls = true;
@@ -262,14 +287,6 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 } else {
                     boolean containsTermLookupQuery = dlsRestrictionMap.containsAny(DlsRestriction::containsTermLookupQuery);
                     doFilterLevelDls = shouldUseFilterLevelDlsInAdaptiveMode(hasDlsRestrictions, containsTermLookupQuery);
-                    applyDlsFilterToHybridQuery = shouldApplyDlsFilterToHybridQueryInAdaptiveMode(
-                        request,
-                        hasDlsRestrictions,
-                        containsTermLookupQuery,
-                        isHybridQueryDlsFilterSupported(clusterService.state().nodes().getMinNodeVersion()),
-                        isLocalOnlyRequest(resolved)
-                    );
-
                     if (doFilterLevelDls) {
                         setDlsModeHeader(Mode.FILTER_LEVEL);
                         log.debug("Doing filter-level DLS because the query contains a TLQ");
@@ -405,11 +422,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                     if (source != null) {
                         AggregatorFactories.Builder aggregations = source.aggregations();
                         if (aggregations != null) {
-                            for (AggregationBuilder factory : aggregations.getAggregatorFactories()) {
-                                if (factory instanceof TermsAggregationBuilder && ((TermsAggregationBuilder) factory).minDocCount() == 0) {
-                                    listener.onFailure(new OpenSearchException("min_doc_count 0 is not supported when DLS is activated"));
-                                    return false;
-                                }
+                            if (containsUnsafeDlsAggregation(aggregations.getAggregatorFactories(), listener)) {
+                                return false;
                             }
                         }
 
@@ -432,6 +446,10 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                     OpenSearchSecurityPlugin.GuiceHolder.getIndicesService(),
                     threadContext,
                     applyDlsFilterToHybridQuery
+                        ? (doFilterLevelDls
+                            ? DlsFilterLevelActionHandler.QueryHandling.HYBRID_FILTER_LEVEL
+                            : DlsFilterLevelActionHandler.QueryHandling.HYBRID_WITH_READER_DLS)
+                        : DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
                 );
             } else {
                 return true;
@@ -451,28 +469,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         return hasDlsRestrictions && containsTermLookupQuery;
     }
 
-    static boolean shouldApplyDlsFilterToHybridQueryInAdaptiveMode(
-        ActionRequest request,
-        boolean hasDlsRestrictions,
-        boolean containsTermLookupQuery,
-        boolean hybridQueryDlsFilterSupported,
-        boolean localOnlyRequest
-    ) {
-        return hasDlsRestrictions
-            && !containsTermLookupQuery
-            && hybridQueryDlsFilterSupported
-            && localOnlyRequest
-            && isTopLevelHybridQueryWithoutParentChildClauses(request);
-    }
-
-    /**
-     * The minimum OpenSearch version is only a lower bound for the Neural Search hybrid-query contract. If a future
-     * Neural Search release changes its {@code filter()} or {@code visit()} behavior, the verification in
-     * {@link DlsFilterLevelActionHandler} rejects the request rather than applying DLS incompletely. Keep the
-     * cross-plugin {@code HybridQueryDlsIT} coverage in sync with that contract.
-     */
-    static boolean isHybridQueryDlsFilterSupported(Version minNodeVersion) {
-        return minNodeVersion != null && minNodeVersion.onOrAfter(HYBRID_QUERY_DLS_FILTER_SUPPORTED_SINCE);
+    static boolean shouldApplyDlsFilterToHybridQuery(ActionRequest request, boolean hasDlsRestrictions, boolean localOnlyRequest) {
+        return hasDlsRestrictions && localOnlyRequest && isTopLevelHybridQueryWithoutParentChildClauses(request);
     }
 
     static boolean isLocalOnlyRequest(OptionallyResolvedIndices resolved) {
@@ -558,8 +556,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
             if (!dlsRestriction.isUnrestricted()) {
                 if (dlsFlsBaseContext.isDlsQueryFilterApplied()) {
                     // The top-level hybrid filter already protects hits, so parsed-query rewriting is not needed here.
-                    // DlsFlsFilterLeafReader sees the hybrid value on OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE and
-                    // retains the existing reader-level DLS behavior for aggregations, suggestions, and other paths.
+                    // The dedicated marker keeps reader-level DLS active for aggregations, suggestions, and other paths.
                     // This check intentionally follows the star-tree safeguard above.
                     log.trace("handleSearchContext(): DLS is applied to the hybrid query; preserving reader-level DLS");
                     return;
@@ -742,6 +739,35 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         }
     }
 
+    /**
+     * Recursively checks the aggregation tree for aggregations that are unsafe under DLS.
+     * Blocks:
+     * - GlobalAggregationBuilder (ignores DLS query filter entirely)
+     * - TermsAggregationBuilder with min_doc_count == 0 (leaks field values from restricted docs)
+     * - MultiTermsAggregationBuilder with min_doc_count == 0 (same as above)
+     * Returns true if an unsafe aggregation is found (and fires listener.onFailure).
+     */
+    private boolean containsUnsafeDlsAggregation(Collection<AggregationBuilder> aggregations, ActionListener<?> listener) {
+        for (AggregationBuilder agg : aggregations) {
+            if (agg instanceof GlobalAggregationBuilder) {
+                listener.onFailure(new OpenSearchException("global aggregations are not supported when DLS is activated"));
+                return true;
+            }
+            if (agg instanceof TermsAggregationBuilder && ((TermsAggregationBuilder) agg).minDocCount() == 0) {
+                listener.onFailure(new OpenSearchException("min_doc_count 0 is not supported when DLS is activated"));
+                return true;
+            }
+            if (agg instanceof MultiTermsAggregationBuilder && ((MultiTermsAggregationBuilder) agg).minDocCount() == 0) {
+                listener.onFailure(new OpenSearchException("min_doc_count 0 is not supported when DLS is activated"));
+                return true;
+            }
+            if (!agg.getSubAggregations().isEmpty() && containsUnsafeDlsAggregation(agg.getSubAggregations(), listener)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static class BucketMerger implements Consumer<Bucket> {
         private Comparator<MultiBucketsAggregation.Bucket> comparator;
         private StringTerms.Bucket bucket = null;
@@ -863,9 +889,19 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         LUCENE_LEVEL,
         FILTER_LEVEL;
 
-        static Mode get(Settings settings) {
-            String modeString = settings.get(ConfigConstants.SECURITY_DLS_MODE);
+        public static final Setting<String> SETTING = Setting.simpleString(
+            ConfigConstants.SECURITY_DLS_MODE,
+            "adaptive",
+            Mode::parse,
+            Setting.Property.NodeScope,
+            Setting.Property.Final
+        );
 
+        static Mode get(Settings settings) {
+            return parse(SETTING.get(settings));
+        }
+
+        private static Mode parse(String modeString) {
             if ("adaptive".equalsIgnoreCase(modeString)) {
                 return Mode.ADAPTIVE;
             } else if ("lucene_level".equalsIgnoreCase(modeString)) {
@@ -873,7 +909,13 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
             } else if ("filter_level".equalsIgnoreCase(modeString)) {
                 return Mode.FILTER_LEVEL;
             } else {
-                return Mode.ADAPTIVE;
+                throw new IllegalArgumentException(
+                    "Invalid value ["
+                        + modeString
+                        + "] for ["
+                        + ConfigConstants.SECURITY_DLS_MODE
+                        + "]; expected adaptive, filter_level, or lucene_level"
+                );
             }
         }
     }

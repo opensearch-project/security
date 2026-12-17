@@ -201,7 +201,8 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
         AuthCredentials authCredentials = this.httpJwtAuthenticator.extractCredentials(request, threadContext);
 
         if (AUTHINFO_SUFFIX.equals(suffix)) {
-            this.initLogoutUrl(threadContext, authCredentials);
+            // A rejected credential has no SAML session to log out of
+            this.initLogoutUrl(threadContext, authCredentials != null && authCredentials.isRejected() ? null : authCredentials);
         }
 
         return authCredentials;
@@ -306,6 +307,8 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
     }
 
     @Override
+    @SuppressWarnings("removal")
+    // FIXME: This will be removed in OpenSAML 6.0, so it is still unclear what the replacement will be.
     public void destroy() {
         if (this.metadataResolver instanceof DestructableComponent) {
             ((DestructableComponent) this.metadataResolver).destroy();

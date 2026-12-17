@@ -341,6 +341,10 @@ public class ApiTokenAction extends BaseRestHandler {
     }
 
     protected String authorizeSecurityAccess(RestRequest request) throws IOException {
+        final String internalIdentityDenial = securityApiDependencies.restApiAuthorizationEvaluator().internalIdentityDenial();
+        if (internalIdentityDenial != null) {
+            return internalIdentityDenial;
+        }
         if (!(securityApiDependencies.restApiAuthorizationEvaluator().isCurrentUserAdminFor(Endpoint.APITOKENS)
             || securityApiDependencies.restApiAuthorizationEvaluator().checkAccessPermissions(request, Endpoint.APITOKENS) == null)) {
             return "User does not have required security API access";

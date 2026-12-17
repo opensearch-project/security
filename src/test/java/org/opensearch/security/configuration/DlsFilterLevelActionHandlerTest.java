@@ -12,6 +12,9 @@
 package org.opensearch.security.configuration;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import com.google.common.collect.ImmutableMap;
 import org.apache.logging.log4j.Level;
@@ -20,6 +23,10 @@ import org.apache.lucene.search.BooleanClause;
 import org.junit.Test;
 
 import org.opensearch.OpenSearchSecurityException;
+import org.opensearch.action.ActionRequest;
+import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsRequest;
+import org.opensearch.action.get.GetRequest;
+import org.opensearch.action.get.MultiGetRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.cluster.ClusterState;
@@ -33,7 +40,11 @@ import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.indices.TermsLookup;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.suggest.SuggestBuilder;
+import org.opensearch.search.suggest.term.TermSuggestionBuilder;
+import org.opensearch.security.privileges.DocumentAllowList;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
 import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
@@ -46,6 +57,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -126,6 +138,496 @@ public class DlsFilterLevelActionHandlerTest {
     }
 
     @Test
+    public void acceptsHybridSubqueryThatAppliesFilterInPlace() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { originalSubquery };
+        QueryBuilder[] embeddedFilter = { null };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubFilterAwareQuery(originalSubquery, "neural", () -> embeddedFilter[0]);
+        when(originalSubquery.filter(dlsQuery)).thenAnswer(invocation -> {
+            embeddedFilter[0] = dlsQuery;
+            return originalSubquery;
+        });
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        assertThat(searchSource.query(), sameInstance(hybridQuery));
+        verify(originalSubquery).filter(dlsQuery);
+    }
+
+    @Test
+    public void failsClosedWhenNeuralFilterIsNotStored() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubFilterAwareQuery(originalSubquery, "neural", () -> null);
+        when(originalSubquery.filter(dlsQuery)).thenReturn(originalSubquery);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        OpenSearchSecurityException exception = assertThrows(
+            OpenSearchSecurityException.class,
+            () -> DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true)
+        );
+
+        assertThat(exception.getMessage(), is("Hybrid query did not apply the DLS filter to every subquery"));
+    }
+
+    @Test
+    public void failsClosedWhenNeuralFilterIsNotExposedByVisitor() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder neuralQuery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { neuralQuery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubDirectSubquery(neuralQuery);
+        when(neuralQuery.getName()).thenReturn("neural");
+        when(neuralQuery.filter(dlsQuery)).thenReturn(neuralQuery);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = neuralQuery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        OpenSearchSecurityException exception = assertThrows(
+            OpenSearchSecurityException.class,
+            () -> DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true)
+        );
+
+        assertThat(exception.getMessage(), is("Hybrid query did not apply the DLS filter to every subquery"));
+        assertThat(searchSource.query(), sameInstance(hybridQuery));
+    }
+
+    @Test
+    public void preservesImplicitMinimumShouldMatchInNeuralFilter() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        BoolQueryBuilder neuralFilter = QueryBuilders.boolQuery().should(QueryBuilders.termQuery("signal", "first"));
+        QueryBuilder[] subqueries = { originalSubquery };
+        QueryBuilder[] embeddedFilter = { neuralFilter };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubFilterAwareQuery(originalSubquery, "neural", () -> embeddedFilter[0]);
+        when(originalSubquery.filter(dlsQuery)).thenAnswer(invocation -> {
+            embeddedFilter[0] = embeddedFilter[0].filter(dlsQuery);
+            return originalSubquery;
+        });
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        assertThat(neuralFilter.minimumShouldMatch(), is("1"));
+        assertThat(neuralFilter.filter(), contains(sameInstance(dlsQuery)));
+    }
+
+    @Test
+    public void preservesConstantScoreMetadataInNeuralFilter() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        ConstantScoreQueryBuilder originalFilter = QueryBuilders.constantScoreQuery(QueryBuilders.termQuery("signal", "first"));
+        originalFilter.boost(2.0f);
+        originalFilter.queryName("named-neural-filter");
+        QueryBuilder[] subqueries = { originalSubquery };
+        QueryBuilder[] embeddedFilter = { originalFilter };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubFilterAwareQuery(originalSubquery, "neural", () -> embeddedFilter[0]);
+        when(originalSubquery.filter(dlsQuery)).thenAnswer(invocation -> {
+            embeddedFilter[0] = embeddedFilter[0].filter(dlsQuery);
+            return originalSubquery;
+        });
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        ConstantScoreQueryBuilder filteredEmbeddedFilter = (ConstantScoreQueryBuilder) embeddedFilter[0];
+        assertThat(filteredEmbeddedFilter.boost(), is(2.0f));
+        assertThat(filteredEmbeddedFilter.queryName(), is("named-neural-filter"));
+    }
+
+    @Test
+    public void acceptsNeuralSparseHybridSubqueryWithDefaultFilter() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        BoolQueryBuilder filteredSubquery = QueryBuilders.boolQuery().must(originalSubquery).filter(dlsQuery);
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        doAnswer(invocation -> {
+            invocation.<QueryBuilderVisitor>getArgument(0).accept(originalSubquery);
+            return null;
+        }).when(originalSubquery).visit(any(QueryBuilderVisitor.class));
+        when(originalSubquery.getName()).thenReturn("neural_sparse");
+        when(originalSubquery.filter(dlsQuery)).thenReturn(filteredSubquery);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        assertThat(searchSource.query(), sameInstance(hybridQuery));
+        verify(originalSubquery).filter(dlsQuery);
+    }
+
+    @Test
+    public void acceptsKnnHybridSubqueryWithFilterCopy() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        QueryBuilder filteredSubquery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubKnnQuery(originalSubquery, null);
+        stubKnnQuery(filteredSubquery, dlsQuery);
+        when(originalSubquery.filter(dlsQuery)).thenReturn(filteredSubquery);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        assertThat(searchSource.query(), sameInstance(hybridQuery));
+        verify(originalSubquery).filter(dlsQuery);
+    }
+
+    @Test
+    public void acceptsKnnHybridSubqueryWithStructuralFallback() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        BoolQueryBuilder filteredSubquery = QueryBuilders.boolQuery().must(originalSubquery).filter(dlsQuery);
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubKnnQuery(originalSubquery, null);
+        when(originalSubquery.filter(dlsQuery)).thenReturn(filteredSubquery);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        assertThat(searchSource.query(), sameInstance(hybridQuery));
+    }
+
+    @Test
+    public void acceptsKnnStructuralFallbackWithExistingFilter() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        ConstantScoreQueryBuilder originalFilter = QueryBuilders.constantScoreQuery(QueryBuilders.termQuery("signal", "first"));
+        originalFilter.boost(2.0f);
+        originalFilter.queryName("named-knn-filter");
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        BoolQueryBuilder filteredSubquery = QueryBuilders.boolQuery().must(originalSubquery).filter(dlsQuery);
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubKnnQuery(originalSubquery, originalFilter);
+        when(originalSubquery.filter(dlsQuery)).thenReturn(filteredSubquery);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        assertThat(searchSource.query(), sameInstance(hybridQuery));
+        assertThat(originalFilter.boost(), is(2.0f));
+        assertThat(originalFilter.queryName(), is("named-knn-filter"));
+    }
+
+    @Test
+    public void acceptsMultipleKnnHybridSubqueries() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder firstOriginal = mock(QueryBuilder.class);
+        QueryBuilder secondOriginal = mock(QueryBuilder.class);
+        QueryBuilder firstFiltered = mock(QueryBuilder.class);
+        QueryBuilder secondFiltered = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { firstOriginal, secondOriginal };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubKnnQuery(firstOriginal, null);
+        stubKnnQuery(secondOriginal, null);
+        stubKnnQuery(firstFiltered, dlsQuery);
+        stubKnnQuery(secondFiltered, dlsQuery);
+        when(firstOriginal.filter(dlsQuery)).thenReturn(firstFiltered);
+        when(secondOriginal.filter(dlsQuery)).thenReturn(secondFiltered);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = firstOriginal.filter(dlsQuery);
+            subqueries[1] = secondOriginal.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        assertThat(searchSource.query(), sameInstance(hybridQuery));
+    }
+
+    @Test
+    public void failsClosedWhenKnnFilterIsNotStored() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        QueryBuilder filteredSubquery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubKnnQuery(originalSubquery, null);
+        stubKnnQuery(filteredSubquery, null);
+        when(originalSubquery.filter(dlsQuery)).thenReturn(filteredSubquery);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        OpenSearchSecurityException exception = assertThrows(
+            OpenSearchSecurityException.class,
+            () -> DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true)
+        );
+
+        assertThat(exception.getMessage(), is("Hybrid query did not apply the DLS filter to every subquery"));
+    }
+
+    @Test
+    public void failsClosedWhenFilteredCopyChangesQueryType() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        QueryBuilder filteredSubquery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubKnnQuery(originalSubquery, null);
+        stubFilterAwareQuery(filteredSubquery, "neural", () -> dlsQuery);
+        when(originalSubquery.filter(dlsQuery)).thenReturn(filteredSubquery);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        OpenSearchSecurityException exception = assertThrows(
+            OpenSearchSecurityException.class,
+            () -> DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true)
+        );
+
+        assertThat(exception.getMessage(), is("Hybrid query did not apply the DLS filter to every subquery"));
+    }
+
+    @Test
+    public void preservesKnnQueryMetadata() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        QueryBuilder filteredSubquery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubKnnQuery(originalSubquery, null);
+        stubKnnQuery(filteredSubquery, dlsQuery);
+        when(originalSubquery.boost()).thenReturn(2.0f);
+        when(originalSubquery.queryName()).thenReturn("named-knn");
+        when(originalSubquery.filter(dlsQuery)).thenReturn(filteredSubquery);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        verify(filteredSubquery).boost(2.0f);
+        verify(filteredSubquery).queryName("named-knn");
+    }
+
+    @Test
+    public void preservesConstantScoreMetadataInKnnFilter() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        QueryBuilder filteredSubquery = mock(QueryBuilder.class);
+        ConstantScoreQueryBuilder originalFilter = QueryBuilders.constantScoreQuery(QueryBuilders.termQuery("signal", "first"));
+        originalFilter.boost(2.0f);
+        originalFilter.queryName("named-knn-filter");
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        QueryBuilder filteredEmbeddedFilter = originalFilter.filter(dlsQuery);
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubKnnQuery(originalSubquery, originalFilter);
+        stubKnnQuery(filteredSubquery, filteredEmbeddedFilter);
+        when(originalSubquery.filter(dlsQuery)).thenReturn(filteredSubquery);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        ConstantScoreQueryBuilder constantScoreFilter = (ConstantScoreQueryBuilder) filteredEmbeddedFilter;
+        assertThat(constantScoreFilter.boost(), is(2.0f));
+        assertThat(constantScoreFilter.queryName(), is("named-knn-filter"));
+    }
+
+    @Test
+    public void preservesConstantScoreMetadataInPlaceKnnFilter() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        ConstantScoreQueryBuilder originalFilter = QueryBuilders.constantScoreQuery(QueryBuilders.termQuery("signal", "first"));
+        originalFilter.boost(2.0f);
+        originalFilter.queryName("named-knn-filter");
+        QueryBuilder[] subqueries = { originalSubquery };
+        QueryBuilder[] embeddedFilter = { originalFilter };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubFilterAwareQuery(originalSubquery, "knn", () -> embeddedFilter[0]);
+        when(originalSubquery.boost()).thenReturn(1.0f);
+        when(originalSubquery.filter(dlsQuery)).thenAnswer(invocation -> {
+            embeddedFilter[0] = embeddedFilter[0].filter(dlsQuery);
+            return originalSubquery;
+        });
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        ConstantScoreQueryBuilder filteredEmbeddedFilter = (ConstantScoreQueryBuilder) embeddedFilter[0];
+        assertThat(filteredEmbeddedFilter.boost(), is(2.0f));
+        assertThat(filteredEmbeddedFilter.queryName(), is("named-knn-filter"));
+    }
+
+    @Test
+    public void preservesMetadataOrderForEqualKnnSubqueries() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder firstOriginal = mock(QueryBuilder.class);
+        QueryBuilder secondOriginal = mock(QueryBuilder.class);
+        QueryBuilder firstFiltered = mock(QueryBuilder.class);
+        QueryBuilder secondFiltered = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { firstOriginal, secondOriginal };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubKnnQuery(firstOriginal, null);
+        stubKnnQuery(secondOriginal, null);
+        stubKnnQuery(firstFiltered, dlsQuery);
+        stubKnnQuery(secondFiltered, dlsQuery);
+        when(firstOriginal.boost()).thenReturn(2.0f);
+        when(firstOriginal.queryName()).thenReturn("first-knn");
+        when(secondOriginal.boost()).thenReturn(3.0f);
+        when(secondOriginal.queryName()).thenReturn("second-knn");
+        when(firstOriginal.filter(dlsQuery)).thenReturn(firstFiltered);
+        when(secondOriginal.filter(dlsQuery)).thenReturn(secondFiltered);
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = firstOriginal.filter(dlsQuery);
+            subqueries[1] = secondOriginal.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        verify(firstFiltered).boost(2.0f);
+        verify(firstFiltered).queryName("first-knn");
+        verify(secondFiltered).boost(3.0f);
+        verify(secondFiltered).queryName("second-knn");
+    }
+
+    @Test
+    public void preservesImplicitMinimumShouldMatchInKnnFilter() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = mock(QueryBuilder.class);
+        QueryBuilder filteredSubquery = mock(QueryBuilder.class);
+        BoolQueryBuilder knnFilter = QueryBuilders.boolQuery().should(QueryBuilders.termQuery("signal", "first"));
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubKnnQuery(originalSubquery, knnFilter);
+        stubKnnQuery(filteredSubquery, knnFilter);
+        when(originalSubquery.filter(dlsQuery)).thenAnswer(invocation -> {
+            knnFilter.filter(dlsQuery);
+            return filteredSubquery;
+        });
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = originalSubquery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        assertThat(knnFilter.minimumShouldMatch(), is("1"));
+        assertThat(knnFilter.filter(), contains(sameInstance(dlsQuery)));
+    }
+
+    @Test
+    public void failsClosedWhenKnnFilterDoesNotMatchOriginalSubquery() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = QueryBuilders.termQuery("signal", "original");
+        QueryBuilder filteredSubquery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { originalSubquery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubDirectSubquery(filteredSubquery);
+        when(filteredSubquery.getName()).thenReturn("knn");
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = filteredSubquery;
+            return hybridQuery;
+        });
+
+        OpenSearchSecurityException exception = assertThrows(
+            OpenSearchSecurityException.class,
+            () -> DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true)
+        );
+
+        assertThat(exception.getMessage(), is("Hybrid query did not apply the DLS filter to every subquery"));
+        assertThat(searchSource.query(), sameInstance(hybridQuery));
+    }
+
+    @Test
     public void usesQueryReturnedByHybridFilter() {
         QueryBuilder hybridQuery = mock(QueryBuilder.class);
         QueryBuilder filteredHybridQuery = mock(QueryBuilder.class);
@@ -155,6 +657,43 @@ public class DlsFilterLevelActionHandlerTest {
 
         stubHybridQuery(hybridQuery, firstSubquery, secondSubquery);
         stubHybridQuery(filteredHybridQuery, secondSubquery.filter(dlsQuery), firstSubquery.filter(dlsQuery));
+        when(hybridQuery.filter(dlsQuery)).thenReturn(filteredHybridQuery);
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        assertThat(searchSource.query(), sameInstance(filteredHybridQuery));
+    }
+
+    @Test
+    public void acceptsEqualHybridSubqueriesInDifferentOrder() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder filteredHybridQuery = mock(QueryBuilder.class);
+        QueryBuilder firstSubquery = QueryBuilders.termQuery("signal", "same");
+        QueryBuilder secondSubquery = QueryBuilders.termQuery("signal", "same");
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        assertThat(firstSubquery, not(sameInstance(secondSubquery)));
+        assertThat(firstSubquery, is(secondSubquery));
+        stubHybridQuery(hybridQuery, firstSubquery, secondSubquery);
+        stubHybridQuery(filteredHybridQuery, secondSubquery.filter(dlsQuery), firstSubquery.filter(dlsQuery));
+        when(hybridQuery.filter(dlsQuery)).thenReturn(filteredHybridQuery);
+
+        DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
+
+        assertThat(searchSource.query(), sameInstance(filteredHybridQuery));
+    }
+
+    @Test
+    public void acceptsSameHybridSubqueryInstanceTwice() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder filteredHybridQuery = mock(QueryBuilder.class);
+        QueryBuilder originalSubquery = QueryBuilders.termQuery("signal", "same");
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, originalSubquery, originalSubquery);
+        stubHybridQuery(filteredHybridQuery, originalSubquery.filter(dlsQuery), originalSubquery.filter(dlsQuery));
         when(hybridQuery.filter(dlsQuery)).thenReturn(filteredHybridQuery);
 
         DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true);
@@ -428,6 +967,41 @@ public class DlsFilterLevelActionHandlerTest {
     }
 
     @Test
+    public void failsClosedWhenNeuralFilterContainsParentChildClause() {
+        QueryBuilder hybridQuery = mock(QueryBuilder.class);
+        QueryBuilder neuralQuery = mock(QueryBuilder.class);
+        QueryBuilder parentChildQuery = mock(QueryBuilder.class);
+        QueryBuilder[] subqueries = { neuralQuery };
+        QueryBuilder[] embeddedFilter = { parentChildQuery };
+        BoolQueryBuilder dlsQuery = createDlsQuery();
+        BoolQueryBuilder filteredEmbeddedQuery = QueryBuilders.boolQuery().must(parentChildQuery).filter(dlsQuery);
+        SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
+
+        stubHybridQuery(hybridQuery, subqueries);
+        stubDirectSubquery(parentChildQuery);
+        stubFilterAwareQuery(neuralQuery, "neural", () -> embeddedFilter[0]);
+        when(parentChildQuery.getWriteableName()).thenReturn("has_child");
+        when(parentChildQuery.filter(dlsQuery)).thenReturn(filteredEmbeddedQuery);
+        when(neuralQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            embeddedFilter[0] = parentChildQuery.filter(dlsQuery);
+            return neuralQuery;
+        });
+        when(hybridQuery.filter(dlsQuery)).thenAnswer(invocation -> {
+            subqueries[0] = neuralQuery.filter(dlsQuery);
+            return hybridQuery;
+        });
+
+        OpenSearchSecurityException exception = assertThrows(
+            OpenSearchSecurityException.class,
+            () -> DlsFilterLevelActionHandler.applyFilterLevelDls(searchSource, dlsQuery, true)
+        );
+
+        assertThat(exception.getMessage(), is("Unable to handle filter level DLS for hybrid queries with parent or child clauses"));
+        assertThat(searchSource.query(), sameInstance(hybridQuery));
+        verify(hybridQuery, never()).filter(dlsQuery);
+    }
+
+    @Test
     public void wrapsNonHybridQueryWithDlsQuery() {
         QueryBuilder originalQuery = QueryBuilders.matchAllQuery();
         BoolQueryBuilder dlsQuery = createDlsQuery();
@@ -491,12 +1065,12 @@ public class DlsFilterLevelActionHandlerTest {
 
     @Test
     public void filterLevelDlsMarkerPreventsReentry() {
-        assertDlsMarkerPreventsReentry("true");
+        assertDlsMarkerPreventsReentry(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE);
     }
 
     @Test
     public void hybridQueryDlsMarkerPreventsReentry() {
-        assertDlsMarkerPreventsReentry(ConfigConstants.OPENDISTRO_SECURITY_HYBRID_QUERY_DLS_DONE);
+        assertDlsMarkerPreventsReentry(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED);
     }
 
     @Test
@@ -526,7 +1100,7 @@ public class DlsFilterLevelActionHandlerTest {
             clusterService,
             null,
             threadContext,
-            false
+            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
         );
 
         assertThat(result, is(true));
@@ -562,10 +1136,8 @@ public class DlsFilterLevelActionHandlerTest {
         when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
         when(clusterService.state()).thenReturn(mock(ClusterState.class));
         doAnswer(invocation -> {
-            assertThat(
-                threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE),
-                is(ConfigConstants.OPENDISTRO_SECURITY_HYBRID_QUERY_DLS_DONE)
-            );
+            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
+            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED), is("true"));
             return null;
         }).when(nodeClient).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
 
@@ -583,11 +1155,12 @@ public class DlsFilterLevelActionHandlerTest {
                 clusterService,
                 null,
                 threadContext,
-                true
+                DlsFilterLevelActionHandler.QueryHandling.HYBRID_WITH_READER_DLS
             );
 
             assertThat(result, is(false));
             assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
+            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED), is((String) null));
             assertThat(searchRequest.source().query(), sameInstance(filteredHybridQuery));
             verify(nodeClient).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
         } finally {
@@ -625,11 +1198,12 @@ public class DlsFilterLevelActionHandlerTest {
             clusterService,
             null,
             threadContext,
-            true
+            DlsFilterLevelActionHandler.QueryHandling.HYBRID_WITH_READER_DLS
         );
 
         assertThat(result, is(false));
         assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
+        assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED), is((String) null));
         verify(listener).onFailure(
             org.mockito.ArgumentMatchers.argThat(
                 exception -> exception instanceof OpenSearchSecurityException
@@ -645,13 +1219,22 @@ public class DlsFilterLevelActionHandlerTest {
         when(context.getAction()).thenReturn("cluster:test");
         ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
 
-        boolean result = DlsFilterLevelActionHandler.handle(context, null, null, null, null, null, threadContext, false);
+        boolean result = DlsFilterLevelActionHandler.handle(
+            context,
+            null,
+            null,
+            null,
+            null,
+            null,
+            threadContext,
+            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+        );
 
         assertThat(result, is(true));
     }
 
     @Test
-    public void wrapsHybridQueryWhenReaderLevelDlsIsNotPreserved() {
+    public void wrapsHybridQueryWhenHybridInjectionIsNotSelected() {
         QueryBuilder hybridQuery = mock(QueryBuilder.class);
         BoolQueryBuilder dlsQuery = createDlsQuery();
         SearchSourceBuilder searchSource = SearchSourceBuilder.searchSource().query(hybridQuery);
@@ -663,6 +1246,224 @@ public class DlsFilterLevelActionHandlerTest {
         assertThat(searchSource.query(), sameInstance(dlsQuery));
         assertThat(dlsQuery.must(), contains(sameInstance(hybridQuery)));
         verify(hybridQuery, never()).filter(dlsQuery);
+    }
+
+    @Test
+    public void scopesHybridTermLookupStateAcrossAsyncCallbacks() {
+        for (boolean queryLookup : List.of(false, true)) {
+            for (boolean fail : List.of(false, true)) {
+                assertHybridTermLookupDispatch(queryLookup, fail, false);
+            }
+        }
+    }
+
+    @Test
+    public void rejectsSuggestionsForHybridFilterLevelDlsBeforeDispatch() {
+        assertHybridTermLookupDispatch(false, false, true);
+    }
+
+    @Test
+    public void filterLevelDispatchHandlesGetMultiGetAndCrossClusterShards() {
+        for (ActionRequest request : List.of(
+            new GetRequest("index", "id"),
+            new MultiGetRequest().add("index", "id"),
+            new ClusterSearchShardsRequest("index")
+        )) {
+            ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+            threadContext.putHeader("caller", "original");
+            PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+            when(context.getAction()).thenReturn("indices:data/read/test");
+            when(context.getRequest()).thenReturn(request);
+            when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+            DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
+            when(rule.getQueryBuilder()).thenReturn(QueryBuilders.termQuery("tenant", "allowed"));
+            IndexToRuleMap<DlsRestriction> restrictions = new IndexToRuleMap<>(ImmutableMap.of("index", new DlsRestriction(List.of(rule))));
+            ClusterService clusterService = mock(ClusterService.class);
+            when(clusterService.state()).thenReturn(mock(ClusterState.class));
+            Client client = mock(Client.class);
+            AtomicReference<Exception> failure = new AtomicReference<>();
+            ActionListener<Object> listener = ActionListener.wrap(
+                response -> { throw new AssertionError("unexpected response"); },
+                error -> {
+                    assertThat(threadContext.getHeader("caller"), is("original"));
+                    assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
+                    failure.set(error);
+                }
+            );
+            RuntimeException searchFailure = new RuntimeException("search failed");
+            doAnswer(invocation -> {
+                assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is("true"));
+                invocation.<ActionListener<SearchResponse>>getArgument(1).onFailure(searchFailure);
+                return null;
+            }).when(client).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+
+            assertThat(
+                DlsFilterLevelActionHandler.handle(
+                    context,
+                    restrictions,
+                    listener,
+                    client,
+                    clusterService,
+                    null,
+                    threadContext,
+                    DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+                ),
+                is(false)
+            );
+            if (request instanceof ClusterSearchShardsRequest) {
+                assertThat(
+                    failure.get().getMessage(),
+                    is("Filter-level DLS via cross cluster search is not available for scrolling and minimize_roundtrips=true")
+                );
+                verify(client, never()).search(
+                    any(SearchRequest.class),
+                    org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any()
+                );
+            } else {
+                assertThat(failure.get(), sameInstance(searchFailure));
+            }
+            assertThat(threadContext.getHeader("caller"), is("original"));
+            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
+        }
+    }
+
+    @Test
+    public void sourceLessSearchInHybridFilterLevelModeReceivesDlsQuery() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        SearchRequest request = new SearchRequest().indices("index");
+        PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+        when(context.getAction()).thenReturn("indices:data/read/search");
+        when(context.getRequest()).thenReturn(request);
+        when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+        DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
+        QueryBuilder dls = QueryBuilders.termQuery("tenant", "allowed");
+        when(rule.getQueryBuilder()).thenReturn(dls);
+        IndexToRuleMap<DlsRestriction> restrictions = new IndexToRuleMap<>(ImmutableMap.of("index", new DlsRestriction(List.of(rule))));
+        ClusterService clusterService = mock(ClusterService.class);
+        when(clusterService.state()).thenReturn(mock(ClusterState.class));
+        Client client = mock(Client.class);
+        assertThat(
+            DlsFilterLevelActionHandler.handle(
+                context,
+                restrictions,
+                mock(ActionListener.class),
+                client,
+                clusterService,
+                null,
+                threadContext,
+                DlsFilterLevelActionHandler.QueryHandling.HYBRID_FILTER_LEVEL
+            ),
+            is(false)
+        );
+        assertThat(((BoolQueryBuilder) request.source().query()).should(), contains(sameInstance(dls)));
+        verify(client).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+    }
+
+    private static void assertHybridTermLookupDispatch(boolean queryLookup, boolean fail, boolean suggest) {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+            threadContext.putHeader("caller", "original");
+            QueryBuilder hybrid = mock(QueryBuilder.class);
+            QueryBuilder[] branches = { QueryBuilders.matchAllQuery(), QueryBuilders.termQuery("tag", "search") };
+            stubHybridQuery(hybrid, branches);
+            when(hybrid.filter(any(QueryBuilder.class))).thenAnswer(invocation -> {
+                for (int i = 0; i < branches.length; i++) {
+                    branches[i] = branches[i].filter(invocation.getArgument(0));
+                }
+                return hybrid;
+            });
+            SearchRequest request = new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(hybrid));
+            if (suggest) {
+                request.source().suggest(new SuggestBuilder().addSuggestion("suggest", new TermSuggestionBuilder("tag").text("search")));
+            }
+            TermsLookup lookup = queryLookup
+                ? new TermsLookup("lookup", null, "tenants", QueryBuilders.termQuery("user", "alice"))
+                : new TermsLookup("lookup", "alice", "tenants");
+            DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
+            when(rule.getQueryBuilder()).thenReturn(QueryBuilders.termsLookupQuery("tenant", lookup));
+            IndexToRuleMap<DlsRestriction> restrictions = new IndexToRuleMap<>(ImmutableMap.of("index", new DlsRestriction(List.of(rule))));
+            PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+            when(context.getAction()).thenReturn("indices:data/read/search");
+            when(context.getRequest()).thenReturn(request);
+            when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+            ClusterService clusterService = mock(ClusterService.class);
+            when(clusterService.state()).thenReturn(mock(ClusterState.class));
+            Client client = mock(Client.class);
+            AtomicReference<ActionListener<SearchResponse>> callback = new AtomicReference<>();
+            AtomicReference<Supplier<ThreadContext.StoredContext>> childContext = new AtomicReference<>();
+            doAnswer(invocation -> {
+                assertThat(request.source().query(), sameInstance(hybrid));
+                assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is("true"));
+                assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED), is((String) null));
+                DocumentAllowList allowlist = DocumentAllowList.get(threadContext);
+                assertThat(allowlist.isAllowed("lookup", queryLookup ? DocumentAllowList.ANY_DOCUMENT_ID : "alice"), is(true));
+                assertThat(allowlist.isAllowed("unrelated", "alice"), is(false));
+                callback.set(invocation.getArgument(1));
+                childContext.set(threadContext.newRestorableContext(false));
+                return null;
+            }).when(client).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+            AtomicInteger completed = new AtomicInteger();
+            RuntimeException failure = new RuntimeException("search failed");
+            Runnable assertCallerContext = () -> {
+                assertThat(threadContext.getHeader("caller"), is("original"));
+                assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
+                assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED), is((String) null));
+                assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DOC_ALLOWLIST_HEADER), is((String) null));
+                completed.incrementAndGet();
+            };
+            ActionListener<SearchResponse> listener = ActionListener.wrap(response -> {
+                assertThat(fail || suggest, is(false));
+                assertCallerContext.run();
+            }, error -> {
+                if (suggest) {
+                    assertThat(
+                        error.getMessage(),
+                        is("Suggestions are not supported when document-level security is applied at filter level")
+                    );
+                } else {
+                    assertThat(fail, is(true));
+                    assertThat(error, sameInstance(failure));
+                }
+                assertCallerContext.run();
+            });
+            boolean result = DlsFilterLevelActionHandler.handle(
+                context,
+                restrictions,
+                listener,
+                client,
+                clusterService,
+                null,
+                threadContext,
+                DlsFilterLevelActionHandler.QueryHandling.HYBRID_FILTER_LEVEL
+            );
+            assertThat(result, is(false));
+            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
+            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DOC_ALLOWLIST_HEADER), is((String) null));
+            if (suggest) {
+                verify(client, never()).search(
+                    any(SearchRequest.class),
+                    org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any()
+                );
+                verify(hybrid, never()).filter(any(QueryBuilder.class));
+            } else {
+                assertThat(completed.get(), is(0));
+                try (ThreadContext.StoredContext worker = threadContext.stashContext()) {
+                    threadContext.putHeader("worker", "unrelated");
+                    try (ThreadContext.StoredContext child = childContext.get().get()) {
+                        if (fail) {
+                            callback.get().onFailure(failure);
+                        } else {
+                            callback.get().onResponse(mock(SearchResponse.class));
+                        }
+                        assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is("true"));
+                    }
+                    assertThat(threadContext.getHeader("worker"), is("unrelated"));
+                    assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DOC_ALLOWLIST_HEADER), is((String) null));
+                }
+            }
+            assertThat(completed.get(), is(1));
+            assertThat(threadContext.getHeader("caller"), is("original"));
+        }
     }
 
     private static BoolQueryBuilder createDlsQuery() {
@@ -682,11 +1483,45 @@ public class DlsFilterLevelActionHandlerTest {
         }).when(hybridQuery).visit(any(QueryBuilderVisitor.class));
     }
 
-    private static void assertDlsMarkerPreventsReentry(String value) {
-        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
-        threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE, value);
+    private static void stubDirectSubquery(QueryBuilder subquery) {
+        doAnswer(invocation -> {
+            invocation.<QueryBuilderVisitor>getArgument(0).accept(subquery);
+            return null;
+        }).when(subquery).visit(any(QueryBuilderVisitor.class));
+    }
 
-        boolean result = DlsFilterLevelActionHandler.handle(null, null, null, null, null, null, threadContext, false);
+    private static void stubFilterAwareQuery(QueryBuilder query, String name, Supplier<QueryBuilder> filterSupplier) {
+        doAnswer(invocation -> {
+            QueryBuilderVisitor visitor = invocation.getArgument(0);
+            visitor.accept(query);
+            QueryBuilder filter = filterSupplier.get();
+            if (filter != null) {
+                filter.visit(visitor.getChildVisitor(BooleanClause.Occur.FILTER));
+            }
+            return null;
+        }).when(query).visit(any(QueryBuilderVisitor.class));
+        when(query.getName()).thenReturn(name);
+    }
+
+    private static void stubKnnQuery(QueryBuilder query, QueryBuilder filter) {
+        stubFilterAwareQuery(query, "knn", () -> filter);
+        when(query.boost()).thenReturn(1.0f);
+    }
+
+    private static void assertDlsMarkerPreventsReentry(String header) {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        threadContext.putHeader(header, "true");
+
+        boolean result = DlsFilterLevelActionHandler.handle(
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            threadContext,
+            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+        );
 
         assertThat(result, is(true));
     }

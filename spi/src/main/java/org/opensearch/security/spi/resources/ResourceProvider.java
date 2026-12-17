@@ -8,11 +8,11 @@
 
 package org.opensearch.security.spi.resources;
 
+import java.util.function.Function;
+
 /**
  * This record class represents a resource provider.
  * It holds information about the resource type, resource index name, and a resource parser.
- *
- * @opensearch.experimental
  */
 public interface ResourceProvider {
 
@@ -21,12 +21,25 @@ public interface ResourceProvider {
     String resourceIndexName();
 
     /**
-     * Returns the name of the field representing the resource type in the resource document.
+     * Returns the name of the field representing the resource type in the resource document. A provider without one
+     * must be the only provider on its resource index.
      *
      * @return the field name containing the resource type
      */
     default String typeField() {
         return null;
+    }
+
+    /**
+     * Whether a document in {@link #resourceIndexName()} is of this provider's type. By default the document's
+     * {@link #typeField()} must hold {@link #resourceType()}, and every document matches when there is no type field.
+     *
+     * @param fieldValue reads a document field by name, or {@code null} when the field is absent
+     * @return whether the document is a resource of this type
+     */
+    default boolean matchesResource(Function<String, String> fieldValue) {
+        String field = typeField();
+        return field == null || resourceType().equals(fieldValue.apply(field));
     }
 
     /**
@@ -40,6 +53,9 @@ public interface ResourceProvider {
 
     /**
      * Returns the name of the field representing the parent resource ID in the child resource document.
+     *
+     * <p>The sharing record follows this field on every write, and a child inherits its parent's sharees, so a provider
+     * MUST NOT let a caller change it on an ordinary update; a move must authorize the caller on the child and the new parent.
      *
      * @return the field name containing the parent id
      */
@@ -77,6 +93,26 @@ public interface ResourceProvider {
      */
     default String ownerBackendRolesPath() {
         return null;
+    }
+
+    /**
+     * Field on documents of this type holding the set of workspace IDs the resource belongs to (a resource may belong
+     * to multiple workspaces). Must be mapped as multi-valued {@code keyword}: the read path filters it in DLS with a
+     * {@code terms} query, and the write path stores it on the sharing record for access-level resolution. Defaults to
+     * {@code "workspaces"}; return {@code null} to opt out. A document without the field belongs to no workspace.
+     *
+     * <p><b>Trusted-write contract:</b> this field drives authorization, so a provider MUST NOT let a caller change it
+     * on an ordinary update — membership changes on an existing resource go through a server-authorized
+     * associate/dissociate path (else a user could add the resource to a workspace where they hold stronger access and
+     * escalate). At create time it is owner-governed, but the backend must still validate the creator may add the
+     * resource to each requested workspace. See {@link ResourceSharingExtension#resolveWorkspacesForUser} for the
+     * matching contract on user membership.
+     *
+     * @return the field name containing the resource's workspace IDs (default {@code "workspaces"}), or
+     *         {@code null} to opt out
+     */
+    default String workspacesField() {
+        return "workspaces";
     }
 
 }

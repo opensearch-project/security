@@ -19,7 +19,7 @@ When in doubt, update the file.
 
 OpenSearch Security is a plugin that adds authentication, authorization, TLS encryption, audit logging, and multi-tenancy to OpenSearch. The plugin intercepts all requests at the REST and transport layers before they reach OpenSearch action handlers.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed flow diagrams.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for detailed flow diagrams.
 
 ## Repository Structure
 
@@ -59,6 +59,7 @@ libs/
   opensaml/         # Vendored/shaded OpenSAML library
 sample-resource-plugin/  # Example plugin using the resource-sharing SPI
 config/             # Default demo configuration (certs, roles, users, mappings)
+docs/               # Contributor guides (developer guide, architecture, triaging, resource sharing)
 tools/              # Shell scripts: securityadmin.sh, install_demo_configuration.sh
 scripts/            # CI/CD helper scripts
 bwc-test/           # Backwards-compatibility tests
@@ -106,7 +107,7 @@ opensearch_version = System.getProperty("opensearch.version", "3.8.0-SNAPSHOT")
 ### Integration Tests
 
 - Located in `src/integrationTest/`
-- Subdomain suites: `api`, `auditlog`, `dlsfls`, `grpc`, `hash`, `http`, `privileges`, `rest`, `ssl`, `support`, `systemindex`, `user`, `util`
+- Subdomain suites: `api`, `auditlog`, `dlsfls`, `flight`, `grpc`, `hash`, `http`, `privileges`, `rest`, `ssl`, `support`, `systemindex`, `user`, `util`
 - Run all integration tests: `./gradlew integrationTest`
 - Run a specific suite (as defined in `build.gradle`):
   ```bash
@@ -128,6 +129,9 @@ opensearch_version = System.getProperty("opensearch.version", "3.8.0-SNAPSHOT")
 - Clean up all resources in `@After` / `@AfterClass` methods.
 - Integration tests must not depend on test-execution order.
 - Use `./gradlew test -Dtests.iters=N` to repeat with varied random seeds when validating stability.
+- Cluster-backed unit tests derive disjoint TCP port bands from Gradle's
+  `org.gradle.test.worker` property (or the legacy `forkno` property). Do not
+  override either property with a shared value when using parallel test forks.
 
 ## Code Style and Static Analysis
 
@@ -174,12 +178,18 @@ SpotBugs runs on main sources (not tests). Include-filter: `spotbugs-include.xml
 
 - **Never log sensitive data** — passwords, tokens, certificates, and PII must never appear in log output.
 - **TLS changes** must be tested against both the transport layer and the HTTP layer.
+- **Hybrid DLS** keeps eligible local hybrid queries top-level and verifies DLS filter injection into every subquery. Query injection and reader protection are separate: term lookup (including adaptive mode) and explicit filter-level mode use the filter-level completion marker; adaptive hybrid queries without term lookup retain reader DLS. Configure the node's mode with `plugins.security.dls.mode` (default `adaptive`, also `filter_level` and `lucene_level`; case-insensitive, invalid values rejected, requires restart). Suggestions are rejected for hybrid filter-level execution. Cross-plugin coverage lives in Neural Search's `HybridQueryTermLookupDlsIT` suite and runs in both DLS modes.
 - **Privilege evaluation** (`privileges/`) is on the hot path — keep it free of I/O, side-effects, and unnecessary allocations.
+- **Remote indices** (`remote:index`) — the legacy evaluator leaves them to the remote cluster for search, field capabilities and resolve requests, and for any other request whose `IndicesRequest.supportsRemoteIndices()` is true, such as search templates and point in time. Other requests check such names as local names. Tests: `CrossClusterRemoteIndicesIntTests`.
 - **Security index schema changes** require migration logic for existing clusters; do not change field names or types without a migration path.
 - **New REST endpoints** under `/_plugins/_security/` must be registered in the appropriate handler class and protected with an authorization check.
 - **SPI changes** (`spi/`) are public API consumed by external plugins. Apply `@PublicApi`, `@InternalApi`, or `@ExperimentalApi` annotations and maintain backwards compatibility accordingly.
 - **Resource sharing** changes should be validated against the sample plugin in `sample-resource-plugin/`.
+- Types registered on the same resource index must be added to or removed from `protected_types` together; partial protection is rejected.
 - **FIPS compliance** — the build supports FIPS-140-3 mode (`gradle.properties`). Avoid cryptographic primitives that are not FIPS-approved.
+- **FLS and masking readers** — keep field metadata consistent with exposed accessors. Masked string doc values retain field presence;
+  excluded fields and masked vectors follow missing-field semantics. Recognize binary-backed k-NN fields by their existing
+  `knn_field` metadata attribute, as well as Lucene vector metadata.
 
 ## Commits
 
@@ -217,4 +227,4 @@ git push origin backport/my-fix-2.19
 
 Resolve any conflicts, then open a PR against the target branch referencing the original PR for reviewer context.
 
-For further guidance see [CONTRIBUTING.md](CONTRIBUTING.md) and [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md).
+For further guidance see [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md).
