@@ -19,10 +19,11 @@ package org.opensearch.security.auth;
  *       the request, the caller responds with 429 Too Many Requests rather
  *       than 401 or a challenge.</li>
  *   <li>The failure listeners of the throttled backend are not notified, and
- *       the request does not count against its IP address -- throttling is
+ *       its rejection does not count against the IP address -- throttling is
  *       not a credential failure and must not lock out legitimate clients
- *       during load spikes. A later backend that runs its check and fails
- *       still notifies its own failure listeners.</li>
+ *       during load spikes. Another backend that runs its check and fails
+ *       still notifies its own failure listeners, and the request is then
+ *       audited and counted against its IP address as a failed login.</li>
  * </ul>
  */
 public class AuthBackendThrottledException extends RuntimeException {

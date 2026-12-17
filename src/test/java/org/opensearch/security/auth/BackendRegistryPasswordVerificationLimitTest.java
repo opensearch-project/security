@@ -68,6 +68,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -329,13 +330,43 @@ public class BackendRegistryPasswordVerificationLimitTest {
         verify(challenging, never()).reRequestAuthentication(any(), any());
         verify(backendListener, never()).onAuthFailure(any(), any(), any());
         verify(secondListener, times(1)).onAuthFailure(any(), argThatUser("other"), any());
-        // The IP limiter allows 1 try, so any IP listener notification would block the address.
-        assertFalse("a capacity rejection must not block the client address", ipBlocked());
-        verify(auditLog, never()).logFailedLogin(any(), anyBoolean(), any(), any());
+        // The later domain ran its check and failed: a failed login, as without the throttle. The IP limiter allows 1 try.
+        assertTrue("the later domain's failure counts against the client address", ipBlocked());
+        verify(auditLog, times(1)).logFailedLogin(eq("other"), eq(false), any(), any());
+    }
+
+    @Test
+    public void throttledLoginThatAnEarlierDomainFailsIsAFailedLogin() throws Exception {
+        clusterSettings.applySettings(limit(1));
+        AuthenticationBackend first = secondBackend(false);
+        AuthFailureListener firstListener = mock(AuthFailureListener.class);
+        TreeSet<AuthDomain> domains = new TreeSet<>(
+            List.of(new AuthDomain(first, basicAuthenticator(), false, 0), new AuthDomain(backend, basicAuthenticator(), false, 1))
+        );
+        registry.onDynamicConfigModelChanged(
+            dynamicConfig(
+                domains,
+                Collections.emptySet(),
+                ImmutableMultimap.of(backend.getClass().getName(), backendListener, first.getClass().getName(), firstListener)
+            )
+        );
+
+        holdPermit("holder");
+        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        assertFalse(login(request));
+
+        // Only the throttled domain is left out, whatever its place in the chain.
+        assertEquals(429, request.status());
+        assertEquals("the internal check did not run", 0, checksOf("other"));
+        verify(firstListener, times(1)).onAuthFailure(any(), argThatUser("other"), any());
+        verify(backendListener, never()).onAuthFailure(any(), any(), any());
+        assertTrue("the earlier domain's failure counts against the client address", ipBlocked());
+        verify(auditLog, times(1)).logFailedLogin(eq("other"), eq(false), any(), any());
     }
 
     @Test
     public void repeatedThrottledLoginsThatALaterDomainFailsBlockTheUserOnThatDomainOnly() throws Exception {
+        useLenientIpLimiter();
         clusterSettings.applySettings(limit(1));
         AuthenticationBackend second = secondBackend(false);
         UserNameBasedRateLimiter secondUserLimiter = new UserNameBasedRateLimiter(
@@ -367,7 +398,8 @@ public class BackendRegistryPasswordVerificationLimitTest {
         assertEquals(List.of(429, 429, 429), statuses);
         assertEquals("the internal check never ran", 0, checksOf("other"));
         verify(backendListener, never()).onAuthFailure(any(), any(), any());
-        assertFalse("a capacity rejection must not block the client address", ipBlocked());
+        // The first two are failed logins of the later domain. The third runs no check besides the throttled one: not counted.
+        verify(auditLog, times(2)).logFailedLogin(eq("other"), eq(false), any(), any());
     }
 
     @Test
