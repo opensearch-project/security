@@ -11,19 +11,17 @@
 
 package org.opensearch.security.auth.http.saml;
 
-import java.io.IOException;
-import java.net.URL;
+import java.io.StringReader;
 import java.nio.file.Path;
 import java.security.PrivateKey;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.ServiceLoader;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import javax.xml.parsers.ParserConfigurationException;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Strings;
 import org.apache.commons.lang3.StringEscapeUtils;
 import org.apache.http.HttpStatus;
 import org.apache.logging.log4j.LogManager;
@@ -50,27 +48,25 @@ import org.opensearch.security.support.PemKeyReader;
 import org.opensearch.security.user.AuthCredentials;
 
 import com.nimbusds.jose.jwk.JWK;
-import com.onelogin.saml2.authn.AuthnRequest;
-import com.onelogin.saml2.logout.LogoutRequest;
-import com.onelogin.saml2.logout.LogoutRequestParams;
-import com.onelogin.saml2.settings.Saml2Settings;
-import com.onelogin.saml2.util.Constants;
-import com.onelogin.saml2.util.Util;
 import net.shibboleth.shared.component.ComponentInitializationException;
 import net.shibboleth.shared.component.DestructableComponent;
+import net.shibboleth.shared.xml.XMLParserException;
 import net.shibboleth.shared.xml.impl.BasicParserPool;
+import org.opensaml.core.config.ConfigurationProperties;
+import org.opensaml.core.config.ConfigurationService;
 import org.opensaml.core.config.InitializationException;
 import org.opensaml.core.config.InitializationService;
 import org.opensaml.core.config.Initializer;
+import org.opensaml.core.config.provider.PropertiesAdapter;
+import org.opensaml.core.xml.config.XMLObjectProviderRegistrySupport;
 import org.opensaml.saml.metadata.resolver.MetadataResolver;
 import org.opensaml.saml.metadata.resolver.impl.AbstractMetadataResolver;
 import org.opensaml.saml.metadata.resolver.impl.DOMMetadataResolver;
 import org.opensaml.security.config.GlobalNamedCurveRegistryInitializer;
 import org.opensaml.xmlsec.config.impl.DefaultSecurityConfigurationBootstrap;
 import org.opensaml.xmlsec.config.impl.XMLObjectProviderInitializer;
-import org.w3c.dom.Document;
+import org.opensaml.xmlsec.signature.support.SignatureConstants;
 import org.w3c.dom.Element;
-import org.xml.sax.SAXException;
 
 import static org.opensearch.security.OpenSearchSecurityPlugin.LEGACY_OPENDISTRO_PREFIX;
 import static org.opensearch.security.OpenSearchSecurityPlugin.PLUGINS_PREFIX;
@@ -112,7 +108,8 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
             rolesKey = settings.get("roles_key");
             subjectKey = settings.get("subject_key");
             kibanaRootUrl = settings.get("kibana_url");
-            spSignatureAlgorithm = settings.get("sp.signature_algorithm", Constants.RSA_SHA256);
+            spSignatureAlgorithm = settings.get("sp.signature_algorithm", SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256);
+            SamlRequests.requireSignatureAlgorithm(spSignatureAlgorithm);
             spSignaturePrivateKey = getSpSignaturePrivateKey(settings, configPath);
             useForceAuthn = settings.getAsBoolean("sp.forceAuthn", null);
 
@@ -202,9 +199,9 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
                 }
             }
 
-            final Saml2Settings saml2Settings = this.saml2SettingsProvider.getCached();
+            final SamlSettings samlSettings = this.saml2SettingsProvider.getCached();
             return Optional.of(
-                new SecurityResponse(HttpStatus.SC_UNAUTHORIZED, Map.of("WWW-Authenticate", getWwwAuthenticateHeader(saml2Settings)), "")
+                new SecurityResponse(HttpStatus.SC_UNAUTHORIZED, Map.of("WWW-Authenticate", getWwwAuthenticateHeader(samlSettings)), "")
             );
         } catch (Exception e) {
             if (e instanceof SecurityRequestChannelUnsupported) {
@@ -215,30 +212,24 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
         }
     }
 
-    private String getWwwAuthenticateHeader(Saml2Settings saml2Settings) throws Exception {
-        AuthnRequest authnRequest = this.buildAuthnRequest(saml2Settings);
+    private String getWwwAuthenticateHeader(SamlSettings samlSettings) throws Exception {
+        SamlRequests.AuthnRequestRedirect authnRequest = new SamlRequests(samlSettings, this.spSignatureAlgorithm).authnRequest(
+            this.isForceAuthn(samlSettings)
+        );
 
         return "X-Security-IdP realm=\"OpenSearch Security\" location=\""
-            + StringEscapeUtils.escapeJava(
-                getSamlRequestRedirectBindingLocation(IdpEndpointType.SSO, saml2Settings, authnRequest.getEncodedAuthnRequest(true))
-            )
+            + StringEscapeUtils.escapeJava(authnRequest.location())
             + "\" requestId=\""
-            + StringEscapeUtils.escapeJava(authnRequest.getId())
+            + StringEscapeUtils.escapeJava(authnRequest.id())
             + "\"";
     }
 
-    private AuthnRequest buildAuthnRequest(Saml2Settings saml2Settings) {
-        boolean forceAuthn = false;
-
+    private boolean isForceAuthn(SamlSettings samlSettings) {
         if (this.useForceAuthn != null) {
-            forceAuthn = this.useForceAuthn.booleanValue();
-        } else {
-            if (!this.isSingleLogoutAvailable(saml2Settings)) {
-                forceAuthn = true;
-            }
+            return this.useForceAuthn.booleanValue();
         }
-
-        return new AuthnRequest(saml2Settings, forceAuthn, false, true);
+        // Without single logout the IdP session outlives the logout, so the next login must ask for the password again
+        return samlSettings.idpSingleLogoutServiceUrl() == null;
     }
 
     private PrivateKey getSpSignaturePrivateKey(Settings settings, Path configPath) throws Exception {
@@ -259,18 +250,6 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
         } catch (Exception e) {
             throw new Exception("Invalid value for sp.signature_private_key", e);
         }
-    }
-
-    private URL getIdpUrl(IdpEndpointType endpointType, Saml2Settings saml2Settings) {
-        if (endpointType == IdpEndpointType.SSO) {
-            return saml2Settings.getIdpSingleSignOnServiceUrl();
-        } else {
-            return saml2Settings.getIdpSingleLogoutServiceUrl();
-        }
-    }
-
-    private boolean isSingleLogoutAvailable(Saml2Settings saml2Settings) {
-        return saml2Settings.getIdpSingleLogoutServiceUrl() != null;
     }
 
     @Override
@@ -310,10 +289,7 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
     private static void initializeOpenSAMLConfiguration() throws InitializationException {
         log.info("Initializing OpenSAML using the Java Services API");
 
-        System.setProperty(
-            DefaultSecurityConfigurationBootstrap.CONFIG_PROPERTY_ECDH_DEFAULT_KDF,
-            DefaultSecurityConfigurationBootstrap.PBKDF2
-        );
+        ConfigurationService.setDefaultConfigurationPropertiesSource(HTTPSamlAuthenticator::openSamlConfigurationProperties);
         final ServiceLoader<Initializer> serviceLoader = ServiceLoader.load(Initializer.class);
         for (Initializer initializer : serviceLoader) {
             if (initializer instanceof GlobalNamedCurveRegistryInitializer) {
@@ -327,6 +303,20 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
                 initializer.init();
             }
         }
+    }
+
+    /**
+     * The configuration properties OpenSAML reads, for example while it builds its default security configuration. They are
+     * the system properties, except that ECDH key agreement derives keys with PBKDF2: OpenSAML's default, ConcatKDF, needs
+     * bcprov, which is not shipped next to BC FIPS. Setting the value here keeps it out of the JVM-wide system properties.
+     */
+    private static ConfigurationProperties openSamlConfigurationProperties() {
+        Properties properties = new Properties(System.getProperties());
+        properties.setProperty(
+            DefaultSecurityConfigurationBootstrap.CONFIG_PROPERTY_ECDH_DEFAULT_KDF,
+            DefaultSecurityConfigurationBootstrap.PBKDF2
+        );
+        return new PropertiesAdapter(properties);
     }
 
     private MetadataResolver createMetadataResolver(final Settings settings, final Path configPath) throws Exception {
@@ -391,9 +381,9 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
                 return null;
             }
 
-            Saml2Settings saml2Settings = this.saml2SettingsProvider.getCached();
+            SamlSettings samlSettings = this.saml2SettingsProvider.getCached();
 
-            if (!isSingleLogoutAvailable(saml2Settings)) {
+            if (samlSettings.idpSingleLogoutServiceUrl() == null) {
                 return null;
             }
 
@@ -402,9 +392,7 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
             String nameIdFormat = SamlNameIdFormat.getByShortName(authCredentials.getAttributes().get("attr.jwt.saml_nif")).getUri();
             String sessionIndex = authCredentials.getAttributes().get("attr.jwt.saml_si");
 
-            LogoutRequest logoutRequest = new LogoutRequest(saml2Settings, new LogoutRequestParams(sessionIndex, nameId, nameIdFormat));
-
-            return getSamlRequestRedirectBindingLocation(IdpEndpointType.SLO, saml2Settings, logoutRequest.getEncodedLogoutRequest(true));
+            return new SamlRequests(samlSettings, this.spSignatureAlgorithm).logoutRequestLocation(nameId, nameIdFormat, sessionIndex);
 
         } catch (Exception e) {
             log.error("Error while creating logout URL. Logout will be not available", e);
@@ -417,46 +405,9 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
         threadContext.putTransient(ConfigConstants.SSO_LOGOUT_URL, buildLogoutUrl(authCredentials));
     }
 
-    private String getSamlRequestRedirectBindingLocation(IdpEndpointType idpEndpointType, Saml2Settings saml2Settings, String samlRequest)
-        throws Exception {
-
-        URL idpUrl = getIdpUrl(idpEndpointType, saml2Settings);
-
-        if (Strings.isNullOrEmpty(idpUrl.getQuery())) {
-            return getIdpUrl(idpEndpointType, saml2Settings) + "?" + this.getSamlRequestQueryString(samlRequest);
-        } else {
-            return getIdpUrl(idpEndpointType, saml2Settings) + "&" + this.getSamlRequestQueryString(samlRequest);
-        }
-
-    }
-
-    private String getSamlRequestQueryString(String samlRequest) throws Exception {
-
-        if (this.spSignaturePrivateKey == null) {
-            return "SAMLRequest=" + Util.urlEncoder(samlRequest);
-        }
-
-        String queryString = "SAMLRequest=" + Util.urlEncoder(samlRequest) + "&SigAlg=" + Util.urlEncoder(this.spSignatureAlgorithm);
-
-        String signature = getSamlRequestQueryStringSignature(queryString);
-
-        queryString += "&Signature=" + Util.urlEncoder(signature);
-
-        return queryString;
-    }
-
-    private String getSamlRequestQueryStringSignature(String samlRequestQueryString) throws Exception {
+    private static Element getMetadataDOM(final String xmlString) throws XMLParserException {
         try {
-            return Util.base64encoder(Util.sign(samlRequestQueryString, this.spSignaturePrivateKey, this.spSignatureAlgorithm));
-        } catch (Exception e) {
-            throw new Exception("Error while signing SAML request", e);
-        }
-    }
-
-    private static Element getMetadataDOM(final String xmlString) throws IOException, SAXException, ParserConfigurationException {
-        try {
-            Document doc = Util.loadXML(xmlString.trim());
-            return doc.getDocumentElement();
+            return XMLObjectProviderRegistrySupport.getParserPool().parse(new StringReader(xmlString.trim())).getDocumentElement();
         } catch (Exception e) {
             log.error("Error while parsing SAML Metadata Body {}", xmlString, e);
             throw e;
@@ -490,10 +441,5 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
             };
         }
 
-    }
-
-    private enum IdpEndpointType {
-        SSO,
-        SLO
     }
 }

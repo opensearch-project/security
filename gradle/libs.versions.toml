@@ -1,7 +1,6 @@
 [versions]
 open_saml           = "5.3.0"
 open_saml_shib      = "9.3.0"
-one_login_saml      = "2.9.0"
 dropwizard_metrics  = "4.2.40"
 jjwt                = "0.13.0"
 lz4_java            = "1.16.0"
@@ -13,8 +12,6 @@ spring_framework    = "7.1.0"
 
 [libraries]
 #OneLogin saml
-onelogin-java-saml = { group = "com.onelogin", name = "java-saml", version.ref = "one_login_saml" }
-onelogin-java-saml-core = { group = "com.onelogin", name = "java-saml-core", version.ref = "one_login_saml" }
 #OpenSAML
 opensaml-core-api = { group = "org.opensaml", name = "opensaml-core-api", version.ref = "open_saml" }
 opensaml-core-impl = { group = "org.opensaml", name = "opensaml-core-impl", version.ref = "open_saml" }
@@ -54,7 +51,6 @@ springframework-core = { group = "org.springframework", name = "spring-core", ve
 springframework-beans = { group = "org.springframework", name = "spring-beans", version.ref = "spring_framework" }
 
 [bundles]
-onelogin-saml = ["onelogin-java-saml", "onelogin-java-saml-core"]
 opensaml = [
     "opensaml-core-api",
     "opensaml-core-impl",
