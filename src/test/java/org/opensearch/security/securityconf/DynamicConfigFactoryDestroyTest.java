@@ -8,6 +8,7 @@
 
 package org.opensearch.security.securityconf;
 
+import java.lang.ref.WeakReference;
 import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -58,12 +59,14 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 
 /**
@@ -154,10 +157,12 @@ public class DynamicConfigFactoryDestroyTest {
     /** Records how many components were already destroyed when subscribers learn about a new model. */
     public static class ModelSubscriber {
         final List<Long> destroyedWhenNotified = new CopyOnWriteArrayList<>();
+        volatile DynamicConfigModel current;
 
         @Subscribe
         public void onDynamicConfigModelChanged(final DynamicConfigModel dcm) {
             destroyedWhenNotified.add(CREATED.stream().filter(c -> c.destroyCount > 0).count());
+            current = dcm;
         }
     }
 
@@ -301,6 +306,26 @@ public class DynamicConfigFactoryDestroyTest {
         assertThat("each replaced model is destroyed once", destroyCounts(createdByLoad(1)), everyItem(equalTo(1)));
         assertThat(destroyCounts(createdByLoad(2)), everyItem(equalTo(1)));
         assertThat(destroyCounts(createdByLoad(3)), everyItem(equalTo(0)));
+    }
+
+    @Test
+    public void previousModelCanBeGarbageCollectedAfterTheDelayedDestroy() throws Exception {
+        final ModelSubscriber subscriber = new ModelSubscriber();
+        factory.registerDCFListener(subscriber);
+        factory.onChange(CONFIG_LOADED);
+        final WeakReference<DynamicConfigModel> previous = new WeakReference<>(subscriber.current);
+
+        factory.onChange(ROLES_RELOADED);
+        runScheduledDestroys();
+        // The mocked thread pool keeps the arguments of its calls, including the scheduled task; a real one drops the task once it ran
+        reset(threadPool);
+        for (int i = 0; i < 50 && previous.get() != null; i++) {
+            System.gc();
+            Thread.sleep(20);
+        }
+
+        // Nothing else keeps the previous configuration, so its memory (for example parsed SAML metadata) is freed
+        assertThat(previous.get(), nullValue());
     }
 
     @Test
