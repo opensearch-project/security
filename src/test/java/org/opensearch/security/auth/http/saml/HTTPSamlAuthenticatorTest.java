@@ -956,6 +956,30 @@ public class HTTPSamlAuthenticatorTest {
         assertNoNewMetadataResolverTimer(timersBefore, "refresh timer still running after a failed constructor");
     }
 
+    @Test
+    public void constructorFailureKeepsTheOriginalCauseWhenCleanupFails() {
+        final Settings settings = Settings.builder()
+            .put(IDP_METADATA_URL, mockSamlIdpServer.getMetadataUri())
+            .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
+            .put("kibana_url", "http://wherever")
+            .put("path.home", ".")
+            .build();
+
+        // No exchange_key: the constructor fails and calls destroy(), which fails here too
+        final RuntimeException thrown = Assert.assertThrows(RuntimeException.class, () -> new HTTPSamlAuthenticator(settings, null) {
+            @Override
+            public void destroy() {
+                super.destroy();
+                throw new IllegalStateException("cleanup failed");
+            }
+        });
+
+        final Throwable cause = thrown.getCause();
+        assertThat(cause, Matchers.not(Matchers.instanceOf(IllegalStateException.class)));
+        assertThat(cause.getSuppressed(), Matchers.arrayWithSize(1));
+        assertThat(cause.getSuppressed()[0].getMessage(), is("cleanup failed"));
+    }
+
     private static void assertDestroyStopsTheRefreshTimer(final Settings.Builder idpSettings) throws Exception {
         final Set<Thread> timersBefore = metadataResolverTimers();
         final HTTPSamlAuthenticator samlAuthenticator = new HTTPSamlAuthenticator(

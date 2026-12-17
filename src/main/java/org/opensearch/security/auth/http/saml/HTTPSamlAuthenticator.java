@@ -154,7 +154,12 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
         } catch (Exception e) {
             log.error("Error creating HTTPSamlAuthenticator. SAML authentication will not work", e);
             // The metadata resolver may already be running, and this authenticator will never be destroyed otherwise
-            destroy();
+            try {
+                destroy();
+            } catch (Exception cleanupFailure) {
+                // Keep the original failure as the cause
+                e.addSuppressed(cleanupFailure);
+            }
             throw new RuntimeException(e);
         }
     }

@@ -157,6 +157,8 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
     SecurityDynamicConfiguration<?> config;
     private final AtomicReference<DynamicConfigModel> currentDynamicConfigModel = new AtomicReference<>();
 
+    // Logins that already picked the previous auth domains can keep using their LDAP pools and SAML resolvers until then.
+    // Normal logins take milliseconds, so only a login stuck on a very slow LDAP server is cut off.
     @VisibleForTesting
     static final TimeValue DESTROY_REPLACED_MODEL_DELAY = TimeValue.timeValueSeconds(30);
 
