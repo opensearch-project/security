@@ -23,6 +23,8 @@ import org.junit.Test;
 import org.opensearch.Version;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.OriginalIndices;
+import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsRequest;
+import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.IndicesOptions;
@@ -43,11 +45,15 @@ import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.index.query.QueryShardContext;
+import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.index.shard.IndexShard;
+import org.opensearch.indices.IndicesService;
 import org.opensearch.indices.TermsLookup;
+import org.opensearch.search.SearchModule;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.internal.SearchContext;
 import org.opensearch.search.startree.StarTreeQueryContext;
+import org.opensearch.security.privileges.DocumentAllowList;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.dlsfls.DlsFlsBaseContext;
 import org.opensearch.security.privileges.dlsfls.DlsFlsLegacyHeaders;
@@ -65,16 +71,19 @@ import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.Client;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 public class DlsFlsValveImplTest {
@@ -154,7 +163,10 @@ public class DlsFlsValveImplTest {
         PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
         OptionallyResolvedIndices resolved = mock(OptionallyResolvedIndices.class);
         when(context.getAction()).thenReturn("indices:data/read/search[phase/query]");
-        when(context.getRequest()).thenReturn(new SearchRequest());
+        SearchRequest request = new SearchRequest();
+        // The search request to which the filter-level DLS query was added
+        DlsFilterLevelActionHandler.rememberFilterLevelDlsRequest(threadContext, request);
+        when(context.getRequest()).thenReturn(request);
         when(context.getResolvedIndices()).thenReturn(resolved);
 
         DocumentPrivileges documentPrivileges = mock(DocumentPrivileges.class);
@@ -178,6 +190,7 @@ public class DlsFlsValveImplTest {
             Settings.EMPTY,
             mock(Client.class),
             clusterService,
+            () -> null,
             NamedXContentRegistry.EMPTY,
             threadPool,
             baseContext,
@@ -562,6 +575,11 @@ public class DlsFlsValveImplTest {
         OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting = mock(OpensearchDynamicSetting.class);
         when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(false);
         Client nodeClient = mock(Client.class);
+        IndicesService indicesService = mock(IndicesService.class);
+        if (dlsQuery instanceof TermsQueryBuilder termsQuery && termsQuery.termsLookup() != null) {
+            DlsLookupTestSupport.stubRewriteContext(indicesService, nodeClient);
+            DlsLookupTestSupport.stubLookupResponses(nodeClient, threadContext, termsQuery.termsLookup().query() != null);
+        }
         @SuppressWarnings("unchecked")
         ActionListener<Object> listener = mock(ActionListener.class);
         doAnswer(invocation -> {
@@ -578,6 +596,7 @@ public class DlsFlsValveImplTest {
             nodeSettings,
             nodeClient,
             clusterService,
+            () -> indicesService,
             NamedXContentRegistry.EMPTY,
             threadPool,
             baseContext,
@@ -650,6 +669,7 @@ public class DlsFlsValveImplTest {
             Settings.EMPTY,
             mock(Client.class),
             clusterService,
+            () -> null,
             NamedXContentRegistry.EMPTY,
             threadPool,
             baseContext,
@@ -675,5 +695,231 @@ public class DlsFlsValveImplTest {
             }
             return null;
         }).when(hybridQuery).visit(any(QueryBuilderVisitor.class));
+    }
+
+    @Test
+    public void filterLevelDlsMarkerIsOnlyCoveredForSearchActions() {
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/search"), is(true));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/search[phase/query]"), is(true));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:admin/shards/search_shards"), is(true));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/get"), is(false));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/get[s]"), is(false));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/mget[shard][s]"), is(false));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls("indices:data/read/mtv[shard]"), is(false));
+        assertThat(DlsFlsBaseContext.isCoveredByFilterLevelDls(null), is(false));
+    }
+
+    private static final class ValveFixture {
+        final ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        final Client nodeClient = mock(Client.class);
+        final PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+        final DlsFlsValveImpl valve;
+        final ActionListener<Object> listener;
+        final QueryBuilder dlsQuery = QueryBuilders.termQuery("tenant", "allowed");
+
+        ValveFixture(String action, ActionRequest request, String index) throws Exception {
+            this(action, request, index, true, false);
+        }
+
+        @SuppressWarnings("unchecked")
+        ValveFixture(String action, ActionRequest request, String index, boolean hasDlsRestrictions, boolean hasFlsRestrictions)
+            throws Exception {
+            ThreadPool threadPool = mock(ThreadPool.class);
+            when(threadPool.getThreadContext()).thenReturn(threadContext);
+            threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("test-user"));
+
+            ResolvedIndices resolved = ResolvedIndices.of(index);
+            ClusterState clusterState = mock(ClusterState.class);
+            when(clusterState.metadata()).thenReturn(Metadata.builder().build());
+            DiscoveryNodes nodes = mock(DiscoveryNodes.class);
+            when(nodes.getMinNodeVersion()).thenReturn(Version.CURRENT);
+            when(clusterState.nodes()).thenReturn(nodes);
+            ClusterService clusterService = mock(ClusterService.class);
+            when(clusterService.state()).thenReturn(clusterState);
+
+            when(context.getAction()).thenReturn(action);
+            when(context.getRequest()).thenReturn(request);
+            when(context.getResolvedIndices()).thenReturn(resolved);
+            when(context.clusterState()).thenReturn(clusterState);
+
+            DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
+            when(rule.getQueryBuilder()).thenReturn(dlsQuery);
+            DocumentPrivileges documentPrivileges = mock(DocumentPrivileges.class);
+            when(documentPrivileges.isUnrestricted(context, resolved)).thenReturn(!hasDlsRestrictions);
+            when(documentPrivileges.getRestrictions(eq(context), any())).thenReturn(
+                new IndexToRuleMap<>(ImmutableMap.of(index, new DlsRestriction(List.of(rule))))
+            );
+            FieldPrivileges fieldPrivileges = mock(FieldPrivileges.class);
+            when(fieldPrivileges.isUnrestricted(context, resolved)).thenReturn(!hasFlsRestrictions);
+            FieldMasking fieldMasking = mock(FieldMasking.class);
+            when(fieldMasking.isUnrestricted(context, resolved)).thenReturn(true);
+            DlsFlsProcessedConfig config = mock(DlsFlsProcessedConfig.class);
+            when(config.getDocumentPrivileges()).thenReturn(documentPrivileges);
+            when(config.getFieldPrivileges()).thenReturn(fieldPrivileges);
+            when(config.getFieldMasking()).thenReturn(fieldMasking);
+            DlsFlsBaseContext baseContext = mock(DlsFlsBaseContext.class);
+            when(baseContext.config()).thenReturn(config);
+
+            OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting = mock(OpensearchDynamicSetting.class);
+            when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(false);
+            this.listener = mock(ActionListener.class);
+            this.valve = new DlsFlsValveImpl(
+                Settings.EMPTY,
+                nodeClient,
+                clusterService,
+                () -> null,
+                NamedXContentRegistry.EMPTY,
+                threadPool,
+                baseContext,
+                mock(AdminDNs.class),
+                mock(ResourcePluginInfo.class),
+                resourceSharingEnabledSetting
+            );
+        }
+    }
+
+    @Test
+    public void searchIssuedBySearchWithFilterLevelDlsGetsDlsQuery() throws Exception {
+        SearchRequest request = new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(QueryBuilders.matchAllQuery()));
+        ValveFixture fixture = new ValveFixture("indices:data/read/search", request, "index");
+        fixture.threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE, "true");
+        // The search request to which the filter-level DLS query was added is another request
+        DlsFilterLevelActionHandler.rememberFilterLevelDlsRequest(fixture.threadContext, new SearchRequest("other"));
+
+        assertThat(fixture.valve.invoke(fixture.context, fixture.listener), is(true));
+
+        verify(fixture.listener, never()).onFailure(any());
+        verifyNoInteractions(fixture.nodeClient);
+        BoolQueryBuilder query = (BoolQueryBuilder) request.source().query();
+        assertThat(query.should(), contains(fixture.dlsQuery));
+        assertThat(query.must(), contains(QueryBuilders.matchAllQuery()));
+    }
+
+    @Test
+    public void getRequestIgnoresFilterLevelDlsMarker() throws Exception {
+        GetRequest request = new GetRequest("index", "1").realtime(true);
+        ValveFixture fixture = new ValveFixture("indices:data/read/get", request, "index");
+        fixture.threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE, "true");
+
+        assertThat(fixture.valve.invoke(fixture.context, fixture.listener), is(true));
+
+        // The marker belongs to the search which issued the request; DLS is evaluated for the request on its own
+        assertThat(request.realtime(), is(false));
+        verifyNoInteractions(fixture.nodeClient);
+    }
+
+    @Test
+    public void lookupDocumentOfDlsRuleSkipsDlsHandling() throws Exception {
+        GetRequest request = new GetRequest("lookup", "alice").realtime(true);
+        ValveFixture fixture = new ValveFixture("indices:data/read/get", request, "lookup");
+        DocumentAllowList allowList = new DocumentAllowList();
+        allowList.add("lookup", "alice");
+        allowList.applyTo(fixture.threadContext);
+
+        assertThat(fixture.valve.invoke(fixture.context, fixture.listener), is(true));
+
+        // The shard reader lifts DLS and FLS for this request, so nothing else is applied
+        assertThat(request.realtime(), is(true));
+        verifyNoInteractions(fixture.nodeClient);
+    }
+
+    @Test
+    public void otherDocumentOfLookupIndexIsNotSkipped() throws Exception {
+        GetRequest request = new GetRequest("lookup", "bob").realtime(true);
+        ValveFixture fixture = new ValveFixture("indices:data/read/get", request, "lookup");
+        DocumentAllowList allowList = new DocumentAllowList();
+        allowList.add("lookup", "alice");
+        allowList.applyTo(fixture.threadContext);
+
+        assertThat(fixture.valve.invoke(fixture.context, fixture.listener), is(true));
+
+        assertThat(request.realtime(), is(false));
+    }
+
+    @Test
+    public void searchIssuedBySearchWithoutDlsRestrictionsIsLeftAlone() throws Exception {
+        SearchRequest request = new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(QueryBuilders.matchAllQuery()));
+        QueryBuilder query = request.source().query();
+        // Only FLS is restricted
+        ValveFixture fixture = new ValveFixture("indices:data/read/search", request, "index", false, true);
+        fixture.threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE, "true");
+        DlsFilterLevelActionHandler.rememberFilterLevelDlsRequest(fixture.threadContext, new SearchRequest("other"));
+
+        assertThat(fixture.valve.invoke(fixture.context, fixture.listener), is(true));
+
+        assertThat(request.source().query(), sameInstance(query));
+        verifyNoInteractions(fixture.nodeClient);
+    }
+
+    @Test
+    public void clusterSearchShardsRequestUnderMarkerIsLeftAlone() throws Exception {
+        ClusterSearchShardsRequest request = new ClusterSearchShardsRequest("index");
+        ValveFixture fixture = new ValveFixture("indices:admin/shards/search_shards", request, "index");
+        fixture.threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE, "true");
+
+        assertThat(fixture.valve.invoke(fixture.context, fixture.listener), is(true));
+
+        verify(fixture.listener, never()).onFailure(any());
+        verifyNoInteractions(fixture.nodeClient);
+    }
+
+    @Test
+    public void getRequestIgnoresHybridQueryMarker() throws Exception {
+        GetRequest request = new GetRequest("index", "1").realtime(true);
+        ValveFixture fixture = new ValveFixture("indices:data/read/get", request, "index");
+        fixture.threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED, "true");
+
+        assertThat(fixture.valve.invoke(fixture.context, fixture.listener), is(true));
+
+        assertThat(request.realtime(), is(false));
+        verifyNoInteractions(fixture.nodeClient);
+    }
+
+    @Test
+    public void internalSearchOnResourceIndexGetsFilterLevelDls() throws Exception {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        // No user in the thread context: a system request
+        threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, new User("alice"));
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(threadContext);
+        SearchRequest request = new SearchRequest("resource-index").source(
+            SearchSourceBuilder.searchSource().query(QueryBuilders.matchAllQuery())
+        );
+        ClusterState clusterState = mock(ClusterState.class);
+        when(clusterState.metadata()).thenReturn(Metadata.builder().build());
+        ClusterService clusterService = mock(ClusterService.class);
+        when(clusterService.state()).thenReturn(clusterState);
+        PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+        when(context.getAction()).thenReturn("indices:data/read/search");
+        when(context.getRequest()).thenReturn(request);
+        when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("resource-index"));
+        when(context.clusterState()).thenReturn(clusterState);
+        ResourcePluginInfo resourcePluginInfo = mock(ResourcePluginInfo.class);
+        when(resourcePluginInfo.getResourceIndicesForProtectedTypes()).thenReturn(java.util.Set.of("resource-index"));
+        @SuppressWarnings("unchecked")
+        OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting = mock(OpensearchDynamicSetting.class);
+        when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(true);
+        Client nodeClient = mock(Client.class);
+        DlsFlsValveImpl valve = new DlsFlsValveImpl(
+            Settings.EMPTY,
+            nodeClient,
+            clusterService,
+            () -> null,
+            new NamedXContentRegistry(new SearchModule(Settings.EMPTY, List.of()).getNamedXContents()),
+            threadPool,
+            mock(DlsFlsBaseContext.class),
+            mock(AdminDNs.class),
+            resourcePluginInfo,
+            resourceSharingEnabledSetting
+        );
+        @SuppressWarnings("unchecked")
+        ActionListener<Object> listener = mock(ActionListener.class);
+
+        assertThat(valve.invoke(context, listener), is(false));
+
+        verify(listener, never()).onFailure(any());
+        verify(nodeClient).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+        BoolQueryBuilder query = (BoolQueryBuilder) request.source().query();
+        assertThat(query.must(), contains(QueryBuilders.matchAllQuery()));
     }
 }

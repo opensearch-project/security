@@ -26,9 +26,12 @@ import org.apache.lucene.search.ConstantScoreQuery;
 import org.apache.lucene.search.Query;
 
 import org.opensearch.OpenSearchException;
+import org.opensearch.cluster.metadata.IndexAbstraction;
 import org.opensearch.cluster.metadata.IndexMetadata;
+import org.opensearch.cluster.metadata.Metadata;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.core.index.Index;
 import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.index.IndexService;
 import org.opensearch.index.mapper.SeqNoFieldMapper;
@@ -111,6 +114,27 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
         this.dlsFlsBaseContext = dlsFlsBaseContext;
     }
 
+    /**
+     * Returns true if the given name, which is the index of a GET request, denotes the index of this wrapper. The name is
+     * the one from the terms lookup of the DLS rule, so it can be an alias of the index.
+     */
+    private boolean isIndexOfLookupRequest(String requestIndex) {
+        return isIndexOfRequest(requestIndex, index, clusterService.state().metadata());
+    }
+
+    static boolean isIndexOfRequest(String requestIndex, Index index, Metadata metadata) {
+        if (requestIndex == null) {
+            return false;
+        }
+        if (requestIndex.equals(index.getName())) {
+            return true;
+        }
+        IndexAbstraction abstraction = metadata.getIndicesLookup().get(requestIndex);
+        return abstraction != null
+            && abstraction.getType() == IndexAbstraction.Type.ALIAS
+            && abstraction.getIndices().stream().anyMatch(indexMetadata -> indexMetadata.getIndex().equals(index));
+    }
+
     @SuppressWarnings("unchecked")
     @Override
     protected DirectoryReader dlsFlsWrap(final DirectoryReader reader, boolean isAdmin) throws IOException {
@@ -142,7 +166,15 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
             DlsFlsProcessedConfig config = this.dlsFlsProcessedConfigSupplier.get();
             DlsRestriction dlsRestriction;
 
-            if (!this.dlsFlsBaseContext.isDlsDoneOnFilterLevel()) {
+            // The GET of a terms lookup document of a DLS rule of the user. The index is set by SecurityRequestHandler
+            // only for a GET that is covered by an exact entry of the document allow list.
+            boolean isLookupOfDlsRule = isIndexOfLookupRequest(
+                threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_DOC_ALLOWLIST_TRANSIENT)
+            );
+
+            String action = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ACTION_NAME);
+
+            if (!this.dlsFlsBaseContext.isDlsDoneOnFilterLevelFor(action) && !isLookupOfDlsRule) {
                 dlsRestriction = config.getDocumentPrivileges().getRestriction(privilegesEvaluationContext, index.getName());
             } else {
                 dlsRestriction = DlsRestriction.NONE;
@@ -175,8 +207,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 }
 
                 // A lookup document grants access only to its internal GET, not to searches of the same index.
-                if ((documentAllowList.isAllowed(index.getName(), DocumentAllowList.ANY_DOCUMENT_ID)
-                    || index.getName().equals(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_DOC_ALLOWLIST_TRANSIENT)))
+                if ((documentAllowList.isAllowed(index.getName(), DocumentAllowList.ANY_DOCUMENT_ID) || isLookupOfDlsRule)
                     && (!flsRule.isAllowAll() || !fmRule.isAllowAll())) {
                     log.debug("Lifting FLS/FM for {} due to present document allowlist", index.getName());
                     flsRule = FieldPrivileges.FlsRule.ALLOW_ALL;

@@ -25,42 +25,52 @@ import org.junit.Test;
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsRequest;
+import org.opensearch.action.get.GetAction;
 import org.opensearch.action.get.GetRequest;
+import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.get.MultiGetRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
+import org.opensearch.action.termvectors.TermVectorsRequest;
 import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.ResolvedIndices;
+import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.tasks.TaskId;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.index.query.TermsQueryBuilder;
+import org.opensearch.indices.IndicesService;
 import org.opensearch.indices.TermsLookup;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.suggest.SuggestBuilder;
 import org.opensearch.search.suggest.term.TermSuggestionBuilder;
-import org.opensearch.security.privileges.DocumentAllowList;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
 import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
+import org.opensearch.security.queries.QueryBuilderTraverser;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.tasks.Task;
 import org.opensearch.transport.client.Client;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -1088,7 +1098,8 @@ public class DlsFilterLevelActionHandlerTest {
         when(context.getResolvedIndices()).thenReturn(resolved);
         when(clusterService.state()).thenReturn(mock(ClusterState.class));
         when(restrictions.getIndexMap()).thenAnswer(invocation -> {
-            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is("true"));
+            // The marker belongs to the search that is sent after the filter is built and its lookups are resolved
+            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
             return ImmutableMap.of();
         });
 
@@ -1389,15 +1400,32 @@ public class DlsFilterLevelActionHandlerTest {
             ClusterService clusterService = mock(ClusterService.class);
             when(clusterService.state()).thenReturn(mock(ClusterState.class));
             Client client = mock(Client.class);
+            IndicesService indicesService = mock(IndicesService.class);
+            DlsLookupTestSupport.stubRewriteContext(indicesService, client);
+            DlsLookupTestSupport.stubLookupResponses(client, threadContext, queryLookup);
+            AtomicReference<QueryBuilder> dlsFilter = new AtomicReference<>();
+            when(hybrid.filter(any(QueryBuilder.class))).thenAnswer(invocation -> {
+                dlsFilter.set(invocation.getArgument(0));
+                for (int i = 0; i < branches.length; i++) {
+                    branches[i] = branches[i].filter(invocation.getArgument(0));
+                }
+                return hybrid;
+            });
             AtomicReference<ActionListener<SearchResponse>> callback = new AtomicReference<>();
             AtomicReference<Supplier<ThreadContext.StoredContext>> childContext = new AtomicReference<>();
             doAnswer(invocation -> {
                 assertThat(request.source().query(), sameInstance(hybrid));
                 assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is("true"));
                 assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED), is((String) null));
-                DocumentAllowList allowlist = DocumentAllowList.get(threadContext);
-                assertThat(allowlist.isAllowed("lookup", queryLookup ? DocumentAllowList.ANY_DOCUMENT_ID : "alice"), is(true));
-                assertThat(allowlist.isAllowed("unrelated", "alice"), is(false));
+                // The lookups of the DLS rule are resolved, and the document allow list is not applied to the search
+                assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DOC_ALLOWLIST_HEADER), is((String) null));
+                assertThat(
+                    QueryBuilderTraverser.findAll(
+                        dlsFilter.get(),
+                        q -> q instanceof TermsQueryBuilder terms && terms.termsLookup() != null
+                    ),
+                    is(java.util.Set.of())
+                );
                 callback.set(invocation.getArgument(1));
                 childContext.set(threadContext.newRestorableContext(false));
                 return null;
@@ -1432,7 +1460,7 @@ public class DlsFilterLevelActionHandlerTest {
                 listener,
                 client,
                 clusterService,
-                null,
+                indicesService,
                 threadContext,
                 DlsFilterLevelActionHandler.QueryHandling.HYBRID_FILTER_LEVEL
             );
@@ -1511,9 +1539,12 @@ public class DlsFilterLevelActionHandlerTest {
     private static void assertDlsMarkerPreventsReentry(String header) {
         ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
         threadContext.putHeader(header, "true");
+        PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+        when(context.getAction()).thenReturn("indices:data/read/search");
+        when(context.getRequest()).thenReturn(new SearchRequest("index"));
 
         boolean result = DlsFilterLevelActionHandler.handle(
-            null,
+            context,
             null,
             null,
             null,
@@ -1524,5 +1555,438 @@ public class DlsFilterLevelActionHandlerTest {
         );
 
         assertThat(result, is(true));
+    }
+
+    private static IndexToRuleMap<DlsRestriction> restrictionsWithLookup() {
+        DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
+        when(rule.getQueryBuilder()).thenReturn(QueryBuilders.termsLookupQuery("tenant", new TermsLookup("lookup", "alice", "tenants")));
+        return new IndexToRuleMap<>(ImmutableMap.of("index", new DlsRestriction(List.of(rule))));
+    }
+
+    private static PrivilegesEvaluationContext searchContext(SearchRequest request) {
+        PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+        when(context.getAction()).thenReturn("indices:data/read/search");
+        when(context.getRequest()).thenReturn(request);
+        when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+        return context;
+    }
+
+    @Test
+    public void doesNotSendSearchWhenLookupOfDlsRuleFails() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+            threadContext.putHeader("caller", "original");
+            SearchRequest request = new SearchRequest("index").source(
+                SearchSourceBuilder.searchSource().query(QueryBuilders.matchAllQuery())
+            );
+            ClusterService clusterService = mock(ClusterService.class);
+            when(clusterService.state()).thenReturn(mock(ClusterState.class));
+            Client client = mock(Client.class);
+            IndicesService indicesService = mock(IndicesService.class);
+            RuntimeException failure = new RuntimeException("lookup failed");
+            DlsLookupTestSupport.stubRewriteContext(indicesService, client);
+            DlsLookupTestSupport.stubLookupResponses(client, threadContext, false, failure);
+            AtomicReference<Exception> received = new AtomicReference<>();
+            ActionListener<Object> listener = ActionListener.wrap(
+                response -> { throw new AssertionError("unexpected response"); },
+                error -> {
+                    assertThat(threadContext.getHeader("caller"), is("original"));
+                    assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DOC_ALLOWLIST_HEADER), is((String) null));
+                    received.set(error);
+                }
+            );
+
+            boolean result = DlsFilterLevelActionHandler.handle(
+                searchContext(request),
+                restrictionsWithLookup(),
+                listener,
+                client,
+                clusterService,
+                indicesService,
+                threadContext,
+                DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+            );
+
+            assertThat(result, is(false));
+            assertThat(received.get(), instanceOf(OpenSearchSecurityException.class));
+            assertThat(received.get().getMessage(), is("Unable to handle filter level DLS"));
+            assertThat(received.get().getCause(), sameInstance(failure));
+            verify(client, never()).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+        }
+    }
+
+    @Test
+    public void sendsSearchWithResolvedLookupAndWithoutGrant() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+            SearchRequest request = new SearchRequest("index").source(
+                SearchSourceBuilder.searchSource().query(QueryBuilders.matchAllQuery())
+            );
+            ClusterService clusterService = mock(ClusterService.class);
+            when(clusterService.state()).thenReturn(mock(ClusterState.class));
+            Client client = mock(Client.class);
+            IndicesService indicesService = mock(IndicesService.class);
+            DlsLookupTestSupport.stubRewriteContext(indicesService, client);
+            DlsLookupTestSupport.stubLookupResponses(client, threadContext, false);
+            AtomicReference<SearchRequest> sent = new AtomicReference<>();
+            doAnswer(invocation -> {
+                sent.set(invocation.getArgument(0));
+                assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is("true"));
+                assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DOC_ALLOWLIST_HEADER), is((String) null));
+                assertThat(DlsFilterLevelActionHandler.isFilterLevelDlsRequest(sent.get(), threadContext), is(true));
+                return null;
+            }).when(client).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+
+            DlsFilterLevelActionHandler.handle(
+                searchContext(request),
+                restrictionsWithLookup(),
+                mock(ActionListener.class),
+                client,
+                clusterService,
+                indicesService,
+                threadContext,
+                DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+            );
+
+            assertThat(sent.get(), sameInstance(request));
+            BoolQueryBuilder query = (BoolQueryBuilder) request.source().query();
+            assertThat(query.must(), contains(QueryBuilders.matchAllQuery()));
+            assertThat(
+                QueryBuilderTraverser.findAll(query, q -> q instanceof TermsQueryBuilder terms && terms.termsLookup() != null),
+                is(java.util.Set.of())
+            );
+            // The request is no longer marked once the handler is done
+            assertThat(DlsFilterLevelActionHandler.isFilterLevelDlsRequest(request, threadContext), is(false));
+            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
+        }
+    }
+
+    @Test
+    public void nestedSearchGetsDlsQueryOfItsIndices() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        QueryBuilder dls = QueryBuilders.termQuery("tenant", "allowed");
+        DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
+        when(rule.getQueryBuilder()).thenReturn(dls);
+        IndexToRuleMap<DlsRestriction> restrictions = new IndexToRuleMap<>(ImmutableMap.of("index", new DlsRestriction(List.of(rule))));
+        SearchRequest request = new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(QueryBuilders.matchAllQuery()));
+        ClusterService clusterService = mock(ClusterService.class);
+        when(clusterService.state()).thenReturn(mock(ClusterState.class));
+        ActionListener<?> listener = mock(ActionListener.class);
+
+        boolean result = DlsFilterLevelActionHandler.handleNestedSearch(
+            searchContext(request),
+            restrictions,
+            listener,
+            clusterService,
+            threadContext
+        );
+
+        assertThat(result, is(true));
+        BoolQueryBuilder query = (BoolQueryBuilder) request.source().query();
+        assertThat(query.should(), contains(sameInstance(dls)));
+        assertThat(query.must(), contains(QueryBuilders.matchAllQuery()));
+        assertThat(request.requestCache(), is(false));
+        verify(listener, never()).onFailure(any());
+    }
+
+    @Test
+    public void nestedSearchOnIndexWithLookupInDlsIsRejected() {
+        SearchRequest request = new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(QueryBuilders.matchAllQuery()));
+        ClusterService clusterService = mock(ClusterService.class);
+        when(clusterService.state()).thenReturn(mock(ClusterState.class));
+        @SuppressWarnings("unchecked")
+        ActionListener<Object> listener = mock(ActionListener.class);
+
+        boolean result = DlsFilterLevelActionHandler.handleNestedSearch(
+            searchContext(request),
+            restrictionsWithLookup(),
+            listener,
+            clusterService,
+            new ThreadContext(Settings.EMPTY)
+        );
+
+        assertThat(result, is(false));
+        verify(listener).onFailure(any(OpenSearchSecurityException.class));
+        assertThat(request.source().query(), sameInstance(request.source().query()));
+        assertThat(request.source().query(), is((QueryBuilder) QueryBuilders.matchAllQuery()));
+    }
+
+    @Test
+    public void convertsGetIssuedWhileAnotherSearchIsProcessed() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE, "true");
+        SearchRequest outerSearch = new SearchRequest("outer");
+        DlsFilterLevelActionHandler.rememberFilterLevelDlsRequest(threadContext, outerSearch);
+
+        DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
+        when(rule.getQueryBuilder()).thenReturn(QueryBuilders.termQuery("tenant", "allowed"));
+        IndexToRuleMap<DlsRestriction> restrictions = new IndexToRuleMap<>(ImmutableMap.of("index", new DlsRestriction(List.of(rule))));
+        PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+        when(context.getAction()).thenReturn("indices:data/read/get");
+        when(context.getRequest()).thenReturn(new GetRequest("index", "1"));
+        when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+        ClusterService clusterService = mock(ClusterService.class);
+        when(clusterService.state()).thenReturn(mock(ClusterState.class));
+        Client client = mock(Client.class);
+        AtomicReference<SearchRequest> sent = new AtomicReference<>();
+        doAnswer(invocation -> {
+            sent.set(invocation.getArgument(0));
+            // The marker header is present once, and the converted search is known as a search with a filter-level DLS query
+            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is("true"));
+            assertThat(DlsFilterLevelActionHandler.isFilterLevelDlsRequest(sent.get(), threadContext), is(true));
+            return null;
+        }).when(client).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+
+        boolean result = DlsFilterLevelActionHandler.handle(
+            context,
+            restrictions,
+            mock(ActionListener.class),
+            client,
+            clusterService,
+            null,
+            threadContext,
+            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+        );
+
+        assertThat(result, is(false));
+        assertThat(sent.get() != null, is(true));
+        assertThat(DlsFilterLevelActionHandler.isFilterLevelDlsRequest(outerSearch, threadContext), is(true));
+    }
+
+    private static IndexToRuleMap<DlsRestriction> restrictionsWithoutLookup() {
+        DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
+        when(rule.getQueryBuilder()).thenReturn(QueryBuilders.termQuery("tenant", "allowed"));
+        return new IndexToRuleMap<>(ImmutableMap.of("index", new DlsRestriction(List.of(rule))));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static IndexToRuleMap<DlsRestriction> failingRestrictions() {
+        IndexToRuleMap<DlsRestriction> restrictions = mock(IndexToRuleMap.class);
+        when(restrictions.getIndexMap()).thenThrow(new IllegalStateException("cannot build"));
+        return restrictions;
+    }
+
+    private static ClusterService clusterServiceWithState() {
+        ClusterService clusterService = mock(ClusterService.class);
+        when(clusterService.state()).thenReturn(mock(ClusterState.class));
+        return clusterService;
+    }
+
+    @Test
+    public void rememberedSearchRequestsAreComparedByIdentity() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        SearchRequest remembered = new SearchRequest("index");
+        SearchRequest equalRequest = new SearchRequest("index");
+
+        assertThat(DlsFilterLevelActionHandler.isFilterLevelDlsRequest(remembered, threadContext), is(false));
+        assertThat(DlsFilterLevelActionHandler.isFilterLevelDlsRequest(null, threadContext), is(false));
+
+        DlsFilterLevelActionHandler.rememberFilterLevelDlsRequest(threadContext, remembered);
+
+        assertThat(DlsFilterLevelActionHandler.isFilterLevelDlsRequest(remembered, threadContext), is(true));
+        assertThat(DlsFilterLevelActionHandler.isFilterLevelDlsRequest(equalRequest, threadContext), is(false));
+        assertThat(DlsFilterLevelActionHandler.isFilterLevelDlsRequest(null, threadContext), is(false));
+    }
+
+    @Test
+    public void nestedSearchRejectsOtherRequestTypes() {
+        PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+        when(context.getAction()).thenReturn("indices:data/read/get");
+        when(context.getRequest()).thenReturn(new GetRequest("index", "1"));
+        @SuppressWarnings("unchecked")
+        ActionListener<Object> listener = mock(ActionListener.class);
+
+        boolean result = DlsFilterLevelActionHandler.handleNestedSearch(
+            context,
+            restrictionsWithoutLookup(),
+            listener,
+            clusterServiceWithState(),
+            new ThreadContext(Settings.EMPTY)
+        );
+
+        assertThat(result, is(false));
+        verify(listener).onFailure(any(OpenSearchSecurityException.class));
+    }
+
+    @Test
+    public void nestedSearchFailsWhenFilterCannotBeBuilt() {
+        @SuppressWarnings("unchecked")
+        ActionListener<Object> listener = mock(ActionListener.class);
+
+        boolean result = DlsFilterLevelActionHandler.handleNestedSearch(
+            searchContext(new SearchRequest("index")),
+            failingRestrictions(),
+            listener,
+            clusterServiceWithState(),
+            new ThreadContext(Settings.EMPTY)
+        );
+
+        assertThat(result, is(false));
+        verify(listener).onFailure(any(OpenSearchSecurityException.class));
+    }
+
+    @Test
+    public void nestedSearchWithoutRulesForItsIndicesIsNotChanged() {
+        SearchRequest request = new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(QueryBuilders.matchAllQuery()));
+        QueryBuilder query = request.source().query();
+        @SuppressWarnings("unchecked")
+        ActionListener<Object> listener = mock(ActionListener.class);
+
+        boolean result = DlsFilterLevelActionHandler.handleNestedSearch(
+            searchContext(request),
+            new IndexToRuleMap<>(ImmutableMap.of()),
+            listener,
+            clusterServiceWithState(),
+            new ThreadContext(Settings.EMPTY)
+        );
+
+        assertThat(result, is(true));
+        assertThat(request.source().query(), sameInstance(query));
+        verify(listener, never()).onFailure(any());
+    }
+
+    @Test
+    public void failsWhenFilterCannotBeBuilt() {
+        @SuppressWarnings("unchecked")
+        ActionListener<Object> listener = mock(ActionListener.class);
+        Client client = mock(Client.class);
+
+        boolean result = DlsFilterLevelActionHandler.handle(
+            searchContext(new SearchRequest("index")),
+            failingRestrictions(),
+            listener,
+            client,
+            clusterServiceWithState(),
+            null,
+            new ThreadContext(Settings.EMPTY),
+            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+        );
+
+        assertThat(result, is(false));
+        verify(listener).onFailure(any(OpenSearchSecurityException.class));
+        verify(client, never()).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+    }
+
+    @Test
+    public void rejectsUnsupportedRequestType() {
+        PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+        when(context.getAction()).thenReturn("indices:data/read/tv");
+        when(context.getRequest()).thenReturn(new TermVectorsRequest("index", "1"));
+        when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+        @SuppressWarnings("unchecked")
+        ActionListener<Object> listener = mock(ActionListener.class);
+        Client client = mock(Client.class);
+
+        boolean result = DlsFilterLevelActionHandler.handle(
+            context,
+            restrictionsWithoutLookup(),
+            listener,
+            client,
+            clusterServiceWithState(),
+            null,
+            new ThreadContext(Settings.EMPTY),
+            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+        );
+
+        assertThat(result, is(false));
+        verify(listener).onFailure(any(OpenSearchSecurityException.class));
+        verify(client, never()).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+    }
+
+    @Test
+    public void failsWhenLookupsCannotBeResolved() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        IndicesService indicesService = mock(IndicesService.class);
+        when(indicesService.getRewriteContext(any())).thenThrow(new IllegalStateException("no rewrite context"));
+        @SuppressWarnings("unchecked")
+        ActionListener<Object> listener = mock(ActionListener.class);
+        Client client = mock(Client.class);
+
+        boolean result = DlsFilterLevelActionHandler.handle(
+            searchContext(new SearchRequest("index")),
+            restrictionsWithLookup(),
+            listener,
+            client,
+            clusterServiceWithState(),
+            indicesService,
+            threadContext,
+            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+        );
+
+        assertThat(result, is(false));
+        verify(listener).onFailure(any(OpenSearchSecurityException.class));
+        verify(client, never()).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+        assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DOC_ALLOWLIST_HEADER), is((String) null));
+    }
+
+    @Test
+    public void convertsMultiGetIssuedWhileAnotherSearchIsProcessed() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE, "true");
+        DlsFilterLevelActionHandler.rememberFilterLevelDlsRequest(threadContext, new SearchRequest("outer"));
+        PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+        when(context.getAction()).thenReturn("indices:data/read/mget");
+        when(context.getRequest()).thenReturn(new MultiGetRequest().add("index", "1"));
+        when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+        Client client = mock(Client.class);
+        AtomicReference<SearchRequest> sent = new AtomicReference<>();
+        doAnswer(invocation -> {
+            sent.set(invocation.getArgument(0));
+            assertThat(DlsFilterLevelActionHandler.isFilterLevelDlsRequest(sent.get(), threadContext), is(true));
+            return null;
+        }).when(client).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+
+        boolean result = DlsFilterLevelActionHandler.handle(
+            context,
+            restrictionsWithoutLookup(),
+            mock(ActionListener.class),
+            client,
+            clusterServiceWithState(),
+            null,
+            threadContext,
+            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+        );
+
+        assertThat(result, is(false));
+        assertThat(sent.get() != null, is(true));
+    }
+
+    @Test
+    public void lookupRequestsAreChildrenOfTheSearchTask() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        SearchRequest request = new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(QueryBuilders.matchAllQuery()));
+        PrivilegesEvaluationContext context = searchContext(request);
+        Task task = mock(Task.class);
+        when(task.getId()).thenReturn(7L);
+        when(context.getTask()).thenReturn(task);
+        DiscoveryNode localNode = mock(DiscoveryNode.class);
+        when(localNode.getId()).thenReturn("node-1");
+        ClusterService clusterService = clusterServiceWithState();
+        when(clusterService.localNode()).thenReturn(localNode);
+        Client client = mock(Client.class);
+        IndicesService indicesService = mock(IndicesService.class);
+        DlsLookupTestSupport.stubRewriteContext(indicesService, client);
+        GetResponse lookup = mock(GetResponse.class);
+        when(lookup.getSourceAsMap()).thenReturn(java.util.Map.of("tenants", List.of("allowed")));
+        AtomicReference<GetRequest> lookupRequest = new AtomicReference<>();
+        doAnswer(call -> {
+            lookupRequest.set(call.getArgument(1));
+            call.<ActionListener<GetResponse>>getArgument(2).onResponse(lookup);
+            return null;
+        }).when(client).execute(eq(GetAction.INSTANCE), any(GetRequest.class), any());
+
+        DlsFilterLevelActionHandler.handle(
+            context,
+            restrictionsWithLookup(),
+            mock(ActionListener.class),
+            client,
+            clusterService,
+            indicesService,
+            threadContext,
+            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+        );
+
+        assertThat(lookupRequest.get().getParentTask(), is(new TaskId("node-1", 7L)));
+        verify(client).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
     }
 }
