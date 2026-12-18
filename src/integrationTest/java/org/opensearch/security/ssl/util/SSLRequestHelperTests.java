@@ -39,7 +39,6 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.bouncycastle.asn1.x509.CRLReason;
 import org.bouncycastle.cert.jcajce.JcaX509v2CRLBuilder;
-import org.bouncycastle.crypto.CryptoServicesRegistrar;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 
@@ -49,6 +48,7 @@ import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.support.PemKeyReader;
 import org.opensearch.test.framework.certificate.CertificateData;
 import org.opensearch.test.framework.certificate.TestCertificates;
+import org.opensearch.test.framework.certificate.TestKeyStores;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.instanceOf;
@@ -59,8 +59,8 @@ import static org.junit.Assert.assertThrows;
 
 public class SSLRequestHelperTests {
 
-    private static final String STORE_NAME = CryptoServicesRegistrar.isInApprovedOnlyMode() ? "truststore.bcfks" : "truststore.jks";
-    private static final String STORE_TYPE = CryptoServicesRegistrar.isInApprovedOnlyMode() ? "BCFKS" : "JKS";
+    protected static String storeName;
+    protected static String storeType;
     private static final char[] INTERNAL_STORE_PASSWORD = DEFAULT_STORE_PASSWORD.toCharArray();
 
     /** Minimum TLS packet buffer size used when the engine reports a smaller value. */
@@ -81,6 +81,13 @@ public class SSLRequestHelperTests {
 
     @BeforeClass
     public static void setUpCerts() throws Exception {
+        setUpCerts("truststore.jks", "JKS");
+    }
+
+    protected static void setUpCerts(final String truststoreName, final String truststoreType) throws Exception {
+        storeName = truststoreName;
+        storeType = truststoreType;
+
         certs = new TestCertificates();
         TestCertificates wrongCerts = new TestCertificates();
 
@@ -91,24 +98,16 @@ public class SSLRequestHelperTests {
 
         writeCrl(certs.getRootCertificateData(), configDir.resolve("empty.crl"));
         writeCrl(certs.getRootCertificateData(), configDir.resolve("revoked.crl"), certs.getAdminCertificateData().certificate());
-        writeTruststore(certs.getRootCertificateData().certificate(), configDir.resolve(STORE_NAME));
+        writeTruststore(certs.getRootCertificateData().certificate(), configDir.resolve(storeName));
     }
 
     // ── SSLContext helpers ────────────────────────────────────────────────────
 
     private static SSLContext buildContext(CertificateData identity, TestCertificates trustSource) throws Exception {
-        KeyStore ks = PemKeyReader.toKeystore(
-            "identity",
-            DEFAULT_STORE_PASSWORD.toCharArray(),
-            new java.security.cert.X509Certificate[] { identity.certificate() },
-            (PrivateKey) identity.getKey()
+        KeyManagerFactory kmf = TestKeyStores.createKeyManagerFactory((PrivateKey) identity.getKey(), identity.certificate());
+        TrustManagerFactory tmf = TestKeyStores.createTrustManagerFactory(
+            PemKeyReader.loadCertificatesFromFile(trustSource.getRootCertificate())
         );
-        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        kmf.init(ks, DEFAULT_STORE_PASSWORD.toCharArray());
-
-        KeyStore ts = PemKeyReader.toTruststore("ca", PemKeyReader.loadCertificatesFromFile(trustSource.getRootCertificate()));
-        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        tmf.init(ts);
 
         SSLContext ctx = SSLContext.getInstance("TLS");
         ctx.init(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
@@ -252,7 +251,7 @@ public class SSLRequestHelperTests {
 
     /** Writes a truststore of the given {@code type} containing {@code caCert} with no password. */
     private static void writeTruststore(X509Certificate caCert, Path target) throws Exception {
-        KeyStore ts = KeyStore.getInstance(STORE_TYPE);
+        KeyStore ts = KeyStore.getInstance(storeType);
         ts.load(null, null);
         ts.setCertificateEntry("ca", caCert);
         try (FileOutputStream fos = new FileOutputStream(target.toFile())) {
@@ -340,7 +339,7 @@ public class SSLRequestHelperTests {
         Settings settings = Settings.builder()
             .put("path.home", configDir.getParent().toString())
             .put(SSLConfigConstants.SECURITY_SSL_HTTP_CRL_VALIDATE, true)
-            .put(SSLConfigConstants.SECURITY_SSL_HTTP_TRUSTSTORE_FILEPATH, STORE_NAME)
+            .put(SSLConfigConstants.SECURITY_SSL_HTTP_TRUSTSTORE_FILEPATH, storeName)
             .put(SSLConfigConstants.SECURITY_SSL_HTTP_TRUSTSTORE_TYPE, "INVALID_TYPE")
             .build();
 
@@ -401,8 +400,8 @@ public class SSLRequestHelperTests {
             .put("path.home", configDir.getParent().toString())
             .put(SSLConfigConstants.SECURITY_SSL_HTTP_CRL_VALIDATE, true)
             .put(SSLConfigConstants.SECURITY_SSL_HTTP_CRL_FILE, "empty.crl")
-            .put(SSLConfigConstants.SECURITY_SSL_HTTP_TRUSTSTORE_FILEPATH, STORE_NAME)
-            .put(SSLConfigConstants.SECURITY_SSL_HTTP_TRUSTSTORE_TYPE, STORE_TYPE)
+            .put(SSLConfigConstants.SECURITY_SSL_HTTP_TRUSTSTORE_FILEPATH, storeName)
+            .put(SSLConfigConstants.SECURITY_SSL_HTTP_TRUSTSTORE_TYPE, storeType)
             .put(SSLConfigConstants.SECURITY_SSL_HTTP_CRL_DISABLE_CRLDP, true)
             .put(SSLConfigConstants.SECURITY_SSL_HTTP_CRL_DISABLE_OCSP, true)
             .build();
