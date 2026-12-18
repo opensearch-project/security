@@ -109,19 +109,35 @@ public class ResourceIndexListener implements IndexingOperationListener {
             Set<String> currentWorkspaces = provider.workspacesField() == null
                 ? null
                 : ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index);
+            // The sharing record's parent follows the doc's current parent, so a moved child stops inheriting the old one
+            String parentIdField = provider.parentType() == null ? null : provider.parentIdField();
+            String parentId = parentIdField == null ? null : ResourcePluginInfo.extractFieldFromIndexOp(parentIdField, index);
+            ActionListener<Boolean> parentListener = ActionListener.wrap(
+                changed -> log.debug("postIndex: parent reconcile for {} changed={}", resourceId, changed),
+                e -> log.error("postIndex: failed to set the parent of {} in its sharing record to {}", resourceId, parentId, e)
+            );
             ResourceVersion written = result.getResultType() == Engine.Result.Type.SUCCESS
                 ? new ResourceVersion(result.getSeqNo(), result.getTerm())
                 : ResourceVersion.UNKNOWN;
             // A write with a known version guards the restore with it; any other write reads the document version first
             if (written.isKnown()) {
                 this.resourceSharingIndexHandler.syncAfterResourceUpdate(
-                    resourceIndex,
-                    resourceId,
-                    written,
-                    ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(ResourceSharingIndexHandler.ALL_SHARED_PRINCIPALS_FIELD, index),
-                    currentWorkspaces,
+                    new ResourceSharingIndexHandler.ResourceUpdate(
+                        resourceIndex,
+                        resourceId,
+                        written,
+                        ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(
+                            ResourceSharingIndexHandler.ALL_SHARED_PRINCIPALS_FIELD,
+                            index
+                        ),
+                        currentWorkspaces,
+                        parentIdField,
+                        provider.parentType(),
+                        parentId
+                    ),
                     listener,
-                    workspacesListener
+                    workspacesListener,
+                    parentListener
                 );
                 return;
             }
@@ -133,6 +149,17 @@ public class ResourceIndexListener implements IndexingOperationListener {
                     currentWorkspaces,
                     result.getSeqNo(),
                     workspacesListener
+                );
+            }
+            // A write that did not succeed did not change the document, so it must not move the record's parent
+            if (parentIdField != null && result.getResultType() == Engine.Result.Type.SUCCESS) {
+                this.resourceSharingIndexHandler.reconcileParent(
+                    resourceIndex,
+                    resourceId,
+                    parentIdField,
+                    provider.parentType(),
+                    parentId,
+                    parentListener
                 );
             }
             return;

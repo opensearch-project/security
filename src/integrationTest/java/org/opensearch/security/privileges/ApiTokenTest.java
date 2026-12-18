@@ -498,6 +498,50 @@ public class ApiTokenTest {
     }
 
     @Test
+    public void testDocumentUpdateWithApiToken() {
+        try (TestRestClient client = updateClient("direct", "indices_all")) {
+            client.postJson("update-direct/_update/1", "{\"doc\":{\"field\":\"updated\"}}").assertStatusCode(HttpStatus.SC_OK);
+            assertThat(client.get("update-direct/_doc/1").getTextFromJsonBody("/_source/field"), equalTo("updated"));
+        }
+    }
+
+    @Test
+    public void testDocumentUpdateInBulkWithApiToken() {
+        try (TestRestClient client = updateClient("bulk", "indices_all")) {
+            var response = client.postJson("update-bulk/_bulk", """
+                {"update":{"_id":"1"}}
+                {"doc":{"field":"updated"}}
+                """);
+            response.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(response.getTextFromJsonBody("/items/0/update/result"), equalTo("updated"));
+        }
+    }
+
+    @Test
+    public void testDocumentUpdateWithReadOnlyApiToken() {
+        try (TestRestClient client = updateClient("readonly", "read")) {
+            client.postJson("update-readonly/_update/1", "{\"doc\":{\"field\":\"updated\"}}").assertStatusCode(HttpStatus.SC_FORBIDDEN);
+            assertThat(client.get("update-readonly/_doc/1").getTextFromJsonBody("/_source/field"), equalTo("original"));
+        }
+    }
+
+    private TestRestClient updateClient(String suffix, String permission) {
+        String index = "update-" + suffix;
+        try (TestRestClient admin = cluster.getRestClient(ADMIN_USER)) {
+            admin.putJson(index + "/_doc/1?refresh=true", "{\"field\":\"original\"}").assertStatusCode(HttpStatus.SC_CREATED);
+        }
+        String token = generateApiToken("""
+            {
+              "name": "token-%s",
+              "cluster_permissions": ["indices:data/write/bulk"],
+              "index_permissions": [{"index_pattern": ["%s"], "allowed_actions": ["%s"]}],
+              "duration_seconds": 3600
+            }
+            """.formatted(index, index, permission));
+        return cluster.getRestClient(new BasicHeader("Authorization", "ApiKey " + token));
+    }
+
+    @Test
     public void testExpiredApiToken_isRejected() throws Exception {
         // Create a token with a 1-second expiration, then wait for it to expire
         String expiredPayload = """

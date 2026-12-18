@@ -26,7 +26,9 @@ import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -64,6 +66,65 @@ public class RestApiAuthorizationEvaluatorTest {
         res = privilegesEvaluator.checkAccessPermissions(mock(RestRequest.class), Endpoint.INTERNALUSERS);
         // assert
         assertNotNull(res);
+    }
+
+    private String check(String userName, Endpoint endpoint) throws IOException {
+        try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+            threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User(userName));
+            return privilegesEvaluator.checkAccessPermissions(mock(RestRequest.class), endpoint);
+        }
+    }
+
+    private boolean isAdminFor(String userName, Endpoint endpoint) {
+        try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+            threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User(userName));
+            return privilegesEvaluator.isCurrentUserAdminFor(endpoint);
+        }
+    }
+
+    @Test
+    public void checkAccessPermissions_deniesApiTokenUsers() throws IOException {
+        assertEquals(RestApiAuthorizationEvaluator.API_TOKEN_DENIED_MESSAGE, check("token:my-token", Endpoint.INTERNALUSERS));
+        assertEquals(RestApiAuthorizationEvaluator.API_TOKEN_DENIED_MESSAGE, check("token:my-token", Endpoint.APITOKENS));
+    }
+
+    @Test
+    public void checkAccessPermissions_deniesOtherInternalIdentities() throws IOException {
+        assertEquals(RestApiAuthorizationEvaluator.INTERNAL_IDENTITY_DENIED_MESSAGE, check("plugin:org.example.Plugin", Endpoint.ROLES));
+    }
+
+    @Test
+    public void checkAccessPermissions_accountEndpointStaysOpenToTokens() throws IOException {
+        assertNull(check("token:my-token", Endpoint.ACCOUNT));
+    }
+
+    @Test
+    public void checkAccessPermissions_regularUserIsNotDeniedAsInternalIdentity() throws IOException {
+        // Still denied here because no role is enabled, but not by the internal identity check.
+        final String denial = check("alice", Endpoint.INTERNALUSERS);
+        assertNotNull(denial);
+        assertNotEquals(RestApiAuthorizationEvaluator.API_TOKEN_DENIED_MESSAGE, denial);
+        assertNotEquals(RestApiAuthorizationEvaluator.INTERNAL_IDENTITY_DENIED_MESSAGE, denial);
+    }
+
+    @Test
+    public void internalIdentityDenial_distinguishesTokensFromOtherReservedPrefixes() {
+        assertNull(RestApiAuthorizationEvaluator.internalIdentityDenial(null));
+        assertNull(RestApiAuthorizationEvaluator.internalIdentityDenial(new User("alice")));
+        assertEquals(
+            RestApiAuthorizationEvaluator.API_TOKEN_DENIED_MESSAGE,
+            RestApiAuthorizationEvaluator.internalIdentityDenial(new User("token:t"))
+        );
+        assertEquals(
+            RestApiAuthorizationEvaluator.INTERNAL_IDENTITY_DENIED_MESSAGE,
+            RestApiAuthorizationEvaluator.internalIdentityDenial(new User("plugin:p"))
+        );
+    }
+
+    @Test
+    public void isCurrentUserAdminFor_isFalseForInternalIdentities() {
+        assertFalse(isAdminFor("token:my-token", Endpoint.INTERNALUSERS));
+        assertFalse(isAdminFor("plugin:p", Endpoint.INTERNALUSERS));
     }
 
     @Test

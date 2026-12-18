@@ -54,6 +54,9 @@ public interface ResourceProvider {
     /**
      * Returns the name of the field representing the parent resource ID in the child resource document.
      *
+     * <p>The sharing record follows this field on every write, and a child inherits its parent's sharees, so a provider
+     * MUST NOT let a caller change it on an ordinary update; a move must authorize the caller on the child and the new parent.
+     *
      * @return the field name containing the parent id
      */
     default String parentIdField() {

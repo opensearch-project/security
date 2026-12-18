@@ -54,7 +54,6 @@ import org.opensearch.common.regex.Regex;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.common.Strings;
-import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.privileges.ActionPrivileges;
 import org.opensearch.security.privileges.CompiledRoles;
@@ -216,6 +215,11 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
     }
 
     @Override
+    public ImmutableSet<String> resolveMappedRoles(User user) {
+        return roleMapper.mapForRequest(user, threadContext);
+    }
+
+    @Override
     public PrivilegesEvaluationContext createContext(User user, String action) {
         return createContext(user, action, null, ActionRequestMetadata.empty(), null);
     }
@@ -228,19 +232,14 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
         ActionRequestMetadata<?, ?> actionRequestMetadata,
         Task task
     ) {
-        TransportAddress caller = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_REMOTE_ADDRESS);
-
+        ImmutableSet<String> mappedRoles = resolveMappedRoles(user);
         ActionPrivileges actionPrivileges;
-        ImmutableSet<String> mappedRoles;
 
         if (user.isPluginUser()) {
-            mappedRoles = ImmutableSet.of();
             actionPrivileges = this.pluginIdToActionPrivileges.getOrDefault(user.getName(), ActionPrivileges.EMPTY);
         } else if (user.isApiTokenRequest()) {
-            mappedRoles = ImmutableSet.of();
             actionPrivileges = this.tokenIdToActionPrivileges.getOrDefault(user.getName(), ActionPrivileges.EMPTY);
         } else {
-            mappedRoles = this.roleMapper.map(user, caller);
             actionPrivileges = this.actionPrivileges.get();
         }
 

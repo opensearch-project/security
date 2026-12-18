@@ -48,7 +48,7 @@ import static org.opensearch.security.tools.democonfig.Installer.certificateGene
  */
 public class SecuritySettingsConfigurer {
 
-    static final List<String> REST_ENABLED_ROLES = List.of("all_access", "security_rest_api_access");
+    static final List<String> REST_ENABLED_ROLES = List.of("all_access");
     static final Integer DEFAULT_PASSWORD_MIN_LENGTH = 8;
     static final String SALT_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*";
     static String ADMIN_PASSWORD = "";
