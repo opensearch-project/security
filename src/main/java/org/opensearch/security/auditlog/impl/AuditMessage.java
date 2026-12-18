@@ -143,6 +143,7 @@ public final class AuditMessage {
     public static final String REQUEST_DURATION_MILLIS = "audit_request_duration_millis";
     public static final String REQUEST_FAILURE_DETAILS = "audit_request_failure_details";
     public static final String QUERY_WLM = "audit_wlm";
+    public static final String RESULT_SET = "audit_result_set";
 
     public static final String COMPLIANCE_OPERATION = "audit_compliance_operation";
     public static final String COMPLIANCE_DOC_VERSION = "audit_compliance_doc_version";
@@ -566,6 +567,13 @@ public final class AuditMessage {
         if (!wlm.isEmpty()) {
             auditInfo.put(QUERY_WLM, wlm);
         }
+    }
+
+    public void addResultSet(int rowCount, int columnCount) {
+        Map<String, Object> resultSet = new HashMap<>(2);
+        resultSet.put("row_count", rowCount);
+        resultSet.put("column_count", columnCount);
+        auditInfo.put(RESULT_SET, resultSet);
     }
 
     void addRestRequestInfo(final SecurityRequest request, final AuditConfig.Filter filter) {

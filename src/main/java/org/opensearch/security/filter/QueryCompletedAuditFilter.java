@@ -55,6 +55,8 @@ public class QueryCompletedAuditFilter implements ActionFilter {
 
     /** The HTTP status {@link StatusCapturingRestChannel} captured for the current request. Request-scoped. */
     public static final String RESPONSE_STATUS_TRANSIENT = "_opendistro_security_ppl_response_status";
+    public static final String RESULT_ROW_COUNT_TRANSIENT = "_opendistro_security_ppl_row_count";
+    public static final String RESULT_COLUMN_COUNT_TRANSIENT = "_opendistro_security_ppl_column_count";
 
     // 0 is not a valid HTTP status, so a consumer can tell "not captured" from a real code.
     static final int STATUS_NOT_CAPTURED = 0;
@@ -151,6 +153,7 @@ public class QueryCompletedAuditFilter implements ActionFilter {
 
             if (success) {
                 msg.addRequestResult("success");
+                addResultSet(msg);
             } else {
                 msg.addRequestResult("failure");
                 Classification c = classify(task, failure);
@@ -167,6 +170,15 @@ public class QueryCompletedAuditFilter implements ActionFilter {
     private void addWlm(AuditMessage msg, String workloadGroupId) {
         if (workloadGroupId != null) {
             msg.addQueryWlm(workloadGroupId, null, null, null, null, null);
+        }
+    }
+
+    private void addResultSet(AuditMessage msg) {
+        final ThreadContext tc = threadPool.getThreadContext();
+        final Integer rowCount = tc.getTransient(RESULT_ROW_COUNT_TRANSIENT);
+        final Integer columnCount = tc.getTransient(RESULT_COLUMN_COUNT_TRANSIENT);
+        if (rowCount != null && columnCount != null) {
+            msg.addResultSet(rowCount, columnCount);
         }
     }
 

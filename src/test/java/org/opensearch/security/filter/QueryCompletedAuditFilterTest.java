@@ -401,4 +401,50 @@ public class QueryCompletedAuditFilterTest {
     public void ignoreRequestsActionMatchesWhenPathUnknown_writesNoRecord() {
         assertEquals(0, recordsWithIgnoreRequests(List.of(QueryCompletedAuditFilter.PPL_ACTION), null));
     }
+
+    // Literal transient keys / field name so these tests compile against the pre-change head.
+    private static Fixture fixtureWithResultCounts(int columnCount, int rowCount) {
+        Fixture f = new Fixture(true);
+        f.tc.putTransient("_opendistro_security_ppl_column_count", columnCount);
+        f.tc.putTransient("_opendistro_security_ppl_row_count", rowCount);
+        return f;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> resultSet(AuditMessage m) {
+        return (Map<String, Object>) m.getAsMap().get("audit_result_set");
+    }
+
+    @Test
+    public void success_recordsAuditResultSetFromTransients() {
+        AuditMessage r = run(fixtureWithResultCounts(2, 3), mock(Task.class), true, null, 200, null);
+        assertEquals(3, resultSet(r).get("row_count"));
+        assertEquals(2, resultSet(r).get("column_count"));
+    }
+
+    @Test
+    public void successEmptyResult_recordsZeroRowsAndColumnCount() {
+        AuditMessage r = run(fixtureWithResultCounts(5, 0), mock(Task.class), true, null, 200, null);
+        assertEquals(0, resultSet(r).get("row_count"));
+        assertEquals(5, resultSet(r).get("column_count"));
+    }
+
+    @Test
+    public void failure_omitsAuditResultSet() {
+        AuditMessage r = run(
+            fixtureWithResultCounts(2, 3),
+            mock(Task.class),
+            false,
+            new WrappedQueryException(new IllegalArgumentException("boom")),
+            500,
+            null
+        );
+        assertNull(resultSet(r));
+    }
+
+    @Test
+    public void successWithoutResultTransients_omitsAuditResultSet() {
+        AuditMessage r = run(new Fixture(true), mock(Task.class), true, null, 200, null);
+        assertNull(resultSet(r));
+    }
 }

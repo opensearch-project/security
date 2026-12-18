@@ -11,20 +11,30 @@ import java.io.IOException;
 
 import org.opensearch.common.io.stream.BytesStreamOutput;
 import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.common.xcontent.XContentHelper;
+import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.core.xcontent.DeprecationHandler;
 import org.opensearch.core.xcontent.MediaType;
+import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.rest.RestChannel;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.RestResponse;
 import org.opensearch.rest.StreamingRestChannel;
 
 /**
- * A {@link RestChannel} that delegates to the channel it wraps and records the HTTP status of the
- * response it sends into the {@link QueryCompletedAuditFilter#RESPONSE_STATUS_TRANSIENT} transient,
- * which {@link QueryCompletedAuditFilter} reads. Only the first status is recorded.
+ * A {@link RestChannel} that delegates to the channel it wraps and records, into ThreadContext
+ * transients that {@link QueryCompletedAuditFilter} reads, the HTTP status of the response it sends
+ * and, for a successful PPL query response, the result-set row and column counts. Only the first
+ * response is recorded.
  */
 public final class StatusCapturingRestChannel implements RestChannel {
+
+    // sql's RestPPLQueryAction.QUERY_API_ENDPOINT, matched by string because Security does not depend on sql.
+    private static final String PPL_QUERY_PATH = "/_plugins/_ppl";
 
     private final RestChannel delegate;
     private final ThreadContext threadContext;
@@ -48,9 +58,82 @@ public final class StatusCapturingRestChannel implements RestChannel {
             RestStatus status = response.status();
             if (status != null) {
                 threadContext.putTransient(QueryCompletedAuditFilter.RESPONSE_STATUS_TRANSIENT, status.getStatus());
+                // Read the counts before delegating: the body bytes are held by the response here, so
+                // this never reads buffers a later send might release.
+                captureResultSet(status, response);
             }
         }
         delegate.sendResponse(response);
+    }
+
+    private void captureResultSet(RestStatus status, RestResponse response) {
+        if (status != RestStatus.OK) {
+            return;
+        }
+        final RestRequest request = delegate.request();
+        if (request == null || !PPL_QUERY_PATH.equals(request.path())) {
+            return;
+        }
+        final String contentType = response.contentType();
+        if (contentType == null || !contentType.contains("application/json")) {
+            return;
+        }
+        try {
+            final BytesReference content = response.content();
+            if (content == null) {
+                return;
+            }
+            final int[] counts = countSchemaAndDatarows(content);
+            if (counts != null) {
+                threadContext.putTransient(QueryCompletedAuditFilter.RESULT_COLUMN_COUNT_TRANSIENT, counts[0]);
+                threadContext.putTransient(QueryCompletedAuditFilter.RESULT_ROW_COUNT_TRANSIENT, counts[1]);
+            }
+        } catch (Exception ignored) {
+            // A malformed or unexpected body must never affect the response; the counts are omitted.
+        }
+    }
+
+    /**
+     * Streams the jdbc body and returns {@code {columnCount, rowCount}} from the lengths of the top-level
+     * {@code schema} and {@code datarows} arrays, or null when the body is not that shape. Array entries
+     * are skipped, so memory does not grow with the result size.
+     */
+    private static int[] countSchemaAndDatarows(BytesReference content) throws IOException {
+        try (
+            XContentParser parser = XContentHelper.createParser(
+                NamedXContentRegistry.EMPTY,
+                DeprecationHandler.IGNORE_DEPRECATIONS,
+                content,
+                XContentType.JSON
+            )
+        ) {
+            if (parser.nextToken() != XContentParser.Token.START_OBJECT) {
+                return null;
+            }
+            int columnCount = -1;
+            int rowCount = -1;
+            while (parser.nextToken() != XContentParser.Token.END_OBJECT) {
+                final String field = parser.currentName();
+                final XContentParser.Token value = parser.nextToken();
+                if ("schema".equals(field) && value == XContentParser.Token.START_ARRAY) {
+                    columnCount = countArrayEntries(parser);
+                } else if ("datarows".equals(field) && value == XContentParser.Token.START_ARRAY) {
+                    rowCount = countArrayEntries(parser);
+                } else {
+                    parser.skipChildren();
+                }
+            }
+            return (columnCount < 0 || rowCount < 0) ? null : new int[] { columnCount, rowCount };
+        }
+    }
+
+    private static int countArrayEntries(XContentParser parser) throws IOException {
+        int count = 0;
+        while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
+            count++;
+            parser.skipChildren();
+        }
+        return count;
     }
 
     @Override
