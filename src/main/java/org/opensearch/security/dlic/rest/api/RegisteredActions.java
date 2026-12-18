@@ -9,13 +9,14 @@
 package org.opensearch.security.dlic.rest.api;
 
 import java.util.Set;
+import java.util.TreeSet;
 
 import org.opensearch.action.ActionModule.DynamicActionRegistry;
 import org.opensearch.common.inject.Inject;
 
 /** Provides current node-local action names after the core registry has been injected. */
 public class RegisteredActions {
-    private DynamicActionRegistry registry;
+    private volatile DynamicActionRegistry registry;
 
     @Inject
     public void initialize(DynamicActionRegistry registry) {
@@ -23,6 +24,6 @@ public class RegisteredActions {
     }
 
     public Set<String> names() {
-        return registry.getRegisteredActionNames();
+        return new TreeSet<>(registry.getRegisteredActionNames());
     }
 }
