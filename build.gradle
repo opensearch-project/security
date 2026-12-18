@@ -782,7 +782,17 @@ dependencies {
     implementation libs.bundles.onelogin.saml
     //OpenSAML
     runtimeOnly "io.dropwizard.metrics:metrics-core:4.2.40"
-    implementation project(path: ':libs:opensaml', configuration: 'shadow')
+    // bcprov cannot be shipped next to BC FIPS. OpenSAML only needs it for GlobalNamedCurveRegistryInitializer,
+    // which HTTPSamlAuthenticator skips. Velocity is only used by OpenSAML's message encoders, metadata generator
+    // and templated metadata request URLs, none of which this plugin uses.
+    def openSamlExclusions = {
+        exclude(group: 'org.bouncycastle', module: 'bcprov-jdk18on')
+        exclude(group: 'org.bouncycastle', module: 'bcpkix-jdk18on')
+        exclude(group: 'org.bouncycastle', module: 'bcutil-jdk18on')
+        exclude(group: 'org.apache.velocity')
+    }
+    implementation(libs.bundles.opensaml, openSamlExclusions)
+    runtimeOnly(libs.bundles.opensaml.runtime, openSamlExclusions)
 
     implementation "com.nulab-inc:zxcvbn:1.9.0"
 
@@ -798,7 +808,8 @@ dependencies {
     runtimeOnly 'org.codehaus.woodstox:stax2-api:4.3.2'
     runtimeOnly 'com.fasterxml.woodstox:woodstox-core:6.7.0'
     runtimeOnly 'org.apache.ws.xmlschema:xmlschema-core:2.3.3'
-    runtimeOnly 'org.apache.santuario:xmlsec:2.3.5'
+    // java-saml needs the xmlsec 2.x API; OpenSAML would raise it to 3.x. Lift the pin when java-saml is replaced (#6904).
+    runtimeOnly('org.apache.santuario:xmlsec') { version { strictly '2.3.5' } }
     runtimeOnly "com.github.luben:zstd-jni:${versions.zstd}"
     testRuntimeOnly "com.google.guava:failureaccess:1.0.3"
     testRuntimeOnly "org.checkerframework:checker-qual:3.55.1"

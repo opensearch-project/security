@@ -55,8 +55,6 @@ src/
   test/             # Unit tests
   integrationTest/  # Integration tests (require a running OpenSearch cluster)
 spi/                # Security Plugin Interface — public extension points for other plugins
-libs/
-  opensaml/         # Vendored/shaded OpenSAML library
 sample-resource-plugin/  # Example plugin using the resource-sharing SPI
 config/             # Default demo configuration (certs, roles, users, mappings)
 docs/               # Contributor guides (developer guide, architecture, triaging, resource sharing)
