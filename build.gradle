@@ -783,13 +783,10 @@ dependencies {
 
     runtimeOnly 'net.minidev:accessors-smart:2.6.1'
 
-    runtimeOnly 'com.sun.activation:jakarta.activation:1.2.2'
     runtimeOnly 'com.eclipsesource.minimal-json:minimal-json:0.9.5'
     runtimeOnly 'commons-codec:commons-codec:1.22.1'
     runtimeOnly 'org.cryptacular:cryptacular:1.3.0'
     compileOnly "com.google.errorprone:error_prone_annotations:${versions.error_prone_annotations}"
-    runtimeOnly 'com.sun.istack:istack-commons-runtime:4.2.0'
-    runtimeOnly 'jakarta.xml.bind:jakarta.xml.bind-api:4.0.5'
     runtimeOnly "org.ow2.asm:asm:${versions.asm}"
 
     testImplementation 'org.apache.camel:camel-xmlsecurity:3.22.4'
@@ -809,8 +806,6 @@ dependencies {
     runtimeOnly libs.bundles.archivers
 
     runtimeOnly 'org.slf4j:slf4j-api:1.7.36'
-
-    runtimeOnly libs.bundles.jaxb
 
     runtimeOnly "org.apache.logging.log4j:log4j-slf4j-impl:${versions.log4j}"
     runtimeOnly 'org.codehaus.woodstox:stax2-api:4.3.2'
@@ -1106,7 +1101,7 @@ run {
         node.setting("plugins.security.audit.type", "internal_opensearch")
         node.setting("plugins.security.enable_snapshot_restore_privilege", "true")
         node.setting("plugins.security.check_snapshot_restore_write_privileges", "true")
-        node.setting("plugins.security.restapi.roles_enabled", "[\"all_access\", \"security_rest_api_access\"]")
+        node.setting("plugins.security.restapi.roles_enabled", "[\"all_access\"]")
         node.setting("plugins.security.system_indices.enabled", "true")
 
         var creds = node.getCredentials()

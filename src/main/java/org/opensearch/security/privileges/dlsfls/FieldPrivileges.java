@@ -21,7 +21,10 @@ import java.util.SortedMap;
 import java.util.regex.PatternSyntaxException;
 
 import com.google.common.collect.ImmutableList;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
+import org.opensearch.ExceptionsHelper;
 import org.opensearch.cluster.metadata.IndexAbstraction;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.security.privileges.CompiledRoles;
@@ -41,6 +44,8 @@ import org.opensearch.security.support.WildcardMatcher;
  * Instances of this class are managed by DlsFlsProcessedConfig.
  */
 public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges.FlsRule, FieldPrivileges.FlsRule> {
+    private static final Logger log = LogManager.getLogger(FieldPrivileges.class);
+
     public FieldPrivileges(CompiledRoles compiledRoles, SortedMap<String, IndexAbstraction> indexMetadata, Settings settings) {
         super(compiledRoles, indexMetadata, (indexPermissions) -> indexPermissions.fls, settings);
     }
@@ -428,6 +433,12 @@ public class FieldPrivileges extends AbstractRuleBasedPrivileges<FieldPrivileges
             // has full access, we let the reading proceed as normal.
             // See https://github.com/opensearch-project/OpenSearch-Dashboards/issues/9873 and
             // https://github.com/opensearch-project/security/pull/5504#issuecomment-3114304553
+            if (log.isDebugEnabled()) {
+                log.debug(
+                    "Normalizing null field name to __null__\n{}",
+                    ExceptionsHelper.formatStackTrace(Thread.currentThread().getStackTrace())
+                );
+            }
             return "__null__";
         } else if (field.endsWith(".keyword")) {
             // See https://github.com/opensearch-project/security/pull/2375

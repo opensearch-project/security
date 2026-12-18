@@ -60,7 +60,6 @@ import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigure
 import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigurer.DEFAULT_PASSWORD_MIN_LENGTH;
 import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigurer.PBKDF2_DEMO_PASSWORD_SUFFIX;
 import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigurer.PBKDF2_DEMO_USERS_RESOURCE;
-import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigurer.REST_ENABLED_ROLES;
 import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigurer.SHIPPED_DEMO_USERS_RESOURCE;
 import static org.opensearch.security.tools.democonfig.SecuritySettingsConfigurer.isKeyPresentInYMLFile;
 import static org.opensearch.security.tools.democonfig.util.DemoConfigHelperUtil.createDirectory;
@@ -344,7 +343,7 @@ public class SecuritySettingsConfigurerTests {
         assertThat(actual.get("plugins.security.audit.type"), equalTo("internal_opensearch"));
         assertThat(actual.get("plugins.security.enable_snapshot_restore_privilege"), equalTo(true));
         assertThat(actual.get("plugins.security.check_snapshot_restore_write_privileges"), equalTo(true));
-        assertThat(actual.get("plugins.security.restapi.roles_enabled"), equalTo(REST_ENABLED_ROLES));
+        assertThat(actual.get("plugins.security.restapi.roles_enabled"), equalTo(List.of("all_access")));
         assertThat(actual.get("plugins.security.system_indices.enabled"), equalTo(true));
         assertThat(actual.get("node.max_local_storage_nodes"), equalTo(3));
 
