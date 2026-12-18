@@ -248,6 +248,10 @@ public class InternalUsersApiAction extends AbstractApiAction {
      * system attributes are discarded. The creation time is kept from the existing user and the password change time is only
      * refreshed when the hash differs from the existing one. Users created before these attributes existed keep them unset until
      * their password changes. Expects the final hash to be present in the content.
+     *
+     * <p>A service account gets a new random password on every write and nobody ever sees it, so its hash always differs. For
+     * these accounts the password change time is set when the account is created and kept after that, it is not a record of
+     * the last update.
      */
     static void stampTimestamps(final ObjectNode content, final InternalUserV7 existing, final String now) {
         final ObjectNode attributes = content.get("attributes") instanceof ObjectNode node ? node : content.putObject("attributes");
@@ -269,11 +273,15 @@ public class InternalUsersApiAction extends AbstractApiAction {
         }
         final var newHash = content.has("hash") ? content.get("hash").asText() : null;
         final var passwordChangedAt = existing.systemAttribute(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE);
-        if (!Objects.equals(newHash, existing.getHash())) {
+        if (!isServiceAccount(attributes) && !Objects.equals(newHash, existing.getHash())) {
             attributes.put(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, now);
         } else if (passwordChangedAt != null) {
             attributes.put(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, passwordChangedAt);
         }
+    }
+
+    private static boolean isServiceAccount(final ObjectNode attributes) {
+        return attributes.has("service") && "true".equalsIgnoreCase(attributes.get("service").asText());
     }
 
     ValidationResult<SecurityConfiguration> validateAndUpdatePassword(final SecurityConfiguration securityConfiguration) {

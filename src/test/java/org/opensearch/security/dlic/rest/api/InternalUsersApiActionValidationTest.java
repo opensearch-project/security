@@ -128,6 +128,35 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
     }
 
     @Test
+    public void serviceAccountKeepsStoredPasswordChangedAt() {
+        // a service account gets a new random password on every write, so its hash always differs
+        final var existing = new InternalUserV7();
+        existing.setHash(passwordHasher.hash("aaaaaa".toCharArray()));
+        existing.putAttribute(InternalUserV7.CREATED_AT_ATTRIBUTE, "2026-01-01T00:00:00Z");
+        existing.putAttribute(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, "2026-02-01T00:00:00Z");
+        final var content = objectMapper.createObjectNode().put("hash", passwordHasher.hash("bbbbbb".toCharArray()));
+        content.putObject("attributes").put("service", "true");
+
+        InternalUsersApiAction.stampTimestamps(content, existing, "1797390028");
+
+        final var attributes = content.get("attributes");
+        assertThat(attributes.get(InternalUserV7.CREATED_AT_ATTRIBUTE).asText(), is("2026-01-01T00:00:00Z"));
+        assertThat(attributes.get(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE).asText(), is("2026-02-01T00:00:00Z"));
+    }
+
+    @Test
+    public void newServiceAccountGetsBothSystemAttributes() {
+        final var content = objectMapper.createObjectNode().put("hash", passwordHasher.hash("bbbbbb".toCharArray()));
+        content.putObject("attributes").put("service", "true");
+
+        InternalUsersApiAction.stampTimestamps(content, null, "1797390028");
+
+        final var attributes = content.get("attributes");
+        assertThat(attributes.get(InternalUserV7.CREATED_AT_ATTRIBUTE).asText(), is("1797390028"));
+        assertThat(attributes.get(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE).asText(), is("1797390028"));
+    }
+
+    @Test
     public void stampsUserWhoseStoredAttributesAreNull() {
         final var existing = new InternalUserV7();
         existing.setHash(passwordHasher.hash("aaaaaa".toCharArray()));

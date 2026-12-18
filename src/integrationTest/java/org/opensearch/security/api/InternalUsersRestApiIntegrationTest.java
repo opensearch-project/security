@@ -772,6 +772,37 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     }
 
     @Test
+    public void serviceAccountKeepsPasswordChangedAtOnUpdate() throws Exception {
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            // every write of a service account generates a new password nobody sees, so it must not move the time stamp
+            assertThat(client.putJson(apiPath("audit_service"), serviceUser(true)), isCreated());
+            var attributes = client.get(apiPath("audit_service")).bodyAsJsonNode().get("audit_service").get("attributes");
+            final var createdAt = attributes.get(CREATED_AT).asText();
+            final var passwordChangedAt = attributes.get(PASSWORD_CHANGED_AT).asText();
+            assertThat(passwordChangedAt, is(createdAt));
+
+            Thread.sleep(1100); // time stamps are whole seconds
+
+            assertThat(
+                client.putJson(
+                    apiPath("audit_service"),
+                    (builder, params) -> builder.startObject()
+                        .field("description", "changed")
+                        .startObject("attributes")
+                        .field("service", "true")
+                        .field("enabled", "true")
+                        .endObject()
+                        .endObject()
+                ),
+                isOk()
+            );
+            attributes = client.get(apiPath("audit_service")).bodyAsJsonNode().get("audit_service").get("attributes");
+            assertThat(attributes.get(CREATED_AT).asText(), is(createdAt));
+            assertThat(attributes.get(PASSWORD_CHANGED_AT).asText(), is(passwordChangedAt));
+        }
+    }
+
+    @Test
     public void securityRoles() throws Exception {
         final var userWithSecurityRoles = randomAsciiAlphanumOfLength(15);
         final var userWithSecurityRolesPassword = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
