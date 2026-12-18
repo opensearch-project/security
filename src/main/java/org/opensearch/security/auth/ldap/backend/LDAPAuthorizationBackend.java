@@ -509,10 +509,6 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
                 log.debug("trustall {}:", trustAll);
             }
 
-            if (enableStartTLS && !verifyHostnames) {
-                System.setProperty("jndi.starttls.allowAnyHostname", "true");
-            }
-
             final boolean pem = settings.get(ConfigConstants.LDAPS_PEMTRUSTEDCAS_FILEPATH, null) != null
                 || settings.get(ConfigConstants.LDAPS_PEMTRUSTEDCAS_CONTENT, null) != null;
 
