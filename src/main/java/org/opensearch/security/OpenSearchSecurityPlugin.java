@@ -1184,11 +1184,6 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 }
 
                 @Override
-                public void onPreDfsPhase(SearchContext context) {
-                    dlsFlsValve.handleDfsSearchContext(context, threadPool);
-                }
-
-                @Override
                 public void onNewReaderContext(ReaderContext readerContext) {
                     final boolean localClusterNodeRequest = HeaderHelper.isLocalClusterNodeRequest(threadPool.getThreadContext());
                     if (Origin.LOCAL.toString()

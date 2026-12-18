@@ -508,14 +508,6 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
     }
 
     @Override
-    public void handleDfsSearchContext(SearchContext searchContext, ThreadPool threadPool) {
-        // Without the setting the dfs phase has never seen DLS, and leaving it untouched keeps that path unchanged.
-        if (visibleSubsetStatisticsEnabled) {
-            handleSearchContext(searchContext, threadPool);
-        }
-    }
-
-    @Override
     public void handleSearchContext(SearchContext searchContext, ThreadPool threadPool) {
         try {
             String index = searchContext.indexShard().indexSettings().getIndex().getName();
@@ -587,10 +579,6 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                     // The dedicated marker keeps reader-level DLS active for aggregations, suggestions, and other paths.
                     // This check intentionally follows the star-tree safeguard above.
                     log.trace("handleSearchContext(): DLS is applied to the hybrid query; preserving reader-level DLS");
-                    if (visibleSubsetStatisticsEnabled && dlsRestriction.containsTermLookupQuery() == false) {
-                        // The hybrid query must stay as it is, so declare the restriction without rewriting it.
-                        searchContext.visibleSubsetFilter(restrictionQuery(searchContext, dlsRestriction).build());
-                    }
                     return;
                 }
 
@@ -616,8 +604,6 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                     // number of a user's roles that match a document and so reorders results.
                     Query restriction = restrictionBuilder.build();
                     searchContext.parsedQuery(new ParsedQuery(Queries.filtered(searchContext.parsedQuery().query(), restriction)));
-                    // Statistics over the readable documents only, so hidden documents cannot shift relevance.
-                    searchContext.visibleSubsetFilter(restriction);
                 } else {
                     restrictionBuilder.add(searchContext.parsedQuery().query(), Occur.MUST);
                     searchContext.parsedQuery(new ParsedQuery(restrictionBuilder.build()));
