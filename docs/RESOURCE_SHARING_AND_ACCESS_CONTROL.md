@@ -621,6 +621,14 @@ The **Migration API** is a one-time utility for cluster admins to migrate legacy
 ### **Description:**
 Read documents from a plugin’s index and migrate ownership and backend role-based access into the centralized sharing model.
 
+A type can be migrated before it is in `protected_types`. A protected type requires every resource to have a sharing record. So when a type with resources and no records becomes protected, each resource returns 403 until it is migrated. To avoid that:
+
+1. Migrate the type while it is not protected.
+2. Add it to `protected_types`.
+3. Run the same migrate call again. It creates records for the resources written between the two calls and skips the records that exist.
+
+While a type is not protected, the index listener does not update its records. So a resource that changes between the two calls keeps the record from the first call. Keep that time short.
+
 **Request Body**
 
 | Parameter              | Type   | Required | Description                                                                                                                                         |

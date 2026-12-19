@@ -410,6 +410,10 @@ public class ResourcePluginInfo {
         if (candidates == null) {
             return null;
         }
+        return resolveAmong(resourceIndex, candidates, fieldValue);
+    }
+
+    private static ResourceProvider resolveAmong(String resourceIndex, IndexProviders candidates, Function<String, String> fieldValue) {
         // Only shared type fields are worth caching: a lookup map costs more than reading two distinct fields
         Function<String, String> reader = candidates.sharedTypeField() ? readOnce(fieldValue) : fieldValue;
         ResourceProvider match = null;
@@ -622,6 +626,49 @@ public class ResourcePluginInfo {
                     )
                 )
                 .collect(Collectors.toCollection(LinkedHashSet::new));
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** The resource types that extensions register, protected or not. */
+    public Set<String> registeredTypes() {
+        return registeredProviders().keySet();
+    }
+
+    /** The provider of a registered resource type, protected or not, or {@code null}. */
+    public ResourceProvider getRegisteredProvider(String resourceType) {
+        return registeredProviders().get(resourceType);
+    }
+
+    /** The resource indices of the registered types, protected or not. */
+    public Set<String> getRegisteredResourceIndices() {
+        return registeredProviders().values().stream().map(ResourceProvider::resourceIndexName).collect(Collectors.toSet());
+    }
+
+    /**
+     * As {@link #resolveResourceProvider}, over every registered provider of the index, protected or not. The migrate API
+     * uses it so that a type can be migrated before it is protected.
+     */
+    public ResourceProvider resolveRegisteredProvider(String resourceIndex, Function<String, String> fieldValue) {
+        List<ResourceProvider> providers = registeredProviders().values()
+            .stream()
+            .filter(provider -> provider.resourceIndexName().equals(resourceIndex))
+            .toList();
+        return providers.isEmpty() ? null : resolveAmong(resourceIndex, IndexProviders.of(providers), fieldValue);
+    }
+
+    /** The providers of every registered extension; {@code updateProtectedTypes} filters only the protected view. */
+    private Map<String, ResourceProvider> registeredProviders() {
+        lock.readLock().lock();
+        try {
+            Map<String, ResourceProvider> providers = new HashMap<>();
+            for (ResourceSharingExtension extension : resourceSharingExtensions) {
+                for (ResourceProvider provider : extension.getResourceProviders()) {
+                    providers.put(provider.resourceType(), provider);
+                }
+            }
+            return Map.copyOf(providers);
         } finally {
             lock.readLock().unlock();
         }

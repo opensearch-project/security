@@ -190,10 +190,10 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             String type = entry.getKey();
             String defaultAccessLevelForType = entry.getValue();
 
-            // Validate resource type exists and is protected; a registered but unprotected type gets no records
-            ResourceProvider provider = resourcePluginInfo.isProtectedType(type) ? resourcePluginInfo.getResourceProvider(type) : null;
+            // A registered type can be migrated before it is protected, so its resources have records when protection starts
+            ResourceProvider provider = resourcePluginInfo.getRegisteredProvider(type);
             if (provider == null) {
-                String message = String.format("resource_type be one of: %s", resourcePluginInfo.currentProtectedTypes());
+                String message = String.format("resource_type be one of: %s", resourcePluginInfo.registeredTypes());
                 return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(message));
             }
 
@@ -383,7 +383,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 continue;
             }
 
-            ResourceProvider provider = resourcePluginInfo.getResourceProvider(type);
+            ResourceProvider provider = resourcePluginInfo.getRegisteredProvider(type);
 
             try {
                 // 3) build CreatedBy
@@ -555,7 +555,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
 
                     @Override
                     public Map<String, RequestContentValidator.FieldConfiguration> allowedKeys() {
-                        Set<String> allowedIndices = resourcePluginInfo.getResourceIndicesForProtectedTypes();
+                        Set<String> allowedIndices = resourcePluginInfo.getRegisteredResourceIndices();
                         RequestContentValidator.FieldValidator sourceIndexValidator = (fieldName, value) -> {
                             if (value instanceof String strValue) {
                                 RequestContentValidator.validateFieldValueInSet(
@@ -663,7 +663,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
      * access level a type is migrated with. Package-private for testability.
      */
     static ResourceProvider classifyDocType(JsonNode rec, ResourcePluginInfo resourcePluginInfo, String sourceIndex) {
-        return resourcePluginInfo.resolveResourceProvider(sourceIndex, field -> rec.at(jsonPointer(field)).asText(null));
+        return resourcePluginInfo.resolveRegisteredProvider(sourceIndex, field -> rec.at(jsonPointer(field)).asText(null));
     }
 
     record SourceDoc(String resourceId, String username, List<String> backendRoles, String type, String parentId, Set<String> workspaces,
