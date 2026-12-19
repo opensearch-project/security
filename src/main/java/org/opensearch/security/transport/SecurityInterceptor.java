@@ -266,6 +266,8 @@ public class SecurityInterceptor {
             // The top-level query filter is only valid within the coordinating cluster. Strip its marker from every
             // action sent to an unrecognized destination, even if RemoteClusterService does not report CCS as enabled.
             headerMap.remove(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED);
+            // The same holds for the visible subset that the coordinating cluster declared.
+            headerMap.remove(ConfigConstants.OPENDISTRO_SECURITY_DLS_VISIBLE_SUBSET_DECLARED);
         }
         if (!isCrossClusterSearchEnabled() || !isDestinationOutsideLocalCluster) {
             return;

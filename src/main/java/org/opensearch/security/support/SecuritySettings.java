@@ -72,7 +72,8 @@ public class SecuritySettings {
      * <p>
      * Off by default because it changes the scores existing DLS users see. Enable it only when every node supports the
      * visible subset query, because searches then carry it to the shards. A search whose shard cannot get statistics
-     * over the readable documents scores with constant score instead.
+     * over the readable documents reads no corpus statistics instead: the main query scores every hit the same, and
+     * rescoring and inner hits score without corpus statistics.
      */
     public static final Setting<Boolean> DLS_VISIBLE_SUBSET_STATISTICS = Setting.boolSetting(
         ConfigConstants.SECURITY_DLS_VISIBLE_SUBSET_STATISTICS,

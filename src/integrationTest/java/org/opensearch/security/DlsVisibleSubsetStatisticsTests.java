@@ -19,6 +19,7 @@ import org.junit.BeforeClass;
 import org.junit.ClassRule;
 import org.junit.Test;
 
+import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest;
 import org.opensearch.action.bulk.BulkRequestBuilder;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
@@ -65,6 +66,12 @@ public class DlsVisibleSubsetStatisticsTests {
     static final String INDEX_DFS_PHYSICAL = "dls_stats_dfs_physical";
     /** The documents {@link #ONCOLOGY_READER} may read in {@link #INDEX}, in an index of their own. */
     private static final String ONCOLOGY_PHYSICAL = "dls_stats_oncology_physical";
+    /** {@link #INDEX} plus readable documents outside {@link #FILTERED_ALIAS}. */
+    static final String INDEX_ALIASED = "dls_stats_aliased";
+    static final String INDEX_DFS_ALIASED = "dls_stats_dfs_aliased";
+    /** A {@code filtered_stats} alias over {@link #INDEX_ALIASED} that admits region z only. */
+    static final String FILTERED_ALIAS = "dls_stats_filtered_alias";
+    static final String FILTERED_ALIAS_DFS = "dls_stats_dfs_filtered_alias";
     static final String HIDDEN_TERM = "infarction";
     static final String SAMPLE_ONLY_TERM = "zzqxkjpwvbm";
 
@@ -151,6 +158,8 @@ public class DlsVisibleSubsetStatisticsTests {
                 oncology.add(client.prepareIndex(ONCOLOGY_PHYSICAL).setSource(hiddenDocument(i)));
             }
             assertThat(oncology.get().hasFailures(), equalTo(false));
+            createAliasedCorpus(client, INDEX_ALIASED, FILTERED_ALIAS, 1);
+            createAliasedCorpus(client, INDEX_DFS_ALIASED, FILTERED_ALIAS_DFS, 3);
             client.prepareIndex(LOOKUP_INDEX).setId("allowed").setSource("depts", List.of("cardiology")).setRefreshPolicy(IMMEDIATE).get();
 
             create(client, INDEX_ROLES, 1);
@@ -245,6 +254,66 @@ public class DlsVisibleSubsetStatisticsTests {
         for (int i = 0; i < 2; i++) {
             assertThat(topScore(search(ONCOLOGY_READER, INDEX, matchQuery(HIDDEN_TERM)), 200), closeTo(oncologyExpected, 0.0001));
             assertThat(bm25SampleScore(INDEX, HIDDEN_TERM, false), closeTo(cardiologyExpected, 0.0001));
+        }
+    }
+
+    @Test
+    public void settingOnScopesStatisticsOfAFilteredStatsAliasToTheAliasAndDls() {
+        TestSecurityConfig.User user = CARDIOLOGY_READER;
+        setVisibleSubsetStatistics(true);
+        // The alias filter still restricts the documents: 21 of the 51 cardiology documents are in region z.
+        assertThat(hits(search(user, FILTERED_ALIAS, "{\"query\":{\"match_all\":{}}}")), equalTo(21));
+        for (String term : new String[] { HIDDEN_TERM, SAMPLE_ONLY_TERM }) {
+            assertThat(term, sampleScore(user, FILTERED_ALIAS, term, false), closeTo(physicalScore(INDEX_PHYSICAL, term, false), 0.0001));
+            assertThat(
+                term + " with dfs over three shards",
+                sampleScore(user, FILTERED_ALIAS_DFS, term, true),
+                closeTo(physicalScore(INDEX_DFS_PHYSICAL, term, true), 0.0001)
+            );
+        }
+    }
+
+    @Test
+    public void settingOnScopesStatisticsOfAPointInTimeSearch() {
+        setVisibleSubsetStatistics(true);
+        assertThat(pitSampleScore(INDEX, false), closeTo(physicalScore(INDEX_PHYSICAL, HIDDEN_TERM, false), 0.0001));
+        assertThat(pitSampleScore(INDEX_DFS, true), closeTo(physicalScore(INDEX_DFS_PHYSICAL, HIDDEN_TERM, true), 0.0001));
+        assertThat(pitSampleScore(FILTERED_ALIAS, false), closeTo(physicalScore(INDEX_PHYSICAL, HIDDEN_TERM, false), 0.0001));
+        assertThat(pitSampleScore(FILTERED_ALIAS_DFS, true), closeTo(physicalScore(INDEX_DFS_PHYSICAL, HIDDEN_TERM, true), 0.0001));
+    }
+
+    @Test
+    public void settingOnKeepsTheStatisticsOfEveryPageOfAScroll() {
+        setVisibleSubsetStatistics(true);
+        for (TestSecurityConfig.User user : new TestSecurityConfig.User[] { CARDIOLOGY_READER, LOOKUP_READER }) {
+            try (TestRestClient client = cluster.getRestClient(user)) {
+                TestRestClient.HttpResponse first = client.postJson(
+                    INDEX_DFS + "/_search?scroll=1m&search_type=dfs_query_then_fetch",
+                    "{\"size\":10,\"query\":{\"match\":{\"content\":\"note\"}}}"
+                );
+                first.assertStatusCode(200);
+                TestRestClient.HttpResponse second = client.postJson(
+                    "_search/scroll",
+                    "{\"scroll\":\"1m\",\"scroll_id\":\"" + first.getTextFromJsonBody("/_scroll_id") + "\"}"
+                );
+                second.assertStatusCode(200);
+                Map<String, Double> scores = new HashMap<>();
+                for (TestRestClient.HttpResponse page : List.of(first, second)) {
+                    assertThat(page.getBody(), page.getTextFromJsonBody("/_shards/failed"), equalTo("0"));
+                    for (int i = 0; i < 10; i++) {
+                        double score = Double.parseDouble(page.getTextFromJsonBody("/hits/hits/" + i + "/_score"));
+                        assertThat(user.getName() + " page hit " + i, score, not(closeTo(1.0, 0.0001)));
+                        assertThat(
+                            "no hit repeats",
+                            scores.put(page.getTextFromJsonBody("/hits/hits/" + i + "/_id"), score),
+                            equalTo(null)
+                        );
+                    }
+                }
+            }
+            try (TestRestClient client = cluster.getRestClient(ADMIN)) {
+                client.delete("_search/scroll/_all").assertStatusCode(200);
+            }
         }
     }
 
@@ -377,6 +446,32 @@ public class DlsVisibleSubsetStatisticsTests {
         return topScore(search(ADMIN, index + (dfs ? "?search_type=dfs_query_then_fetch" : ""), matchQuery(term)), 1);
     }
 
+    /** Score of the sample holding {@link #HIDDEN_TERM}, searching a point in time over {@code target} as cardiology reader. */
+    private static double pitSampleScore(String target, boolean dfs) {
+        String pitId;
+        try (TestRestClient client = cluster.getRestClient(CARDIOLOGY_READER)) {
+            TestRestClient.HttpResponse created = client.post(target + "/_search/point_in_time?keep_alive=1m");
+            created.assertStatusCode(200);
+            pitId = created.getTextFromJsonBody("/pit_id");
+        }
+        try {
+            double score = topScore(
+                search(
+                    CARDIOLOGY_READER,
+                    dfs ? "?search_type=dfs_query_then_fetch" : "",
+                    "{\"pit\":{\"id\":\"" + pitId + "\"},\"query\":{\"match\":{\"content\":\"" + HIDDEN_TERM + "\"}}}"
+                ),
+                1
+            );
+            assertThat("expected BM25, not a constant-score fallback", score, not(closeTo(1.0, 0.0001)));
+            return score;
+        } finally {
+            try (TestRestClient client = cluster.getRestClient(ADMIN)) {
+                client.delete("_search/point_in_time", TestRestClient.json("pit_id", List.of(pitId))).assertStatusCode(200);
+            }
+        }
+    }
+
     /** Score of the single readable sample that holds {@code term}, searching as {@code user}. */
     private static double sampleScore(TestSecurityConfig.User user, String index, String term, boolean dfs) {
         try (TestRestClient client = cluster.getRestClient(user)) {
@@ -455,6 +550,37 @@ public class DlsVisibleSubsetStatisticsTests {
             client.prepareIndex(index)
                 .setSource("dept", "cardiology", "region", "z", "content", "sample " + HIDDEN_TERM + " " + SAMPLE_ONLY_TERM)
         );
+    }
+
+    /**
+     * The corpus of {@link #createCorpus} plus 30 readable documents in region w that hold {@link #HIDDEN_TERM}, under a
+     * {@code filtered_stats} alias that admits region z. The documents both the alias and DLS admit are those of
+     * {@link #createReadableCorpus}.
+     */
+    static void createAliasedCorpus(Client client, String index, String alias, int shards) {
+        create(client, index, shards);
+        BulkRequestBuilder bulk = client.prepareBulk().setRefreshPolicy(IMMEDIATE);
+        for (int i = 0; i < 200; i++) {
+            bulk.add(client.prepareIndex(index).setSource(hiddenDocument(i)));
+        }
+        for (int i = 0; i < 30; i++) {
+            bulk.add(
+                client.prepareIndex(index).setSource("dept", "cardiology", "region", "w", "content", "outside " + HIDDEN_TERM + " w" + i)
+            );
+        }
+        addReadable(client, bulk, index);
+        assertThat(bulk.get().hasFailures(), equalTo(false));
+        client.admin()
+            .indices()
+            .prepareAliases()
+            .addAliasAction(
+                IndicesAliasesRequest.AliasActions.add()
+                    .index(index)
+                    .alias(alias)
+                    .filter(QueryBuilders.termQuery("region", "z"))
+                    .scoringMode("filtered_stats")
+            )
+            .get();
     }
 
     private static void create(Client client, String index, int shards) {

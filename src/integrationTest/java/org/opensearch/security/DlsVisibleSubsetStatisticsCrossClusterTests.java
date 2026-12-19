@@ -10,6 +10,7 @@
 package org.opensearch.security;
 
 import java.util.List;
+import java.util.Map;
 
 import org.junit.After;
 import org.junit.Before;
@@ -17,6 +18,8 @@ import org.junit.BeforeClass;
 import org.junit.ClassRule;
 import org.junit.Test;
 
+import org.opensearch.action.bulk.BulkRequestBuilder;
+import org.opensearch.common.settings.Settings;
 import org.opensearch.test.framework.TestSecurityConfig;
 import org.opensearch.test.framework.certificate.TestCertificates;
 import org.opensearch.test.framework.cluster.ClusterManager;
@@ -28,6 +31,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.opensearch.action.support.WriteRequest.RefreshPolicy.IMMEDIATE;
 import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.HIDDEN_TERM;
 import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.INDEX;
 import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.INDEX_DFS;
@@ -49,6 +53,9 @@ import static org.opensearch.test.framework.TestSecurityConfig.Role.ALL_ACCESS;
 public class DlsVisibleSubsetStatisticsCrossClusterTests {
 
     private static final String REMOTE = "dlsStatsRemote";
+    private static final String NESTED = "dls_stats_nested";
+    private static final String NESTED_PHYSICAL = "dls_stats_nested_physical";
+    private static final String ONE_SHARD = "on_one_shard";
 
     private static final TestSecurityConfig.User ADMIN = new TestSecurityConfig.User("admin").roles(ALL_ACCESS);
 
@@ -97,6 +104,8 @@ public class DlsVisibleSubsetStatisticsCrossClusterTests {
             createCorpus(client, INDEX_DFS, 3);
             createReadableCorpus(client, INDEX_PHYSICAL, 1);
             createReadableCorpus(client, INDEX_DFS_PHYSICAL, 3);
+            createNestedCorpus(client, NESTED, true);
+            createNestedCorpus(client, NESTED_PHYSICAL, false);
         }
     }
 
@@ -148,6 +157,47 @@ public class DlsVisibleSubsetStatisticsCrossClusterTests {
     @Test
     public void remoteShardScoresWithoutStatisticsUnderDfs() {
         assertThat(remoteSampleScore(CARDIOLOGY_READER, INDEX_DFS, HIDDEN_TERM, true, false), closeTo(1.0, 0.0001));
+    }
+
+    @Test
+    public void remoteShardScoresARescoreQueryWithoutStatisticsUnderDfs() {
+        String rescore = "{\"query\":{\"match\":{\"content\":\""
+            + SAMPLE_ONLY_TERM
+            + "\"}},\"rescore\":{\"window_size\":10,\"query\":{\"rescore_query\":{\"match\":{\"content\":\""
+            + HIDDEN_TERM
+            + "\"}},\"query_weight\":0,\"rescore_query_weight\":1}}}";
+        assertThat(topScore(remoteSearch(CARDIOLOGY_READER, INDEX_DFS, true, false, rescore), "/hits/hits/0/_score"), closeTo(1.0, 0.0001));
+    }
+
+    @Test
+    public void remoteShardScopesTheStatisticsOfInnerHits() {
+        double expected = topScore(
+            search(remoteCluster, ADMIN, NESTED_PHYSICAL + "/_search", nestedQuery()),
+            "/hits/hits/0/inner_hits/notes/hits/hits/0/_score"
+        );
+        double score = topScore(
+            remoteSearch(CARDIOLOGY_READER, NESTED, false, false, nestedQuery()),
+            "/hits/hits/0/inner_hits/notes/hits/hits/0/_score"
+        );
+        assertThat("expected BM25, not a constant-score fallback", score, not(closeTo(1.0, 0.0001)));
+        assertThat(score, closeTo(expected, 0.0001));
+    }
+
+    @Test
+    public void remoteShardScoresInnerHitsWithoutStatisticsUnderDfs() {
+        assertThat(
+            topScore(
+                remoteSearch(CARDIOLOGY_READER, NESTED, true, false, nestedQuery()),
+                "/hits/hits/0/inner_hits/notes/hits/hits/0/_score"
+            ),
+            closeTo(1.0, 0.0001)
+        );
+    }
+
+    private static String nestedQuery() {
+        return "{\"query\":{\"nested\":{\"path\":\"notes\",\"query\":{\"match\":{\"notes.text\":\""
+            + HIDDEN_TERM
+            + "\"}},\"inner_hits\":{}}}}";
     }
 
     /** Score of the single readable sample that holds {@code term}, searching the remote cluster from the local one. */
@@ -221,4 +271,50 @@ public class DlsVisibleSubsetStatisticsCrossClusterTests {
         }
     }
 
+    /**
+     * Two shards, with every document routed to one of them so a search reads one shard's statistics and fetches its
+     * inner hits in a separate request. With {@code hidden}, oncology parents whose notes hold {@link #HIDDEN_TERM} come
+     * first; the readable cardiology parents follow in both indices.
+     */
+    private static void createNestedCorpus(Client client, String index, boolean hidden) {
+        client.admin()
+            .indices()
+            .prepareCreate(index)
+            .setSettings(Settings.builder().put("index.number_of_shards", 2).put("index.number_of_replicas", 0))
+            .setMapping(
+                Map.of(
+                    "properties",
+                    Map.of(
+                        "dept",
+                        Map.of("type", "keyword"),
+                        "notes",
+                        Map.of("type", "nested", "properties", Map.of("text", Map.of("type", "text")))
+                    )
+                )
+            )
+            .get();
+        BulkRequestBuilder bulk = client.prepareBulk().setRefreshPolicy(IMMEDIATE);
+        if (hidden) {
+            for (int i = 0; i < 200; i++) {
+                bulk.add(
+                    client.prepareIndex(index)
+                        .setRouting(ONE_SHARD)
+                        .setSource(nestedDocument("oncology", "filler " + HIDDEN_TERM + " n" + i))
+                );
+            }
+        }
+        for (int i = 0; i < 20; i++) {
+            bulk.add(client.prepareIndex(index).setRouting(ONE_SHARD).setSource(nestedDocument("cardiology", "cardio note " + i)));
+        }
+        bulk.add(
+            client.prepareIndex(index)
+                .setRouting(ONE_SHARD)
+                .setSource(nestedDocument("cardiology", "sample " + HIDDEN_TERM + " " + SAMPLE_ONLY_TERM))
+        );
+        assertThat(bulk.get().hasFailures(), equalTo(false));
+    }
+
+    private static Map<String, Object> nestedDocument(String dept, String text) {
+        return Map.of("dept", dept, "notes", List.of(Map.of("text", text)));
+    }
 }

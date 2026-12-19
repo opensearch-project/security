@@ -301,6 +301,7 @@ public class DlsFilterLevelActionHandler {
             if (query == null) {
                 searchSource.query(QueryBuilders.matchAllQuery());
             }
+            DlsVisibleSubset.markDeclared(threadContext);
         }
 
         if (!tryApplyFilterLevelDls(searchSource, dlsQuery, applyDlsFilterToHybridQuery, listener)) {

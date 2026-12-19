@@ -39,6 +39,9 @@ public interface DlsFlsRequestValve {
 
     void handleSearchContext(SearchContext context, ThreadPool threadPool);
 
+    /** Prepares the context of a fetch phase, which scores inner hits and explanations through its own searcher. */
+    default void handleFetchContext(SearchContext context) {}
+
     void onQueryPhase(QuerySearchResult queryResult);
 
     boolean hasFlsOrFieldMasking(String index) throws PrivilegesEvaluationException;

@@ -12,6 +12,7 @@
 package org.opensearch.security.configuration;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.util.Collection;
 import java.util.Comparator;
@@ -28,7 +29,7 @@ import org.apache.logging.log4j.Logger;
 import org.apache.lucene.search.BooleanClause.Occur;
 import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.ConstantScoreQuery;
-import org.apache.lucene.search.Query;
+import org.apache.lucene.search.similarities.BooleanSimilarity;
 import org.apache.lucene.util.BytesRef;
 
 import org.opensearch.OpenSearchException;
@@ -501,7 +502,9 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         if (dlsRestrictionMap.containsAny(DlsRestriction::containsTermLookupQuery)) {
             return;
         }
-        DlsFilterLevelActionHandler.addVisibleSubset(searchRequest, dlsRestrictionMap, indices);
+        if (DlsFilterLevelActionHandler.addVisibleSubset(searchRequest, dlsRestrictionMap, indices)) {
+            DlsVisibleSubset.markDeclared(threadContext);
+        }
     }
 
     static boolean shouldUseFilterLevelDlsInAdaptiveMode(boolean hasDlsRestrictions, boolean containsTermLookupQuery) {
@@ -543,28 +546,108 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
     }
 
     /**
-     * Scores with constant score when the setting is on and the search declares no visible subset, so it never scores
-     * against statistics over documents that DLS hides.
+     * Makes sure a shard search of a DLS-restricted index never scores against statistics over documents that DLS hides.
+     * <p>
+     * Nothing changes when the coordinating node declared the restriction. Otherwise, without dfs, the shard declares
+     * {@code declarable} itself. When it cannot, because the restriction is not known here, dfs has already collected
+     * statistics over the whole shard, or an alias filter holds the declaration, the searcher scores with
+     * {@link BooleanSimilarity}, which reads no corpus statistics. That also covers rescoring and inner hits. With
+     * {@code constantScoreQuery}, the main query also scores every hit the same.
+     *
+     * @param declarable the restriction the shard may declare, or null when it cannot declare one
+     * @param constantScoreQuery whether to give the main query a constant score when the shard cannot declare
+     * @return whether the main query changed
      */
-    private void requireVisibleSubset(SearchContext searchContext) {
-        if (visibleSubsetStatisticsEnabled && searchContext.searcher().hasVisibleSubset() == false) {
-            searchContext.parsedQuery(new ParsedQuery(new ConstantScoreQuery(searchContext.parsedQuery().query())));
-            searchContext.preProcess(true);
+    private boolean scopeStatistics(SearchContext searchContext, DlsRestriction declarable, boolean constantScoreQuery) {
+        if (!visibleSubsetStatisticsEnabled || DlsVisibleSubset.isDeclared(searchContext, threadContext)) {
+            return false;
         }
+        if (declarable != null
+            && searchContext.request().searchType() != SearchType.DFS_QUERY_THEN_FETCH
+            && declareVisibleSubset(searchContext, declarable)) {
+            return false;
+        }
+        searchContext.searcher().setSimilarity(new BooleanSimilarity());
+        if (constantScoreQuery) {
+            searchContext.parsedQuery(new ParsedQuery(new ConstantScoreQuery(searchContext.parsedQuery().query())));
+            return true;
+        }
+        return false;
     }
 
     /**
      * Declares the DLS restriction as the population for relevance statistics on the shard's searcher. Converting the
      * rewritten marker to a Lucene query makes the declaration.
+     *
+     * @return false when the searcher already holds a different declaration
      */
-    private static void declareVisibleSubset(SearchContext searchContext, DlsRestriction dlsRestriction) throws IOException {
+    private static boolean declareVisibleSubset(SearchContext searchContext, DlsRestriction dlsRestriction) {
         BoolQueryBuilder rules = QueryBuilders.boolQuery().minimumShouldMatch(1);
         for (DocumentPrivileges.RenderedDlsQuery rule : dlsRestriction.getQueries()) {
             rules.should(rule.getQueryBuilder());
         }
         QueryShardContext queryShardContext = searchContext.getQueryShardContext();
-        // Rewrite as QueryShardContext.toQuery does: a terms query with no values, for example, has no Lucene form.
-        Rewriteable.rewrite(new VisibleSubsetQueryBuilder(rules), queryShardContext, true).toQuery(queryShardContext);
+        try {
+            // Rewrite as QueryShardContext.toQuery does: a terms query with no values, for example, has no Lucene form.
+            Rewriteable.rewrite(new VisibleSubsetQueryBuilder(rules), queryShardContext, true).toQuery(queryShardContext);
+            return true;
+        } catch (IllegalStateException e) {
+            // Core accepts one declaration per search, and an alias filter can hold it.
+            log.debug("Could not declare the DLS restriction as the visible subset", e);
+            return false;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * The DLS restriction of the user on the index of a shard search, after the document allowlist, or null for a
+     * search that DLS does not restrict here.
+     */
+    private DlsRestriction shardRestriction(String index) throws PrivilegesEvaluationException {
+        if (dlsFlsBaseContext.isPrivilegedConfigRequest() || threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER) == null) {
+            return null;
+        }
+        PrivilegesEvaluationContext privilegesEvaluationContext = this.dlsFlsBaseContext.getPrivilegesEvaluationContext();
+        if (privilegesEvaluationContext == null) {
+            return null;
+        }
+        DlsRestriction dlsRestriction = dlsFlsBaseContext.config()
+            .getDocumentPrivileges()
+            .getRestriction(privilegesEvaluationContext, index);
+        DocumentAllowList documentAllowList = DocumentAllowList.get(threadContext);
+        if (!dlsRestriction.isUnrestricted()
+            && documentAllowList.isEntryForIndexPresent(index)
+            && documentAllowList.isAllowed(index, DocumentAllowList.ANY_DOCUMENT_ID)) {
+            log.debug("Lifting DLS for {} due to present document allowlist", index);
+            return null;
+        }
+        return dlsRestriction.isUnrestricted() ? null : dlsRestriction;
+    }
+
+    @Override
+    public void handleFetchContext(SearchContext searchContext) {
+        if (!visibleSubsetStatisticsEnabled
+            || searchContext.suggest() != null
+            || DlsVisibleSubset.isDeclared(searchContext, threadContext)) {
+            return;
+        }
+        try {
+            if (dlsFlsBaseContext.isDlsDoneOnFilterLevel()) {
+                scopeStatistics(searchContext, null, false);
+                return;
+            }
+            DlsRestriction dlsRestriction = shardRestriction(searchContext.indexShard().shardId().getIndexName());
+            if (dlsRestriction == null) {
+                return;
+            }
+            // Filter-level DLS restricts with a query that the shard does not know.
+            boolean filterLevel = mode == Mode.FILTER_LEVEL || (mode == Mode.ADAPTIVE && dlsRestriction.containsTermLookupQuery());
+            scopeStatistics(searchContext, filterLevel ? null : dlsRestriction, false);
+        } catch (Exception e) {
+            log.error("Error in handleFetchContext()", e);
+            throw new RuntimeException("Error evaluating dls for a fetch phase: " + e, e);
+        }
     }
 
     @Override
@@ -584,8 +667,11 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 // For filter level DLS, the query was already modified to include the DLS restrictions.
                 // Thus, we can exist here early.
                 log.trace("handleSearchContext(): DLS is done on the filter level; no query rewriting necessary");
-                if (dlsFlsBaseContext.isDlsDoneOnFilterLevel()) {
-                    requireVisibleSubset(searchContext);
+                // The later pages of a scroll lose the header that says filter-level DLS was done.
+                if (visibleSubsetStatisticsEnabled
+                    && (dlsFlsBaseContext.isDlsDoneOnFilterLevel() || shardRestriction(index) != null)
+                    && scopeStatistics(searchContext, null, true)) {
+                    searchContext.preProcess(true);
                 }
                 return;
             }
@@ -639,6 +725,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                     // The dedicated marker keeps reader-level DLS active for aggregations, suggestions, and other paths.
                     // This check intentionally follows the star-tree safeguard above.
                     log.trace("handleSearchContext(): DLS is applied to the hybrid query; preserving reader-level DLS");
+                    // A hybrid query must stay at the top level, so it keeps its query and loses only the statistics.
+                    scopeStatistics(searchContext, dlsRestriction, false);
                     return;
                 }
 
@@ -649,7 +737,9 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                     // on which dlsFlsBaseContext.isDlsDoneOnFilterLevel() is based on. Thus, we need to check here again the deeper
                     // conditions.
                     log.trace("DlsRestriction: contains TLQ.");
-                    requireVisibleSubset(searchContext);
+                    if (scopeStatistics(searchContext, null, true)) {
+                        searchContext.preProcess(true);
+                    }
                     return;
                 }
 
@@ -660,17 +750,10 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 if (visibleSubsetStatisticsEnabled) {
                     // As a FILTER clause the restriction no longer adds to the score, which otherwise grows with the
                     // number of a user's roles that match a document and so reorders results.
-                    Query query = Queries.filtered(searchContext.parsedQuery().query(), restrictionBuilder.build());
-                    if (searchContext.searcher().hasVisibleSubset() == false) {
-                        // The coordinating node did not declare the restriction in the request.
-                        if (searchContext.request().searchType() == SearchType.DFS_QUERY_THEN_FETCH) {
-                            // The dfs phase has already collected statistics over the whole shard.
-                            query = new ConstantScoreQuery(query);
-                        } else {
-                            declareVisibleSubset(searchContext, dlsRestriction);
-                        }
-                    }
-                    searchContext.parsedQuery(new ParsedQuery(query));
+                    searchContext.parsedQuery(
+                        new ParsedQuery(Queries.filtered(searchContext.parsedQuery().query(), restrictionBuilder.build()))
+                    );
+                    scopeStatistics(searchContext, dlsRestriction, true);
                 } else {
                     restrictionBuilder.add(searchContext.parsedQuery().query(), Occur.MUST);
                     searchContext.parsedQuery(new ParsedQuery(restrictionBuilder.build()));
