@@ -25,10 +25,11 @@ import org.opensearch.core.common.Strings;
 import org.opensearch.rule.attribute_extractor.AttributeExtractor;
 import org.opensearch.rule.autotagging.Attribute;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
 
 /**
- * This class extracts the principal (username and roles) from a request
+ * This class extracts the principal (username, mapped roles and backend roles) from a request
  */
 public class PrincipalExtractor implements AttributeExtractor<String> {
     private final ThreadPool threadPool;
@@ -52,6 +53,14 @@ public class PrincipalExtractor implements AttributeExtractor<String> {
             principals.add(String.join("|", PrincipalAttribute.USERNAME, userPrincipalInfo.getUserName()));
             for (String role : userPrincipalInfo.getRoles()) {
                 principals.add(String.join("|", PrincipalAttribute.ROLE, role));
+            }
+            // Backend roles come from the User rather than the user info string, whose backend role list is
+            // comma-joined without escaping, so a role containing a comma (such as an LDAP DN) can't be recovered.
+            User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+            if (user != null) {
+                for (String backendRole : user.getRoles()) {
+                    principals.add(String.join("|", PrincipalAttribute.BACKEND_ROLE, backendRole));
+                }
             }
         }
         return principals;
