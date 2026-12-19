@@ -28,6 +28,7 @@ import com.google.common.collect.ImmutableSet;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.lucene.index.IndexableField;
+import org.apache.lucene.util.BytesRef;
 
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.core.xcontent.ToXContentObject;
@@ -353,18 +354,33 @@ public class ResourcePluginInfo {
      * @return the first non-{@code null} string or UTF-8-decoded binary value of the field, or {@code null} if no such value exists
      */
     public static String extractFieldFromIndexOp(String fieldName, Engine.Index indexOp) {
-        String fieldValue = null;
         for (IndexableField f : indexOp.parsedDoc().rootDoc().getFields(fieldName)) {
-            if (f.stringValue() != null) {
-                fieldValue = f.stringValue();
-                break;
-            }
-            if (f.binaryValue() != null) { // e.g., BytesRef-backed
-                fieldValue = f.binaryValue().utf8ToString();
-                break;
+            String text = fieldText(f);
+            if (text != null) {
+                return text;
             }
         }
-        return fieldValue;
+        return null;
+    }
+
+    /**
+     * The value of one Lucene field of a parsed document as text: its string, its number, or its bytes as UTF-8. A point
+     * field holds the value packed for range search, which is not text, so it gives {@code null}; the number then comes
+     * from the doc values or the stored field of the same name. Numeric doc values hold the mapper's encoding, so only
+     * integer types read back as written.
+     */
+    private static String fieldText(IndexableField f) {
+        if (f.stringValue() != null) {
+            return f.stringValue();
+        }
+        if (f.fieldType().pointDimensionCount() > 0) {
+            return null;
+        }
+        if (f.numericValue() != null) {
+            return f.numericValue().toString();
+        }
+        BytesRef bytes = f.binaryValue();
+        return bytes == null ? null : bytes.utf8ToString();
     }
 
     /**
@@ -380,10 +396,9 @@ public class ResourcePluginInfo {
     public static Set<String> extractMultiValuedFieldFromIndexOp(String fieldName, Engine.Index indexOp) {
         Set<String> values = new HashSet<>();
         for (IndexableField f : indexOp.parsedDoc().rootDoc().getFields(fieldName)) {
-            if (f.stringValue() != null) {
-                values.add(f.stringValue());
-            } else if (f.binaryValue() != null) { // e.g., BytesRef-backed
-                values.add(f.binaryValue().utf8ToString());
+            String text = fieldText(f);
+            if (text != null) {
+                values.add(text);
             }
         }
         return values;
