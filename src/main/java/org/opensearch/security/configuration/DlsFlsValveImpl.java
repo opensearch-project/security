@@ -574,7 +574,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 assert searchContext.parsedQuery() != null;
 
                 // Multiple role queries may match the same document. They determine eligibility only.
-                BooleanQuery policy = dlsRestriction.toBooleanQueryBuilder(searchContext.getQueryShardContext(), null).build();
+                BooleanQuery policy = dlsRestriction.toQuery(searchContext.getQueryShardContext());
                 BooleanQuery query = new BooleanQuery.Builder().add(searchContext.parsedQuery().query(), Occur.MUST)
                     .add(policy, Occur.FILTER)
                     .build();
