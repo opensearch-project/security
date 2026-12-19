@@ -14,6 +14,8 @@ package org.opensearch.security.auth.http.saml;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
@@ -29,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import javax.net.ssl.KeyManagerFactory;
 
 import com.google.common.collect.ImmutableMap;
@@ -64,6 +67,7 @@ import tools.jackson.core.type.TypeReference;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.opensearch.security.auth.http.saml.HTTPSamlAuthenticator.IDP_METADATA_CONTENT;
+import static org.opensearch.security.auth.http.saml.HTTPSamlAuthenticator.IDP_METADATA_FILE;
 import static org.opensearch.security.auth.http.saml.HTTPSamlAuthenticator.IDP_METADATA_URL;
 
 public class HTTPSamlAuthenticatorTest {
@@ -912,6 +916,180 @@ public class HTTPSamlAuthenticatorTest {
             .withContent(new BytesArray(authtokenPostJson))
             .withHeaders(ImmutableMap.of("Content-Type", "application/json"))
             .build();
+    }
+
+    @Test
+    public void loginThatStartedBeforeDestroyCompletes() throws Exception {
+        // A SAML login that is still running when its configuration is destroyed (#6814): destroy() stops only the
+        // metadata refresh timer and keeps the loaded metadata, so the login completes
+        mockSamlIdpServer.setSignResponses(true);
+        mockSamlIdpServer.loadSigningKeys("saml/kirk-keystore.jks", "kirk");
+        mockSamlIdpServer.setAuthenticateUser("horst");
+        mockSamlIdpServer.setEndpointQueryString(null);
+        final HTTPSamlAuthenticator samlAuthenticator = new HTTPSamlAuthenticator(
+            Settings.builder()
+                .put(IDP_METADATA_URL, mockSamlIdpServer.getMetadataUri())
+                .put("kibana_url", "http://wherever")
+                .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
+                .put("jwt.key.kty", "oct")
+                .put("jwt.key.k", "abc")
+                .put("path.home", ".")
+                .build(),
+            null
+        );
+        final AuthenticateHeaders authenticateHeaders = getAutenticateHeaders(samlAuthenticator);
+        final String encodedSamlResponse = mockSamlIdpServer.handleSsoGetRequestURI(authenticateHeaders.location);
+
+        samlAuthenticator.destroy();
+
+        final String responseJson = getResponse(samlAuthenticator, buildTokenExchangeRestRequest(encodedSamlResponse, authenticateHeaders));
+        final HashMap<String, Object> response = DefaultObjectMapper.objectMapper()
+            .readValue(responseJson, new TypeReference<HashMap<String, Object>>() {
+            });
+        final String authorization = (String) response.get("authorization");
+        Assert.assertNotNull("Expected authorization attribute in JSON: " + responseJson, authorization);
+        assertThat(SignedJWT.parse(authorization.replaceAll("\\s*bearer\\s*", "")).getJWTClaimsSet().getClaim("sub"), is("horst"));
+    }
+
+    @Test
+    public void destroyStopsTheRefreshTimerOfAggregatedMetadata() throws Exception {
+        // Aggregated metadata with many IdP entities, as published by federations; the looked-up entity is the last one
+        final String entity = FileHelper.loadFile("saml/metadata.xml")
+            .stripLeading()
+            .replaceFirst("(?s)^.*?(<md:EntityDescriptor.*</md:EntityDescriptor>).*$", "$1");
+        final StringBuilder metadata = new StringBuilder(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<md:EntitiesDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\">\n"
+        );
+        for (int i = 0; i < 2_000; i++) {
+            metadata.append(entity.replace("entityID=\"http://test.entity\"", "entityID=\"http://test.entity/" + i + "\"")).append('\n');
+        }
+        metadata.append(entity).append("\n</md:EntitiesDescriptor>\n");
+        final Path metadataFile = Files.createTempFile("saml-aggregated-metadata", ".xml");
+        try {
+            Files.writeString(metadataFile, metadata);
+            final Set<Thread> timersBefore = metadataResolverTimers();
+            final HTTPSamlAuthenticator samlAuthenticator = new HTTPSamlAuthenticator(
+                Settings.builder()
+                    .put(IDP_METADATA_FILE, metadataFile.toString())
+                    .put("idp.entity_id", "http://test.entity")
+                    .put("kibana_url", "http://wherever")
+                    .put("jwt.key.kty", "oct")
+                    .put("jwt.key.k", "abc")
+                    .put("path.home", ".")
+                    .build(),
+                null
+            );
+            Assert.assertNotNull(getAutenticateHeaders(samlAuthenticator).location);
+
+            samlAuthenticator.destroy();
+
+            assertNoNewMetadataResolverTimer(timersBefore, "refresh timer still running after destroy()");
+            Assert.assertNotNull("the loaded metadata is still usable", getAutenticateHeaders(samlAuthenticator).location);
+        } finally {
+            Files.deleteIfExists(metadataFile);
+        }
+    }
+
+    @Test
+    public void destroyStopsTheMetadataUrlRefreshTimer() throws Exception {
+        assertDestroyStopsTheRefreshTimer(
+            Settings.builder()
+                .put(IDP_METADATA_URL, mockSamlIdpServer.getMetadataUri())
+                .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
+        );
+    }
+
+    @Test
+    public void destroyStopsTheMetadataFileRefreshTimer() throws Exception {
+        final Path metadataFile = Files.createTempFile("saml-metadata", ".xml");
+        try {
+            Files.writeString(metadataFile, FileHelper.loadFile("saml/metadata.xml").stripLeading());
+            assertDestroyStopsTheRefreshTimer(
+                Settings.builder().put(IDP_METADATA_FILE, metadataFile.toString()).put("idp.entity_id", "http://test.entity")
+            );
+        } finally {
+            Files.deleteIfExists(metadataFile);
+        }
+    }
+
+    @Test
+    public void constructorFailureStopsTheMetadataRefreshTimer() throws Exception {
+        final Set<Thread> timersBefore = metadataResolverTimers();
+        final Settings settings = Settings.builder()
+            .put(IDP_METADATA_URL, mockSamlIdpServer.getMetadataUri())
+            .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
+            .put("kibana_url", "http://wherever")
+            .put("path.home", ".")
+            .build();
+
+        // No exchange_key: the authenticator fails after its metadata resolver has started
+        Assert.assertThrows(RuntimeException.class, () -> new HTTPSamlAuthenticator(settings, null));
+
+        assertNoNewMetadataResolverTimer(timersBefore, "refresh timer still running after a failed constructor");
+    }
+
+    @Test
+    public void constructorFailureKeepsTheOriginalCauseWhenCleanupFails() {
+        final Settings settings = Settings.builder()
+            .put(IDP_METADATA_URL, mockSamlIdpServer.getMetadataUri())
+            .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
+            .put("kibana_url", "http://wherever")
+            .put("path.home", ".")
+            .build();
+
+        // No exchange_key: the constructor fails and calls destroy(), which fails here too
+        final RuntimeException thrown = Assert.assertThrows(RuntimeException.class, () -> new HTTPSamlAuthenticator(settings, null) {
+            @Override
+            public void destroy() {
+                super.destroy();
+                throw new IllegalStateException("cleanup failed");
+            }
+        });
+
+        final Throwable cause = thrown.getCause();
+        assertThat(cause, Matchers.not(Matchers.instanceOf(IllegalStateException.class)));
+        assertThat(cause.getSuppressed(), Matchers.arrayWithSize(1));
+        assertThat(cause.getSuppressed()[0].getMessage(), is("cleanup failed"));
+    }
+
+    private static void assertDestroyStopsTheRefreshTimer(final Settings.Builder idpSettings) throws Exception {
+        final Set<Thread> timersBefore = metadataResolverTimers();
+        final HTTPSamlAuthenticator samlAuthenticator = new HTTPSamlAuthenticator(
+            idpSettings.put("kibana_url", "http://wherever")
+                .put("jwt.key.kty", "oct")
+                .put("jwt.key.k", "abc")
+                .put("path.home", ".")
+                .build(),
+            null
+        );
+        assertThat("refresh timer started", newThreads(metadataResolverTimers(), timersBefore), Matchers.hasSize(1));
+
+        samlAuthenticator.destroy();
+
+        assertNoNewMetadataResolverTimer(timersBefore, "refresh timer still running after destroy()");
+    }
+
+    private static void assertNoNewMetadataResolverTimer(final Set<Thread> timersBefore, final String reason) throws InterruptedException {
+        // A cancelled timer thread ends shortly after cancel()
+        Set<Thread> remaining = newThreads(metadataResolverTimers(), timersBefore);
+        for (int i = 0; i < 50 && !remaining.isEmpty(); i++) {
+            Thread.sleep(100);
+            remaining = newThreads(metadataResolverTimers(), timersBefore);
+        }
+        assertThat(reason, remaining, Matchers.empty());
+    }
+
+    private static Set<Thread> metadataResolverTimers() {
+        return Thread.getAllStackTraces()
+            .keySet()
+            .stream()
+            .filter(t -> t.isAlive() && t.getName().startsWith("Timer for") && t.getName().contains("MetadataResolver"))
+            .collect(Collectors.toSet());
+    }
+
+    private static Set<Thread> newThreads(final Set<Thread> threads, final Set<Thread> before) {
+        threads.removeAll(before);
+        return threads;
     }
 
     @BeforeClass

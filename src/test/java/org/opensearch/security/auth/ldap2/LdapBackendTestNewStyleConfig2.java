@@ -389,6 +389,35 @@ public class LdapBackendTestNewStyleConfig2 {
     }
 
     @Test
+    public void testLoginWithDestroyedBackends() throws Exception {
+        // What a login that still runs on a previous configuration gets once that configuration is destroyed (#6814)
+        final Settings settings = createBaseSettings().putList(ConfigConstants.LDAP_HOSTS, "localhost:" + ldapPort)
+            .put("users.u1.search", "(uid={0})")
+            .put("users.u1.base", "ou=people,o=TEST")
+            .put("roles.g1.base", "ou=groups,o=TEST")
+            .put(ConfigConstants.LDAP_AUTHZ_ROLENAME, "cn")
+            .put("roles.g1.search", "(uniqueMember={0})")
+            .build();
+        final LDAPAuthenticationBackend2 authenticationBackend = new LDAPAuthenticationBackend2(settings, null);
+        final LDAPAuthorizationBackend2 authorizationBackend = new LDAPAuthorizationBackend2(settings, null);
+        final User user = authenticationBackend.authenticate(ctx("jacksonm", "secret"));
+        assertThat(authorizationBackend.addRoles(user, ctx("jacksonm", "secret")).getRoles().size(), is(2));
+
+        authenticationBackend.destroy();
+        authorizationBackend.destroy();
+
+        if (poolEnabled) {
+            // The connection pool is closed, so the login fails and BackendRegistry answers 401
+            Assert.assertThrows(OpenSearchSecurityException.class, () -> authenticationBackend.authenticate(ctx("jacksonm", "secret")));
+            Assert.assertThrows(OpenSearchSecurityException.class, () -> authorizationBackend.addRoles(user, ctx("jacksonm", "secret")));
+        } else {
+            // Without pooling every login opens its own connection, so there is nothing to release
+            Assert.assertNotNull(authenticationBackend.authenticate(ctx("jacksonm", "secret")));
+            assertThat(authorizationBackend.addRoles(user, ctx("jacksonm", "secret")).getRoles().size(), is(2));
+        }
+    }
+
+    @Test
     public void testLdapAuthorization() throws Exception {
 
         final Settings settings = createBaseSettings().putList(ConfigConstants.LDAP_HOSTS, "127.0.0.1:4", "localhost:" + ldapPort)
