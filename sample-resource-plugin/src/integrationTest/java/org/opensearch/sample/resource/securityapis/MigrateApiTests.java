@@ -911,6 +911,41 @@ public class MigrateApiTests {
         }
     }
 
+    /**
+     * A type migrated before it is protected has records when protection starts, so its owner never gets a 403. A
+     * second run after protection picks up the resources written in between.
+     */
+    @Test
+    public void testMigrateBeforeProtectingLeavesNoResourceWithoutARecord() {
+        try (TestRestClient admin = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setProtectedTypes(admin, List.of());
+            try {
+                String first = createSampleResource();
+                admin.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid()).assertStatusCode(HttpStatus.SC_OK);
+                admin.get(RESOURCE_SHARING_INDEX + "/_doc/" + first).assertStatusCode(HttpStatus.SC_OK);
+                String second = createSampleResource();
+
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+                try (TestRestClient owner = cluster.getRestClient(MIGRATION_USER)) {
+                    owner.get(SAMPLE_RESOURCE_GET_ENDPOINT + "/" + first).assertStatusCode(HttpStatus.SC_OK);
+                }
+
+                TestRestClient.HttpResponse rerun = admin.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid());
+                rerun.assertStatusCode(HttpStatus.SC_OK);
+                assertThat(rerun.bodyAsMap().get("summary").toString(), containsString("migrated 1;"));
+                admin.get(RESOURCE_SHARING_INDEX + "/_doc/" + second).assertStatusCode(HttpStatus.SC_OK);
+            } finally {
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+            }
+        }
+    }
+
+    private static void setProtectedTypes(TestRestClient admin, List<String> types) {
+        String list = types.stream().map(type -> "\"" + type + "\"").collect(java.util.stream.Collectors.joining(","));
+        admin.putJson("_cluster/settings", "{\"transient\":{\"" + OPENSEARCH_RESOURCE_SHARING_PROTECTED_TYPES + "\":[" + list + "]}}")
+            .assertStatusCode(HttpStatus.SC_OK);
+    }
+
     private String createSampleResource() {
         try (TestRestClient client = cluster.getRestClient(MIGRATION_USER)) {
             String sampleResource = """

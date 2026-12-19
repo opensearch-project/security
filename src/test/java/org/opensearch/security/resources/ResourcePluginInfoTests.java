@@ -55,6 +55,20 @@ public class ResourcePluginInfoTests {
         resourcePluginInfo = new ResourcePluginInfo();
     }
 
+    /** The migrate API sees every registered type, while the protected view narrows to the protected types. */
+    @Test
+    public void testRegisteredViewKeepsTypesThatAreNotProtected() {
+        resourcePluginInfo.setResourceSharingExtensions(Set.of(extension(provider("a", ".a", null)), extension(provider("b", ".b", null))));
+        resourcePluginInfo.updateProtectedTypes(List.of("a"));
+
+        assertNull(resourcePluginInfo.getResourceProvider("b"));
+        assertEquals(Set.of("a", "b"), resourcePluginInfo.registeredTypes());
+        assertEquals("b", resourcePluginInfo.getRegisteredProvider("b").resourceType());
+        assertEquals(Set.of(".a", ".b"), resourcePluginInfo.getRegisteredResourceIndices());
+        assertEquals("b", resourcePluginInfo.resolveRegisteredProvider(".b", field -> null).resourceType());
+        assertNull(resourcePluginInfo.resolveResourceProvider(".b", field -> null));
+    }
+
     @Test
     public void testSingleProviderNoTypeField() {
         registerProviders(List.of("monitor"), ".alerting-config", null);
