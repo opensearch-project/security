@@ -257,7 +257,7 @@ public class JwtAuthenticationTests {
             client.getAuthInfo().assertStatusCode(401);
         }
 
-        logsRule.assertThatContainExactly("JWT subject uses a reserved security prefix");
+        logsRule.assertThatContainExactly("JWT subject uses the reserved security prefix 'plugin:'");
         auditLogsRule.assertExactlyOne((AuditMessage message) -> {
             Map<String, Object> fields = message.getAsMap();
             return message.getCategory() == AuditCategory.FAILED_LOGIN

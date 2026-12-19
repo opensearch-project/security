@@ -11,7 +11,6 @@
 
 package org.opensearch.security.configuration;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -20,7 +19,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
@@ -39,6 +37,7 @@ import org.opensearch.action.search.MultiSearchRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchScrollAction;
+import org.opensearch.action.support.ContextPreservingActionListener;
 import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.metadata.Metadata;
@@ -49,6 +48,7 @@ import org.opensearch.common.document.DocumentField;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.util.concurrent.ThreadContext.StoredContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexService;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.index.mapper.MapperService;
@@ -72,7 +72,6 @@ import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
 import org.opensearch.security.queries.QueryBuilderTraverser;
 import org.opensearch.security.support.ConfigConstants;
-import org.opensearch.security.support.ReflectiveAttributeAccessors;
 import org.opensearch.security.util.ParentChildrenQueryDetector;
 import org.opensearch.transport.client.Client;
 
@@ -82,10 +81,20 @@ public class DlsFilterLevelActionHandler {
     /** The alias scoring mode that declares the alias filter as the population for relevance statistics. */
     static final String FILTERED_STATS_SCORING_MODE = "filtered_stats";
 
-    private static final Function<SearchRequest, String> LOCAL_CLUSTER_ALIAS_GETTER = ReflectiveAttributeAccessors.protectedObjectAttr(
-        "localClusterAlias",
-        String.class
-    );
+    /** Query shape and reader protection are independent: term lookup requires filter-level completion. */
+    enum QueryHandling {
+        FILTER_LEVEL(false, ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE),
+        HYBRID_FILTER_LEVEL(true, ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE),
+        HYBRID_WITH_READER_DLS(true, ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED);
+
+        final boolean injectIntoHybrid;
+        final String completionHeader;
+
+        QueryHandling(boolean injectIntoHybrid, String completionHeader) {
+            this.injectIntoHybrid = injectIntoHybrid;
+            this.completionHeader = completionHeader;
+        }
+    }
 
     public static boolean handle(
         PrivilegesEvaluationContext context,
@@ -95,7 +104,7 @@ public class DlsFilterLevelActionHandler {
         ClusterService clusterService,
         IndicesService indicesService,
         ThreadContext threadContext,
-        boolean applyDlsFilterToHybridQuery
+        QueryHandling queryHandling
     ) {
         return handle(
             context,
@@ -105,14 +114,14 @@ public class DlsFilterLevelActionHandler {
             clusterService,
             indicesService,
             threadContext,
-            applyDlsFilterToHybridQuery,
+            queryHandling,
             false
         );
     }
 
     /**
      * As {@link #handle(PrivilegesEvaluationContext, IndexToRuleMap, ActionListener, Client, ClusterService, IndicesService,
-     * ThreadContext, boolean)}, and declares the DLS query of a search as the population for its relevance statistics.
+     * ThreadContext, QueryHandling)}, and declares the DLS query of a search as the population for its relevance statistics.
      *
      * @param visibleSubsetStatistics whether to wrap the DLS query of a search in a {@link VisibleSubsetQueryBuilder}
      * @return false when the request was dispatched again or failed
@@ -125,7 +134,7 @@ public class DlsFilterLevelActionHandler {
         ClusterService clusterService,
         IndicesService indicesService,
         ThreadContext threadContext,
-        boolean applyDlsFilterToHybridQuery,
+        QueryHandling queryHandling,
         boolean visibleSubsetStatistics
     ) {
 
@@ -157,15 +166,27 @@ public class DlsFilterLevelActionHandler {
             return true;
         }
 
+        if (queryHandling != QueryHandling.HYBRID_WITH_READER_DLS
+            && request instanceof SearchRequest searchRequest
+            && SuggestionUtils.containsSuggestion(searchRequest)) {
+            listener.onFailure(
+                new OpenSearchSecurityException(
+                    "Suggestions are not supported when document-level security is applied at filter level",
+                    RestStatus.FORBIDDEN
+                )
+            );
+            return false;
+        }
+
         return new DlsFilterLevelActionHandler(
             context,
             dlsRestrictionMap,
-            listener,
+            new ContextPreservingActionListener<>(threadContext.newRestorableContext(true), listener),
             nodeClient,
             clusterService,
             indicesService,
             threadContext,
-            applyDlsFilterToHybridQuery,
+            queryHandling,
             visibleSubsetStatistics
         ).handle();
     }
@@ -180,10 +201,8 @@ public class DlsFilterLevelActionHandler {
     private final ClusterService clusterService;
     private final IndicesService indicesService;
     private final ThreadContext threadContext;
-    private final boolean applyDlsFilterToHybridQuery;
+    private final QueryHandling queryHandling;
     private final boolean visibleSubsetStatistics;
-    private BoolQueryBuilder filterLevelQueryBuilder;
-    private DocumentAllowList documentAllowlist;
 
     DlsFilterLevelActionHandler(
         PrivilegesEvaluationContext context,
@@ -193,7 +212,7 @@ public class DlsFilterLevelActionHandler {
         ClusterService clusterService,
         IndicesService indicesService,
         ThreadContext threadContext,
-        boolean applyDlsFilterToHybridQuery,
+        QueryHandling queryHandling,
         boolean visibleSubsetStatistics
     ) {
         this.action = context.getAction();
@@ -205,7 +224,7 @@ public class DlsFilterLevelActionHandler {
         this.clusterService = clusterService;
         this.indicesService = indicesService;
         this.threadContext = threadContext;
-        this.applyDlsFilterToHybridQuery = applyDlsFilterToHybridQuery;
+        this.queryHandling = queryHandling;
         this.visibleSubsetStatistics = visibleSubsetStatistics;
 
         this.requiresIndexScoping = resolved instanceof ResolvedIndices resolvedIndices
@@ -218,17 +237,14 @@ public class DlsFilterLevelActionHandler {
         // Snapshot the outer context without clearing the current one. The internal header added below remains active
         // while nodeClient dispatches the child request and is propagated to local search work; closing the stored
         // context restores the caller's headers.
-        try (StoredContext ctx = threadContext.newStoredContext(true)) {
+        try (StoredContext ignored = threadContext.newStoredContext(true)) {
 
-            threadContext.putHeader(
-                applyDlsFilterToHybridQuery
-                    ? ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED
-                    : ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE,
-                "true"
-            );
+            threadContext.putHeader(queryHandling.completionHeader, "true");
 
+            final DlsFilter filter;
             try {
-                if (!modifyQuery()) {
+                filter = buildDlsFilter(null);
+                if (filter == null) {
                     return true;
                 }
 
@@ -247,18 +263,14 @@ public class DlsFilterLevelActionHandler {
                 return false;
             }
 
-            if (filterLevelQueryBuilder == null) {
-                return true;
-            }
-
             if (request instanceof SearchRequest) {
-                return handle((SearchRequest) request, ctx);
+                return handle((SearchRequest) request, filter);
             } else if (request instanceof GetRequest) {
-                return handle((GetRequest) request, ctx);
+                return handle((GetRequest) request, filter);
             } else if (request instanceof MultiGetRequest) {
-                return handle((MultiGetRequest) request, ctx);
+                return handle((MultiGetRequest) request, filter);
             } else if (request instanceof ClusterSearchShardsRequest) {
-                return handle((ClusterSearchShardsRequest) request, ctx);
+                return handle((ClusterSearchShardsRequest) request);
             } else {
                 log.error("Unsupported request type for filter level DLS: " + request);
                 listener.onFailure(
@@ -271,16 +283,19 @@ public class DlsFilterLevelActionHandler {
         }
     }
 
-    private boolean handle(SearchRequest searchRequest, StoredContext ctx) {
-        if (documentAllowlist != null) {
-            documentAllowlist.applyTo(threadContext);
-        }
+    private boolean handle(SearchRequest searchRequest, DlsFilter filter) {
+        // Core resolves terms lookups when it rewrites the search. Pass the grant through the search's
+        // context so the lookup requests issued during that rewrite can use it.
+        filter.lookupDocuments().applyTo(threadContext);
 
-        String localClusterAlias = LOCAL_CLUSTER_ALIAS_GETTER.apply(searchRequest);
+        String localClusterAlias = searchRequest.getLocalClusterAlias();
 
         if (localClusterAlias != null) {
             try {
-                modifyQuery(localClusterAlias);
+                DlsFilter scopedFilter = buildDlsFilter(localClusterAlias);
+                if (scopedFilter != null) {
+                    filter = scopedFilter;
+                }
             } catch (Exception e) {
                 log.error("Unable to handle filter level DLS", e);
                 listener.onFailure(new OpenSearchSecurityException("Unable to handle filter level DLS", e));
@@ -297,19 +312,19 @@ public class DlsFilterLevelActionHandler {
             }
         }
 
-        BoolQueryBuilder dlsQuery = filterLevelQueryBuilder;
+        BoolQueryBuilder dlsQuery = filter.query();
         if (visibleSubsetStatistics
             && !isHybridQuery(query)
             && resolved instanceof ResolvedIndices resolvedIndices
             && !hasFilteredStatsAlias(resolvedIndices.local().namesOfIndices(clusterService.state()), clusterService.state().metadata())) {
             // Only the DLS query goes in the marker. As a FILTER clause it also stops adding to the score.
-            dlsQuery = QueryBuilders.boolQuery().filter(new VisibleSubsetQueryBuilder(filterLevelQueryBuilder));
+            dlsQuery = QueryBuilders.boolQuery().filter(new VisibleSubsetQueryBuilder(filter.query()));
             if (query == null) {
                 searchSource.query(QueryBuilders.matchAllQuery());
             }
         }
 
-        if (!tryApplyFilterLevelDls(searchSource, dlsQuery, applyDlsFilterToHybridQuery, listener)) {
+        if (!tryApplyFilterLevelDls(searchSource, dlsQuery, queryHandling.injectIntoHybrid, listener)) {
             return false;
         }
 
@@ -317,8 +332,6 @@ public class DlsFilterLevelActionHandler {
             @Override
             public void onResponse(SearchResponse response) {
                 try {
-                    ctx.restore();
-
                     @SuppressWarnings("unchecked")
                     ActionListener<SearchResponse> searchListener = (ActionListener<SearchResponse>) listener;
 
@@ -369,8 +382,8 @@ public class DlsFilterLevelActionHandler {
 
     /**
      * Applies the filter level DLS query. When {@code applyDlsFilterToHybridQuery} is true, hybrid queries remain top-level
-     * and their filter method propagates the DLS restriction to every subquery. Reader-level DLS must remain active in
-     * that case to retain existing DLS behavior for search features which do not use the top-level query.
+     * and their filter method propagates the DLS restriction to every subquery. The execution strategy independently
+     * determines whether reader-level DLS remains active; term lookup uses filter-level completion.
      * @param searchSource
      * @param filterLevelQueryBuilder
      * @param applyDlsFilterToHybridQuery whether to push the DLS filter into a top-level hybrid query
@@ -442,8 +455,7 @@ public class DlsFilterLevelActionHandler {
      * {@link QueryBuilder#filter(QueryBuilder)} to preserve query semantics, pairs every filtered branch with one
      * original branch, and verifies that the exact supplied DLS query was stored. Builders which return filtered copies
      * are paired in the stable order required by the hybrid query contract. Other builders return or remain a
-     * conjunctive boolean query which contains the original branch and the DLS query. Reader-level DLS remains active
-     * whenever this special path is selected.
+     * conjunctive boolean query which contains the original branch and the DLS query.
      */
     static boolean isHybridQuery(QueryBuilder query) {
         return query != null && HYBRID_QUERY_NAME.equals(query.getName());
@@ -668,23 +680,17 @@ public class DlsFilterLevelActionHandler {
         }
     }
 
-    private boolean handle(GetRequest getRequest, StoredContext ctx) {
-        if (documentAllowlist != null) {
-            documentAllowlist.applyTo(threadContext);
-        }
+    private boolean handle(GetRequest getRequest, DlsFilter filter) {
+        filter.lookupDocuments().applyTo(threadContext);
 
         SearchRequest searchRequest = new SearchRequest(getRequest.indices());
-        BoolQueryBuilder query = QueryBuilders.boolQuery()
-            .must(QueryBuilders.idsQuery().addIds(getRequest.id()))
-            .must(filterLevelQueryBuilder);
+        BoolQueryBuilder query = QueryBuilders.boolQuery().must(QueryBuilders.idsQuery().addIds(getRequest.id())).must(filter.query());
         searchRequest.source(SearchSourceBuilder.searchSource().query(query));
 
         nodeClient.search(searchRequest, new ActionListener<SearchResponse>() {
             @Override
             public void onResponse(SearchResponse response) {
                 try {
-
-                    ctx.restore();
 
                     long hits = Objects.requireNonNull(response.getHits().getTotalHits()).value();
 
@@ -728,10 +734,8 @@ public class DlsFilterLevelActionHandler {
 
     }
 
-    private boolean handle(MultiGetRequest multiGetRequest, StoredContext ctx) {
-        if (documentAllowlist != null) {
-            documentAllowlist.applyTo(threadContext);
-        }
+    private boolean handle(MultiGetRequest multiGetRequest, DlsFilter filter) {
+        filter.lookupDocuments().applyTo(threadContext);
 
         Map<String, Set<String>> idsGroupedByIndex = multiGetRequest.getItems()
             .stream()
@@ -745,7 +749,7 @@ public class DlsFilterLevelActionHandler {
             Set<String> ids = idsGroupedByIndex.get(indices.iterator().next());
             query = QueryBuilders.boolQuery()
                 .must(QueryBuilders.idsQuery().addIds(ids.toArray(new String[ids.size()])))
-                .must(filterLevelQueryBuilder);
+                .must(filter.query());
         } else {
             BoolQueryBuilder mgetQuery = QueryBuilders.boolQuery().minimumShouldMatch(1);
 
@@ -757,7 +761,7 @@ public class DlsFilterLevelActionHandler {
                 mgetQuery.should(indexQuery);
             }
 
-            query = QueryBuilders.boolQuery().must(mgetQuery).must(filterLevelQueryBuilder);
+            query = QueryBuilders.boolQuery().must(mgetQuery).must(filter.query());
         }
 
         searchRequest.source(SearchSourceBuilder.searchSource().query(query));
@@ -766,8 +770,6 @@ public class DlsFilterLevelActionHandler {
             @Override
             public void onResponse(SearchResponse response) {
                 try {
-
-                    ctx.restore();
 
                     List<MultiGetItemResponse> itemResponses = new ArrayList<>(response.getHits().getHits().length);
 
@@ -795,7 +797,7 @@ public class DlsFilterLevelActionHandler {
 
     }
 
-    private boolean handle(ClusterSearchShardsRequest request, StoredContext ctx) {
+    private boolean handle(ClusterSearchShardsRequest request) {
         listener.onFailure(
             new OpenSearchSecurityException(
                 "Filter-level DLS via cross cluster search is not available for scrolling and minimize_roundtrips=true"
@@ -868,11 +870,7 @@ public class DlsFilterLevelActionHandler {
         );
     }
 
-    private boolean modifyQuery() throws IOException {
-        return modifyQuery(null);
-    }
-
-    private boolean modifyQuery(String localClusterAlias) throws IOException {
+    private DlsFilter buildDlsFilter(String localClusterAlias) {
         Map<String, DlsRestriction> filterLevelQueries = dlsRestrictionMap.getIndexMap();
 
         BoolQueryBuilder dlsQueryBuilder = QueryBuilders.boolQuery().minimumShouldMatch(1);
@@ -936,14 +934,9 @@ public class DlsFilterLevelActionHandler {
 
         }
 
-        if (queryCount == 0) {
-            // Return false to indicate that no query manipulation is necessary
-            return false;
-        } else {
-            this.filterLevelQueryBuilder = dlsQueryBuilder;
-            this.documentAllowlist = documentAllowlist;
-            return true;
-        }
+        return queryCount == 0 ? null : new DlsFilter(dlsQueryBuilder, documentAllowlist);
     }
 
+    private record DlsFilter(BoolQueryBuilder query, DocumentAllowList lookupDocuments) {
+    }
 }

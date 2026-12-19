@@ -12,9 +12,11 @@
 package org.opensearch.security.dlic.dlsfls;
 
 import java.io.IOException;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
 
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.apache.http.HttpStatus;
 import org.junit.Assert;
 import org.junit.Ignore;
@@ -26,6 +28,7 @@ import org.opensearch.action.index.IndexRequest;
 import org.opensearch.common.StopWatch;
 import org.opensearch.common.xcontent.json.JsonXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
 
@@ -34,6 +37,15 @@ import static org.hamcrest.Matchers.is;
 
 @Ignore
 public class FlsPerfTest extends AbstractDlsFlsTest {
+
+    @ParametersFactory
+    public static Collection<Object[]> params() {
+        return evaluatorsUnderTest();
+    }
+
+    public FlsPerfTest(PrivilegeEvaluationMode evaluatorUnderTest) {
+        super(evaluatorUnderTest);
+    }
 
     protected void populateData(Client tc) {
 

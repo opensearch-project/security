@@ -17,7 +17,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import java.util.stream.StreamSupport;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.TrustManagerFactory;
@@ -33,7 +32,6 @@ import org.opensearch.security.ssl.config.KeyStoreConfiguration;
 import org.opensearch.security.ssl.config.SslParameters;
 import org.opensearch.security.ssl.config.TrustStoreConfiguration;
 
-import io.netty.handler.codec.http2.Http2SecurityUtil;
 import io.netty.handler.ssl.ApplicationProtocolConfig;
 import io.netty.handler.ssl.ApplicationProtocolNames;
 import io.netty.handler.ssl.SslContext;
@@ -84,23 +82,24 @@ public class SslConfiguration {
         return sslParameters;
     }
 
-    SslContext buildServerSslContext(final boolean validateCertificates) {
+    /**
+     * A built context with the key and trust manager factories it was built from, so that the transport SPI can hand out
+     * the key material of the current context without reading the files again.
+     */
+    record BuiltContext(SslContext sslContext, KeyManagerFactory keyManagerFactory, TrustManagerFactory trustManagerFactory) {
+    }
+
+    BuiltContext buildServerSslContext(final boolean validateCertificates) {
         try {
             return AccessController.doPrivilegedChecked(() -> {
                 KeyManagerFactory kmFactory = keyStoreConfiguration.createKeyManagerFactory(validateCertificates);
                 Set<X500Principal> issuerDns = keyStoreConfiguration.getIssuerDns();
+                TrustManagerFactory tmFactory = trustStoreConfiguration.createTrustManagerFactory(validateCertificates, issuerDns);
                 final SslContextBuilder builder = SslContextBuilder.forServer(kmFactory)
                     .sslProvider(sslParameters.provider())
                     .clientAuth(sslParameters.clientAuth())
                     .protocols(sslParameters.allowedProtocols().toArray(new String[0]))
-                    // TODO we always add all HTTP 2 ciphers, while maybe it is better to set them differently
-                    .ciphers(
-                        Stream.concat(
-                            Http2SecurityUtil.CIPHERS.stream(),
-                            StreamSupport.stream(sslParameters.allowedCiphers().spliterator(), false)
-                        ).collect(Collectors.toSet()),
-                        SupportedCipherSuiteFilter.INSTANCE
-                    )
+                    .ciphers(sslParameters.allowedCiphers(), SupportedCipherSuiteFilter.INSTANCE)
                     .sessionCacheSize(0)
                     .sessionTimeout(0)
                     .applicationProtocolConfig(
@@ -114,20 +113,21 @@ public class SslConfiguration {
                             ApplicationProtocolNames.HTTP_1_1
                         )
                     )
-                    .trustManager(trustStoreConfiguration.createTrustManagerFactory(validateCertificates, issuerDns));
+                    .trustManager(tmFactory);
                 keyStoreConfiguration.configure(builder);
-                return builder.build();
+                return new BuiltContext(builder.build(), kmFactory, tmFactory);
             });
         } catch (SSLException e) {
             throw new OpenSearchException("Failed to build server SSL context", e);
         }
     }
 
-    SslContext buildClientSslContext(final boolean validateCertificates) {
+    BuiltContext buildClientSslContext(final boolean validateCertificates) {
         try {
             return AccessController.doPrivilegedChecked(() -> {
                 KeyManagerFactory kmFactory = keyStoreConfiguration.createKeyManagerFactory(validateCertificates);
                 Set<X500Principal> issuerDns = keyStoreConfiguration.getIssuerDns();
+                TrustManagerFactory tmFactory = trustStoreConfiguration.createTrustManagerFactory(validateCertificates, issuerDns);
                 final SslContextBuilder builder = SslContextBuilder.forClient()
                     .sslProvider(sslParameters.provider())
                     .protocols(sslParameters.allowedProtocols())
@@ -137,10 +137,10 @@ public class SslConfiguration {
                     .sessionTimeout(0)
                     .sslProvider(sslParameters.provider())
                     .keyManager(kmFactory)
-                    .trustManager(trustStoreConfiguration.createTrustManagerFactory(validateCertificates, issuerDns))
+                    .trustManager(tmFactory)
                     .endpointIdentificationAlgorithm(null);
                 keyStoreConfiguration.configure(builder);
-                return builder.build();
+                return new BuiltContext(builder.build(), kmFactory, tmFactory);
             });
         } catch (Exception e) {
             throw new OpenSearchException("Failed to build client SSL context", e);

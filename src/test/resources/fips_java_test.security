@@ -47,7 +47,8 @@ jdk.tls.keyLimits=AES/GCM/NoPadding KeyUpdate 2^37, \
 crypto.policy=unlimited
 
 securerandom.source=file:/dev/urandom
-securerandom.strongAlgorithms=DEFAULT:BCFIPS
+# BCFIPS uses getInstanceStrong() for seed entropy; selecting BCFIPS here recurses.
+securerandom.strongAlgorithms=NativePRNGBlocking:SUN,DRBG:SUN
 
 
 jdk.security.caDistrustPolicies=SYMANTEC_TLS,ENTRUST_TLS,CAMERFIRMA_TLS

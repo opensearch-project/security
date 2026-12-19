@@ -101,31 +101,65 @@ public class ResourceIndexListener implements IndexingOperationListener {
                     e
                 )
             );
-            if (result.getResultType() == Engine.Result.Type.SUCCESS) {
-                this.resourceSharingIndexHandler.fetchAndUpdateResourceVisibility(
-                    resourceId,
-                    resourceIndex,
-                    result.getSeqNo(),
-                    result.getTerm(),
-                    listener
+            ActionListener<Boolean> workspacesListener = ActionListener.wrap(
+                changed -> log.debug("postIndex: workspace reconcile for {} changed={}", resourceId, changed),
+                e -> log.warn("postIndex: failed to reconcile workspaces for {}: {}", resourceId, e.getMessage())
+            );
+            // The sharing record's workspaces follow the doc's current set; the op's seq_no is the monotonic guard
+            Set<String> currentWorkspaces = provider.workspacesField() == null
+                ? null
+                : ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index);
+            // The sharing record's parent follows the doc's current parent, so a moved child stops inheriting the old one
+            String parentIdField = provider.parentType() == null ? null : provider.parentIdField();
+            String parentId = parentIdField == null ? null : ResourcePluginInfo.extractFieldFromIndexOp(parentIdField, index);
+            ActionListener<Boolean> parentListener = ActionListener.wrap(
+                changed -> log.debug("postIndex: parent reconcile for {} changed={}", resourceId, changed),
+                e -> log.error("postIndex: failed to set the parent of {} in its sharing record to {}", resourceId, parentId, e)
+            );
+            ResourceVersion written = result.getResultType() == Engine.Result.Type.SUCCESS
+                ? new ResourceVersion(result.getSeqNo(), result.getTerm())
+                : ResourceVersion.UNKNOWN;
+            // A write with a known version guards the restore with it; any other write reads the document version first
+            if (written.isKnown()) {
+                this.resourceSharingIndexHandler.syncAfterResourceUpdate(
+                    new ResourceSharingIndexHandler.ResourceUpdate(
+                        resourceIndex,
+                        resourceId,
+                        written,
+                        ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(
+                            ResourceSharingIndexHandler.ALL_SHARED_PRINCIPALS_FIELD,
+                            index
+                        ),
+                        currentWorkspaces,
+                        parentIdField,
+                        provider.parentType(),
+                        parentId
+                    ),
+                    listener,
+                    workspacesListener,
+                    parentListener
                 );
-            } else {
-                this.resourceSharingIndexHandler.fetchAndUpdateResourceVisibility(resourceId, resourceIndex, listener);
+                return;
             }
-
-            // Reconcile the sharing record's workspaces to the doc's current set (associate/dissociate, incl. removals)
-            // so the write-path record tracks the read-path field. The op's seq_no is the monotonic guard.
-            if (provider.workspacesField() != null) {
-                Set<String> currentWorkspaces = ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index);
+            this.resourceSharingIndexHandler.fetchAndUpdateResourceVisibility(resourceId, resourceIndex, ResourceVersion.UNKNOWN, listener);
+            if (currentWorkspaces != null) {
                 this.resourceSharingIndexHandler.reconcileWorkspaces(
                     resourceIndex,
                     resourceId,
                     currentWorkspaces,
                     result.getSeqNo(),
-                    ActionListener.wrap(
-                        changed -> log.debug("postIndex: workspace reconcile for {} changed={}", resourceId, changed),
-                        e -> log.warn("postIndex: failed to reconcile workspaces for {}: {}", resourceId, e.getMessage())
-                    )
+                    workspacesListener
+                );
+            }
+            // A write that did not succeed did not change the document, so it must not move the record's parent
+            if (parentIdField != null && result.getResultType() == Engine.Result.Type.SUCCESS) {
+                this.resourceSharingIndexHandler.reconcileParent(
+                    resourceIndex,
+                    resourceId,
+                    parentIdField,
+                    provider.parentType(),
+                    parentId,
+                    parentListener
                 );
             }
             return;
@@ -162,7 +196,12 @@ public class ResourceIndexListener implements IndexingOperationListener {
                 if (provider.workspacesField() != null) {
                     builder.workspaces(ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index));
                 }
-                this.resourceSharingIndexHandler.indexResourceSharing(resourceIndex, builder.build(), listener);
+                this.resourceSharingIndexHandler.indexResourceSharing(
+                    resourceIndex,
+                    builder.build(),
+                    new ResourceVersion(result.getSeqNo(), result.getTerm()),
+                    listener
+                );
             } catch (IOException e) {
                 log.warn("Failed to create a resource sharing entry for resource: {}", resourceId, e);
             }
@@ -219,6 +258,7 @@ public class ResourceIndexListener implements IndexingOperationListener {
             if (provider.workspacesField() != null) {
                 childBuilder.workspaces(ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index));
             }
+            // The parent read above widens the window for a later write, so the field write reads the version itself
             this.resourceSharingIndexHandler.indexResourceSharing(resourceIndex, childBuilder.build(), listener);
         },
             e -> log.warn(

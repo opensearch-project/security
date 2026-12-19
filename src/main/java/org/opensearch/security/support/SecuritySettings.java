@@ -17,6 +17,7 @@ import java.util.function.Function;
 
 import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.xcontent.XContentConstraints;
 import org.opensearch.security.auditlog.config.AuditConfig;
 
 public class SecuritySettings {
@@ -37,6 +38,53 @@ public class SecuritySettings {
     public static final Setting<Integer> CACHE_TTL_SETTING = Setting.intSetting(
         ConfigConstants.SECURITY_CACHE_TTL_MINUTES,
         60,
+        0,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    ); // Not filtered
+
+    /**
+     * Turns on the limit on concurrent internal-user password verifications and the cache of failed credential checks.
+     * Off (default): passwords are verified without either, and the three settings below have no effect.
+     */
+    public static final Setting<Boolean> PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING = Setting.boolSetting(
+        ConfigConstants.SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED,
+        ConfigConstants.SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED_DEFAULT,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    ); // Not filtered
+
+    /**
+     * Concurrent internal-user password verifications per node: -1 (default) = max(2, processors / 2), 0 = no limit.
+     * Applies only while {@link #PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING} is true.
+     */
+    public static final Setting<Integer> MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING = Setting.intSetting(
+        ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS,
+        ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_AUTO,
+        ConfigConstants.SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_AUTO,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    ); // Not filtered
+
+    /**
+     * Minutes a failed internal-user credential check is remembered; 0 turns the cache off.
+     * Applies only while {@link #PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING} is true.
+     */
+    public static final Setting<Integer> INCORRECT_CREDENTIAL_CACHE_TTL_SETTING = Setting.intSetting(
+        ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES,
+        ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES_DEFAULT,
+        0,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    ); // Not filtered
+
+    /**
+     * Maximum remembered failed internal-user credential checks; 0 turns the cache off.
+     * Applies only while {@link #PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING} is true.
+     */
+    public static final Setting<Integer> INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING = Setting.intSetting(
+        ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE,
+        ConfigConstants.SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE_DEFAULT,
         0,
         Setting.Property.NodeScope,
         Setting.Property.Dynamic
@@ -115,6 +163,20 @@ public class SecuritySettings {
         ConfigConstants.SECURITY_RESTAPI_BULK_MAX_ENTRIES_DEFAULT,
         ConfigConstants.SECURITY_RESTAPI_BULK_MAX_ENTRIES_MIN,
         ConfigConstants.SECURITY_RESTAPI_BULK_MAX_ENTRIES_MAX,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic,
+        Setting.Property.Filtered,
+        Setting.Property.Sensitive
+    );
+
+    // Longest string a Security REST API request body may carry. Dynamic so an operator can change it without a rolling
+    // restart; Sensitive so only callers holding a plugins.security.restapi.roles_enabled role may change it.
+    public static final Setting<Integer> RESTAPI_MAX_STRING_LENGTH = Setting.intSetting(
+        ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH,
+        // A JVM property can set the XContent limit below the default; the default must stay within the bounds.
+        Math.min(ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT, XContentConstraints.DEFAULT_MAX_STRING_LEN),
+        1,
+        XContentConstraints.DEFAULT_MAX_STRING_LEN,
         Setting.Property.NodeScope,
         Setting.Property.Dynamic,
         Setting.Property.Filtered,
@@ -364,7 +426,11 @@ public class SecuritySettings {
         false,
         Setting.Property.NodeScope,
         Setting.Property.Dynamic
-    );
+    )
+        .withDescription(
+            "Ignores security roles forwarded by a remote cluster when authorizing incoming cross-cluster requests. "
+                + "The user's identity and backend roles remain available for local role mapping."
+        );
 
     // Deprecated: selects the inter-cluster request evaluator by class name via reflection. Kept so clusters still setting
     // plugins.security.cert.intercluster_request_evaluator_class continue to work; to be removed in a future major version (see #6479).

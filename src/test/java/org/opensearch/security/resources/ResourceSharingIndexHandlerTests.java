@@ -10,6 +10,7 @@ package org.opensearch.security.resources;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -24,7 +25,16 @@ import org.junit.Before;
 import org.junit.Test;
 
 import org.opensearch.OpenSearchStatusException;
+import org.opensearch.ResourceAlreadyExistsException;
 import org.opensearch.ResourceNotFoundException;
+import org.opensearch.action.admin.indices.create.CreateIndexRequest;
+import org.opensearch.action.admin.indices.create.CreateIndexResponse;
+import org.opensearch.action.admin.indices.exists.indices.IndicesExistsRequest;
+import org.opensearch.action.admin.indices.exists.indices.IndicesExistsResponse;
+import org.opensearch.action.admin.indices.refresh.RefreshRequest;
+import org.opensearch.action.admin.indices.refresh.RefreshResponse;
+import org.opensearch.action.delete.DeleteRequest;
+import org.opensearch.action.delete.DeleteResponse;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.get.MultiGetItemResponse;
@@ -33,9 +43,13 @@ import org.opensearch.action.get.MultiGetResponse;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexRequestBuilder;
 import org.opensearch.action.index.IndexResponse;
+import org.opensearch.action.search.SearchRequest;
+import org.opensearch.action.search.SearchResponse;
+import org.opensearch.action.support.WriteRequest;
 import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.action.update.UpdateRequestBuilder;
 import org.opensearch.action.update.UpdateResponse;
+import org.opensearch.common.action.ActionFuture;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.concurrent.AbstractRunnable;
@@ -52,21 +66,27 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.core.xcontent.XContentParser;
+import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.engine.DocumentMissingException;
 import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.get.GetResult;
+import org.opensearch.security.resources.ResourceSharingIndexHandler.ResourceUpdate;
 import org.opensearch.security.resources.sharing.CreatedBy;
 import org.opensearch.security.resources.sharing.Recipient;
 import org.opensearch.security.resources.sharing.Recipients;
 import org.opensearch.security.resources.sharing.ResourceSharing;
 import org.opensearch.security.resources.sharing.ShareWith;
 import org.opensearch.threadpool.ThreadPool;
+import org.opensearch.transport.client.AdminClient;
 import org.opensearch.transport.client.Client;
+import org.opensearch.transport.client.IndicesAdminClient;
 
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import static org.opensearch.security.resources.ResourceSharingIndexHandler.getSharingIndex;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -79,6 +99,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -97,6 +118,7 @@ public class ResourceSharingIndexHandlerTests {
     private static final long RESOURCE_DOC_SEQ_NO = 7L;
 
     private Client client;
+    private IndicesAdminClient indicesAdminClient;
     private ThreadPool threadPool;
     private ResourceSharingIndexHandler handler;
     // The resource document's current version, as the stubbed engine sees it
@@ -105,9 +127,57 @@ public class ResourceSharingIndexHandlerTests {
     @Before
     public void setUp() {
         client = mock(Client.class);
+        AdminClient adminClient = mock(AdminClient.class);
+        indicesAdminClient = mock(IndicesAdminClient.class);
+        when(client.admin()).thenReturn(adminClient);
+        when(adminClient.indices()).thenReturn(indicesAdminClient);
+        stubSharingIndexExists(true);
         threadPool = mock(ThreadPool.class);
         when(threadPool.getThreadContext()).thenReturn(new ThreadContext(Settings.EMPTY));
         handler = new ResourceSharingIndexHandler(client, threadPool, mock(ResourcePluginInfo.class));
+    }
+
+    private void stubSharingIndexExists(boolean exists) {
+        doAnswer(inv -> {
+            ActionListener<IndicesExistsResponse> l = inv.getArgument(1);
+            l.onResponse(new IndicesExistsResponse(exists));
+            return null;
+        }).when(indicesAdminClient).exists(any(IndicesExistsRequest.class), any());
+    }
+
+    private void stubSharingIndexCreate(Consumer<ActionListener<CreateIndexResponse>> outcome) {
+        doAnswer(inv -> {
+            outcome.accept(inv.getArgument(1));
+            return null;
+        }).when(indicesAdminClient).create(any(CreateIndexRequest.class), any());
+    }
+
+    private void stubGetFails(Exception failure) {
+        doAnswer(inv -> {
+            ActionListener<GetResponse> l = inv.getArgument(1);
+            l.onFailure(failure);
+            return null;
+        }).when(client).get(any(GetRequest.class), any());
+    }
+
+    private void stubSearchFails(Exception failure) {
+        doAnswer(inv -> {
+            ActionListener<SearchResponse> l = inv.getArgument(1);
+            l.onFailure(failure);
+            return null;
+        }).when(client).search(any(SearchRequest.class), any());
+    }
+
+    private void stubDeleteFails(Exception failure) {
+        doAnswer(inv -> {
+            ActionListener<DeleteResponse> l = inv.getArgument(1);
+            l.onFailure(failure);
+            return null;
+        }).when(client).delete(any(DeleteRequest.class), any());
+    }
+
+    private static IndexNotFoundException sharingIndexMissing() {
+        return new IndexNotFoundException(getSharingIndex(RESOURCE_INDEX));
     }
 
     // reconcileWorkspaces reads the sharing record's raw source (workspaces + workspaces_seq_no) and its
@@ -206,10 +276,241 @@ public class ResourceSharingIndexHandlerTests {
         stubUpdateFails();
 
         ActionListener<Void> listener = mock(ActionListener.class);
-        handler.fetchAndUpdateResourceVisibility("res-1", RESOURCE_INDEX, listener);
+        handler.fetchAndUpdateResourceVisibility("res-1", RESOURCE_INDEX, ResourceVersion.UNKNOWN, listener);
 
         verify(listener, never()).onResponse(any());
         assertVisibilityWriteFailure(listener);
+    }
+
+    // ---------- sharing index created by the first record -----------------------------------------
+
+    @Test
+    public void create_writesTheRecordWithoutCreatingAnExistingSharingIndex() throws Exception {
+        stubRecordIndexSucceeds();
+
+        handler.indexResourceSharing(RESOURCE_INDEX, newRecord(), ActionListener.wrap(r -> {}, e -> {}));
+
+        verify(indicesAdminClient, never()).create(any(CreateIndexRequest.class), any());
+        verify(client).index(any(IndexRequest.class), any());
+    }
+
+    @Test
+    public void create_createsTheSharingIndexBeforeTheFirstRecord() throws Exception {
+        stubSharingIndexExists(false);
+        stubSharingIndexCreate(l -> l.onResponse(mock(CreateIndexResponse.class)));
+        stubRecordIndexSucceeds();
+
+        handler.indexResourceSharing(RESOURCE_INDEX, newRecord(), ActionListener.wrap(r -> {}, e -> {}));
+
+        ArgumentCaptor<CreateIndexRequest> created = ArgumentCaptor.forClass(CreateIndexRequest.class);
+        InOrder order = inOrder(indicesAdminClient, client);
+        order.verify(indicesAdminClient).create(created.capture(), any());
+        order.verify(client).index(any(IndexRequest.class), any());
+        assertEquals(getSharingIndex(RESOURCE_INDEX), created.getValue().index());
+        assertEquals("1", created.getValue().settings().get("index.number_of_shards"));
+        assertEquals("true", created.getValue().settings().get("index.hidden"));
+    }
+
+    @Test
+    public void create_writesTheRecordWhenTheSharingIndexWasCreatedConcurrently() throws Exception {
+        stubSharingIndexExists(false);
+        stubSharingIndexCreate(l -> l.onFailure(new ResourceAlreadyExistsException("index [{}] already exists", RESOURCE_INDEX)));
+        stubRecordIndexSucceeds();
+
+        handler.indexResourceSharing(RESOURCE_INDEX, newRecord(), ActionListener.wrap(r -> {}, e -> {}));
+
+        verify(client).index(any(IndexRequest.class), any());
+    }
+
+    @Test
+    public void create_reportsAFailureToCreateTheSharingIndex() throws Exception {
+        stubSharingIndexExists(false);
+        Exception failure = new OpenSearchStatusException("cluster manager not discovered", RestStatus.SERVICE_UNAVAILABLE);
+        stubSharingIndexCreate(l -> l.onFailure(failure));
+        stubRecordIndexSucceeds();
+
+        List<Exception> failures = new ArrayList<>();
+        handler.indexResourceSharing(RESOURCE_INDEX, newRecord(), ActionListener.wrap(r -> fail("must not succeed"), failures::add));
+
+        assertEquals(List.of(failure), failures);
+        verify(client, never()).index(any(IndexRequest.class), any());
+    }
+
+    @Test
+    public void create_reportsAFailedSharingIndexExistenceCheck() throws Exception {
+        Exception failure = new OpenSearchStatusException("node closed", RestStatus.SERVICE_UNAVAILABLE);
+        doAnswer(inv -> {
+            ActionListener<IndicesExistsResponse> l = inv.getArgument(1);
+            l.onFailure(failure);
+            return null;
+        }).when(indicesAdminClient).exists(any(IndicesExistsRequest.class), any());
+        stubRecordIndexSucceeds();
+
+        List<Exception> failures = new ArrayList<>();
+        handler.indexResourceSharing(RESOURCE_INDEX, newRecord(), ActionListener.wrap(r -> fail("must not succeed"), failures::add));
+
+        assertEquals(List.of(failure), failures);
+        verify(indicesAdminClient, never()).create(any(CreateIndexRequest.class), any());
+        verify(client, never()).index(any(IndexRequest.class), any());
+    }
+
+    // ---------- reads before the sharing index exists ----------------------------------------------
+
+    @Test
+    public void fetchSharingInfo_findsNoRecordWhenTheSharingIndexIsMissing() {
+        stubGetFails(sharingIndexMissing());
+
+        List<ResourceSharing> responses = new ArrayList<>();
+        handler.fetchSharingInfo(RESOURCE_INDEX, "res-1", ActionListener.wrap(responses::add, e -> fail(e.toString())));
+
+        assertEquals(1, responses.size());
+        assertNull(responses.get(0));
+    }
+
+    @Test
+    public void fetchSharingInfo_reportsOtherReadFailuresAsAnInternalError() {
+        stubGetFails(new OpenSearchStatusException("node closed", RestStatus.SERVICE_UNAVAILABLE));
+
+        List<Exception> failures = new ArrayList<>();
+        handler.fetchSharingInfo(RESOURCE_INDEX, "res-1", ActionListener.wrap(r -> fail("must not succeed"), failures::add));
+
+        assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ((OpenSearchStatusException) failures.get(0)).status());
+    }
+
+    @Test
+    public void share_findsNoRecordWhenTheSharingIndexIsMissing() {
+        stubGetFails(sharingIndexMissing());
+
+        List<ResourceSharing> responses = new ArrayList<>();
+        handler.share("res-1", RESOURCE_INDEX, shareWith("alice"), ActionListener.wrap(responses::add, e -> fail(e.toString())));
+
+        assertEquals(1, responses.size());
+        assertNull(responses.get(0));
+        verify(client, never()).index(any(IndexRequest.class), any());
+    }
+
+    @Test
+    public void share_reportsOtherFailuresToReadTheRecord() {
+        Exception failure = new OpenSearchStatusException("node closed", RestStatus.SERVICE_UNAVAILABLE);
+        stubGetFails(failure);
+
+        List<Exception> failures = new ArrayList<>();
+        handler.share("res-1", RESOURCE_INDEX, shareWith("alice"), ActionListener.wrap(r -> fail("must not succeed"), failures::add));
+
+        assertEquals(List.of(failure), failures);
+    }
+
+    @Test
+    public void deleteResourceSharingRecord_findsNothingToDeleteWhenTheSharingIndexIsMissing() {
+        stubDeleteFails(sharingIndexMissing());
+
+        List<Boolean> responses = new ArrayList<>();
+        handler.deleteResourceSharingRecord("res-1", RESOURCE_INDEX, ActionListener.wrap(responses::add, e -> fail(e.toString())));
+
+        assertEquals(List.of(false), responses);
+    }
+
+    @Test
+    public void deleteResourceSharingRecord_reportsOtherFailures() {
+        Exception failure = new OpenSearchStatusException("node closed", RestStatus.SERVICE_UNAVAILABLE);
+        stubDeleteFails(failure);
+
+        List<Exception> failures = new ArrayList<>();
+        handler.deleteResourceSharingRecord("res-1", RESOURCE_INDEX, ActionListener.wrap(r -> fail("must not succeed"), failures::add));
+
+        assertEquals(List.of(failure), failures);
+    }
+
+    @Test
+    public void fetchAllResourceIds_findsNoneWhenTheSharingIndexIsMissing() {
+        stubSearchFails(sharingIndexMissing());
+
+        List<Set<String>> responses = new ArrayList<>();
+        handler.fetchAllResourceIds(RESOURCE_INDEX, ActionListener.wrap(responses::add, e -> fail(e.toString())));
+
+        assertEquals(List.of(Set.of()), responses);
+    }
+
+    @Test
+    public void fetchAllResourceIds_reportsOtherSearchFailures() {
+        Exception failure = new OpenSearchStatusException("node closed", RestStatus.SERVICE_UNAVAILABLE);
+        stubSearchFails(failure);
+
+        List<Exception> failures = new ArrayList<>();
+        handler.fetchAllResourceIds(RESOURCE_INDEX, ActionListener.wrap(r -> fail("must not succeed"), failures::add));
+
+        assertEquals(List.of(failure), failures);
+    }
+
+    @Test
+    public void fetchAllResourceSharingRecords_findsNoneWhenTheSharingIndexIsMissing() {
+        stubSearchFails(sharingIndexMissing());
+
+        List<Set<SharingRecord>> responses = new ArrayList<>();
+        handler.fetchAllResourceSharingRecords(RESOURCE_INDEX, "test", ActionListener.wrap(responses::add, e -> fail(e.toString())));
+
+        assertEquals(List.of(Set.of()), responses);
+    }
+
+    @Test
+    public void fetchAllResourceSharingRecords_reportsOtherSearchFailures() {
+        Exception failure = new OpenSearchStatusException("node closed", RestStatus.SERVICE_UNAVAILABLE);
+        stubSearchFails(failure);
+
+        List<Exception> failures = new ArrayList<>();
+        handler.fetchAllResourceSharingRecords(RESOURCE_INDEX, "test", ActionListener.wrap(r -> fail("must not succeed"), failures::add));
+
+        assertEquals(List.of(failure), failures);
+    }
+
+    @Test
+    public void reconcile_retriesWhenTheSharingIndexIsMissing() {
+        // The sharing index is created with the first record, so a reconcile can arrive before either exists
+        stubGetFails(sharingIndexMissing());
+
+        handler.reconcileWorkspaces(RESOURCE_INDEX, "res-1", Set.of("ws-a"), 5L, ActionListener.wrap(b -> {}, e -> fail(e.toString())));
+
+        verify(threadPool).schedule(any(Runnable.class), any(TimeValue.class), anyString());
+        verify(client, never()).update(any(), any());
+    }
+
+    @Test
+    public void reconcile_givesUpWhenTheSharingIndexStaysMissing() {
+        stubGetFails(sharingIndexMissing());
+        doAnswer(inv -> {
+            ((Runnable) inv.getArgument(0)).run();
+            return null;
+        }).when(threadPool).schedule(any(Runnable.class), any(TimeValue.class), anyString());
+
+        List<Boolean> responses = new ArrayList<>();
+        handler.reconcileWorkspaces(
+            RESOURCE_INDEX,
+            "res-1",
+            Set.of("ws-a"),
+            5L,
+            ActionListener.wrap(responses::add, e -> fail(e.toString()))
+        );
+
+        assertEquals(List.of(false), responses);
+        verify(client, times(5)).get(any(GetRequest.class), any());
+    }
+
+    @Test
+    public void reconcile_reportsOtherFailuresToReadTheRecord() {
+        Exception failure = new OpenSearchStatusException("node closed", RestStatus.SERVICE_UNAVAILABLE);
+        stubGetFails(failure);
+
+        List<Exception> failures = new ArrayList<>();
+        handler.reconcileWorkspaces(
+            RESOURCE_INDEX,
+            "res-1",
+            Set.of("ws-a"),
+            5L,
+            ActionListener.wrap(b -> fail("must not succeed"), failures::add)
+        );
+
+        assertEquals(List.of(failure), failures);
+        verify(threadPool, never()).schedule(any(Runnable.class), any(TimeValue.class), anyString());
     }
 
     // ---------- fetchSharingInfoForIds -------------------------------------------------------------
@@ -401,6 +702,91 @@ public class ResourceSharingIndexHandlerTests {
     }
 
     // ---------- all_shared_principals stays in step with the record ---------------------------------
+
+    /**
+     * A create writes its record without forcing a refresh, since access checks read records by realtime GET, and
+     * forces one on its all_shared_principals write, so search sees the new resource when the create's sync completes.
+     */
+    @Test
+    public void create_refreshesOnlyTheVisibilityWrite() throws Exception {
+        stubSharingAndResource(() -> recordJson(List.of()));
+        IndexRequestBuilder record = stubRecordIndex(l -> l.onResponse(mock(IndexResponse.class)));
+        UpdateRequestBuilder field = stubUpdateBuilder();
+        stubUpdates(field, landed -> {});
+
+        List<ResourceSharing> created = new ArrayList<>();
+        handler.indexResourceSharing(RESOURCE_INDEX, newRecord(), ActionListener.wrap(created::add, e -> fail(e.toString())));
+
+        assertEquals(1, created.size());
+        verify(record).setRefreshPolicy(WriteRequest.RefreshPolicy.NONE);
+        verify(field).setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+    }
+
+    @Test
+    public void share_refreshesOnlyTheVisibilityWrite() {
+        stubSharingAndResource(() -> recordJson(List.of()));
+        IndexRequestBuilder record = stubRecordIndex(l -> l.onResponse(mock(IndexResponse.class)));
+        UpdateRequestBuilder field = stubUpdateBuilder();
+        stubUpdates(field, landed -> {});
+
+        List<ResourceSharing> shared = new ArrayList<>();
+        handler.share("res-1", RESOURCE_INDEX, shareWith("alice"), ActionListener.wrap(shared::add, e -> fail(e.toString())));
+
+        assertEquals(1, shared.size());
+        verify(record).setRefreshPolicy(WriteRequest.RefreshPolicy.NONE);
+        verify(field).setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+    }
+
+    /** The restore after a resource update puts the field back where search sees it when the restore completes. */
+    @Test
+    public void restore_refreshesTheVisibilityWrite() {
+        stubSharingAndResource(() -> recordJson(List.of("alice")));
+        UpdateRequestBuilder field = stubUpdateBuilder();
+        stubUpdates(field, landed -> {});
+
+        List<Object> done = new ArrayList<>();
+        handler.fetchAndUpdateResourceVisibility(
+            "res-1",
+            RESOURCE_INDEX,
+            ResourceVersion.UNKNOWN,
+            ActionListener.wrap(done::add, e -> fail(e.toString()))
+        );
+
+        assertEquals(1, done.size());
+        verify(field).setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE);
+    }
+
+    @Test
+    public void reconcile_writesTheRecordWithoutARefresh() {
+        stubRecordGet(true, "{\"resource_id\":\"res-1\",\"created_by\":{\"user\":\"alice\"}}");
+        UpdateRequestBuilder record = stubUpdateBuilder();
+        doAnswer(inv -> {
+            ActionListener<UpdateResponse> l = inv.getArgument(1);
+            l.onResponse(mock(UpdateResponse.class));
+            return null;
+        }).when(client).update(any(UpdateRequest.class), any());
+
+        AtomicReference<Boolean> out = new AtomicReference<>();
+        handler.reconcileWorkspaces(RESOURCE_INDEX, "res-1", Set.of("ws-a"), 5L, ActionListener.wrap(out::set, e -> fail(e.toString())));
+
+        assertTrue(out.get());
+        verify(record).setRefreshPolicy(WriteRequest.RefreshPolicy.NONE);
+    }
+
+    /** Migrate refreshes only the sharing index: the all_shared_principals writes already refreshed the resource index. */
+    @Test
+    public void refreshSharingIndex_refreshesOnlyTheSharingIndex() {
+        RefreshResponse response = mock(RefreshResponse.class);
+        ActionFuture<RefreshResponse> future = mock(ActionFuture.class);
+        when(future.actionGet()).thenReturn(response);
+        ArgumentCaptor<RefreshRequest> request = ArgumentCaptor.forClass(RefreshRequest.class);
+        when(indicesAdminClient.refresh(request.capture())).thenReturn(future);
+
+        handler.refreshSharingIndex(RESOURCE_INDEX);
+
+        assertArrayEquals(new String[] { getSharingIndex(RESOURCE_INDEX) }, request.getValue().indices());
+        assertTrue(request.getValue().indicesOptions().ignoreUnavailable());
+    }
 
     @Test
     public void share_guardsTheVisibilityWriteWithTheResourceDocumentVersion() {
@@ -658,23 +1044,184 @@ public class ResourceSharingIndexHandlerTests {
     }
 
     /**
+     * A create started by the resource write passes that write's version, so the field write reads neither the version
+     * nor the record it just created.
+     */
+    @Test
+    public void create_fromAKnownVersionReadsNothing() throws Exception {
+        AtomicInteger resourceReads = new AtomicInteger();
+        AtomicInteger recordReads = new AtomicInteger();
+        stubGets(() -> {
+            resourceReads.incrementAndGet();
+            return resourceDoc();
+        }, () -> {
+            recordReads.incrementAndGet();
+            return getResult(recordJson(List.of("alice")), 1L);
+        });
+        stubRecordIndexSucceeds();
+        UpdateRequestBuilder builder = stubUpdateBuilder();
+        List<List<String>> landed = new ArrayList<>();
+        stubUpdates(builder, landed::add);
+
+        List<ResourceSharing> created = new ArrayList<>();
+        handler.indexResourceSharing(
+            RESOURCE_INDEX,
+            newRecord(),
+            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+            ActionListener.wrap(created::add, e -> fail(e.toString()))
+        );
+
+        assertEquals(1, created.size());
+        assertEquals(0, resourceReads.get());
+        assertEquals(0, recordReads.get());
+        assertEquals("the field is written from the record just created", List.of(newRecord().getAllPrincipals()), landed);
+        verify(builder).setIfSeqNo(RESOURCE_DOC_SEQ_NO);
+        verify(builder).setIfPrimaryTerm(1L);
+    }
+
+    @Test
+    public void create_fromAKnownVersionOnAnExistingRecordSkipsTheVersionRead() throws Exception {
+        AtomicInteger resourceReads = new AtomicInteger();
+        String existing = recordJson(List.of("alice", "bob"));
+        stubGets(() -> {
+            resourceReads.incrementAndGet();
+            return resourceDoc();
+        }, () -> getResult(existing, 1L));
+        stubRecordIndexConflicts();
+        UpdateRequestBuilder builder = stubUpdateBuilder();
+        List<List<String>> landed = new ArrayList<>();
+        stubUpdates(builder, landed::add);
+
+        List<Object> responses = new ArrayList<>();
+        handler.indexResourceSharing(
+            RESOURCE_INDEX,
+            newRecord(),
+            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+            ActionListener.wrap(responses::add, e -> fail(e.toString()))
+        );
+
+        assertEquals(1, responses.size());
+        assertNull(responses.get(0));
+        assertEquals(0, resourceReads.get());
+        assertEquals(Set.copyOf(principalsOf(existing)), Set.copyOf(landed.get(0)));
+    }
+
+    /**
+     * When the resource has moved on since the write that created it, the field write conflicts, and the retry reads the
+     * version and the record as it now stands, which here a share has changed since the create.
+     */
+    @Test
+    public void create_fromAStaleVersionRereadsTheVersion() throws Exception {
+        runScheduledTasksInline();
+        String sharedSinceCreate = recordJson(List.of("alice"));
+        AtomicInteger resourceReads = stubCountedGets(() -> getResult(sharedSinceCreate, 1L));
+        stubRecordIndexSucceeds();
+        UpdateRequestBuilder builder = stubUpdateBuilder();
+        List<List<String>> landed = new ArrayList<>();
+        stubUpdates(builder, landed::add);
+
+        List<ResourceSharing> created = new ArrayList<>();
+        handler.indexResourceSharing(
+            RESOURCE_INDEX,
+            newRecord(),
+            new ResourceVersion(RESOURCE_DOC_SEQ_NO - 1, 1L),
+            ActionListener.wrap(created::add, e -> fail(e.toString()))
+        );
+
+        assertEquals(1, created.size());
+        assertEquals(1, resourceReads.get());
+        assertEquals(1, landed.size());
+        assertEquals(Set.copyOf(principalsOf(sharedSinceCreate)), Set.copyOf(landed.get(0)));
+    }
+
+    /**
+     * Without a version, the field write reads it first: migrate holds none.
+     */
+    @Test
+    public void create_withoutAVersionReadsItFirst() throws Exception {
+        AtomicInteger resourceReads = stubCountedGets(() -> getResult(recordJson(List.of("alice")), 1L));
+        stubRecordIndexSucceeds();
+        UpdateRequestBuilder builder = stubUpdateBuilder();
+        stubUpdates(builder, landed -> {});
+
+        List<ResourceSharing> created = new ArrayList<>();
+        handler.indexResourceSharing(RESOURCE_INDEX, newRecord(), ActionListener.wrap(created::add, e -> fail(e.toString())));
+
+        assertEquals(1, created.size());
+        assertEquals(1, resourceReads.get());
+        verify(builder).setIfSeqNo(RESOURCE_DOC_SEQ_NO);
+    }
+
+    @Test
+    public void create_fromAStaleVersionOnAnExistingRecordRereadsTheVersion() throws Exception {
+        runScheduledTasksInline();
+        AtomicInteger resourceReads = new AtomicInteger();
+        String existing = recordJson(List.of("alice", "bob"));
+        stubGets(() -> {
+            resourceReads.incrementAndGet();
+            return resourceDoc();
+        }, () -> getResult(existing, 1L));
+        stubRecordIndexConflicts();
+        UpdateRequestBuilder builder = stubUpdateBuilder();
+        List<List<String>> landed = new ArrayList<>();
+        stubUpdates(builder, landed::add);
+
+        List<Object> responses = new ArrayList<>();
+        handler.indexResourceSharing(
+            RESOURCE_INDEX,
+            newRecord(),
+            new ResourceVersion(RESOURCE_DOC_SEQ_NO - 1, 1L),
+            ActionListener.wrap(responses::add, e -> fail(e.toString()))
+        );
+
+        assertEquals(1, responses.size());
+        assertNull(responses.get(0));
+        assertEquals(1, resourceReads.get());
+        assertEquals(Set.copyOf(principalsOf(existing)), Set.copyOf(landed.get(0)));
+    }
+
+    /**
+     * With a known version there is no read to report a missing resource, so a resource deleted after its create is
+     * caught by the guarded update and still reported as missing.
+     */
+    @Test
+    public void create_fromAKnownVersionReportsADeletedResourceAsMissing() throws Exception {
+        stubSharingAndResource(() -> recordJson(List.of("alice")));
+        stubRecordIndexSucceeds();
+        stubUpdateBuilder();
+        stubUpdateFails(() -> new DocumentMissingException(new ShardId(RESOURCE_INDEX, "_na_", 0), "res-1"));
+
+        List<Exception> failures = new ArrayList<>();
+        handler.indexResourceSharing(
+            RESOURCE_INDEX,
+            newRecord(),
+            new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+            ActionListener.wrap(r -> fail("must not succeed"), failures::add)
+        );
+
+        assertEquals(1, failures.size());
+        assertTrue(failures.get(0) instanceof ResourceNotFoundException);
+    }
+
+    /**
      * The restore that follows a resource write starts from that write's version, so it needs no version read.
      */
     @Test
     public void restore_fromAKnownVersionSkipsTheVersionRead() {
-        AtomicInteger resourceReads = new AtomicInteger();
-        stubGets(() -> {
-            resourceReads.incrementAndGet();
-            return resourceDoc();
-        }, () -> getResult(recordJson(List.of("alice")), 1L));
+        AtomicInteger resourceReads = stubCountedGets(() -> getResult(recordJson(List.of("alice")), 1L));
         UpdateRequestBuilder builder = stubUpdateBuilder();
         List<List<String>> landed = new ArrayList<>();
         stubUpdates(builder, landed::add);
 
         List<Object> done = new ArrayList<>();
-        handler.fetchAndUpdateResourceVisibility("res-1", RESOURCE_INDEX, RESOURCE_DOC_SEQ_NO, 1L, ActionListener.wrap(done::add, e -> {
-            fail(e.toString());
-        }));
+        handler.syncAfterResourceUpdate(
+            new ResourceUpdate(RESOURCE_INDEX, "res-1", new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L), Set.of(), null, null, null, null),
+            ActionListener.wrap(done::add, e -> {
+                fail(e.toString());
+            }),
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString())),
+            null
+        );
 
         assertEquals(1, done.size());
         assertEquals(0, resourceReads.get());
@@ -701,12 +1248,11 @@ public class ResourceSharingIndexHandlerTests {
         stubUpdates(builder, landed::add);
 
         List<Object> done = new ArrayList<>();
-        handler.fetchAndUpdateResourceVisibility(
-            "res-1",
-            RESOURCE_INDEX,
-            RESOURCE_DOC_SEQ_NO - 1,
-            1L,
-            ActionListener.wrap(done::add, e -> fail(e.toString()))
+        handler.syncAfterResourceUpdate(
+            new ResourceUpdate(RESOURCE_INDEX, "res-1", new ResourceVersion(RESOURCE_DOC_SEQ_NO - 1, 1L), Set.of(), null, null, null, null),
+            ActionListener.wrap(done::add, e -> fail(e.toString())),
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString())),
+            null
         );
 
         assertEquals(1, done.size());
@@ -771,12 +1317,307 @@ public class ResourceSharingIndexHandlerTests {
         stubUpdateFails(() -> new DocumentMissingException(new ShardId(RESOURCE_INDEX, "_na_", 0), "res-1"));
 
         List<Exception> failures = new ArrayList<>();
-        handler.fetchAndUpdateResourceVisibility("res-1", RESOURCE_INDEX, RESOURCE_DOC_SEQ_NO, 1L, ActionListener.wrap(r -> {
-            fail("must not succeed");
-        }, failures::add));
+        handler.syncAfterResourceUpdate(
+            new ResourceUpdate(RESOURCE_INDEX, "res-1", new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L), Set.of(), null, null, null, null),
+            ActionListener.wrap(r -> {
+                fail("must not succeed");
+            }, failures::add),
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString())),
+            null
+        );
 
         assertEquals(1, failures.size());
         assertTrue(failures.get(0) instanceof ResourceNotFoundException);
+    }
+
+    @Test
+    public void syncAfterUpdate_restoresPrincipalsWhenWorkspaceReconcileThrows() {
+        stubSharingAndResource(() -> recordJson(List.of("alice")));
+        UpdateRequestBuilder builder = stubUpdateBuilder();
+        List<List<String>> landed = new ArrayList<>();
+        stubUpdates(builder, landed::add);
+        Exception failure = new IllegalStateException("workspace reconcile rejected");
+        when(client.prepareUpdate(getSharingIndex(RESOURCE_INDEX), "res-1")).thenThrow(failure);
+
+        List<Object> done = new ArrayList<>();
+        List<Exception> workspaceFailures = new ArrayList<>();
+        handler.syncAfterResourceUpdate(
+            new ResourceUpdate(
+                RESOURCE_INDEX,
+                "res-1",
+                new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+                Set.of(),
+                Set.of("ws-a"),
+                null,
+                null,
+                null
+            ),
+            ActionListener.wrap(done::add, e -> fail(e.toString())),
+            ActionListener.wrap(changed -> fail("must not succeed"), workspaceFailures::add),
+            null
+        );
+
+        assertEquals(List.of(failure), workspaceFailures);
+        assertEquals(1, done.size());
+        assertEquals(1, landed.size());
+        assertEquals(Set.of("user:creator", "user:alice"), Set.copyOf(landed.get(0)));
+    }
+
+    @Test
+    public void syncAfterUpdate_retriesMissingSharingIndexWhileCompletingVisibility() {
+        stubGetFails(sharingIndexMissing());
+
+        List<Object> done = new ArrayList<>();
+        handler.syncAfterResourceUpdate(
+            new ResourceUpdate(
+                RESOURCE_INDEX,
+                "res-1",
+                new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+                Set.of(),
+                Set.of("ws-a"),
+                null,
+                null,
+                null
+            ),
+            ActionListener.wrap(done::add, e -> fail(e.toString())),
+            ActionListener.wrap(changed -> fail("workspace retry is pending"), e -> fail(e.toString())),
+            null
+        );
+
+        assertEquals(1, done.size());
+        verify(threadPool).schedule(any(Runnable.class), any(TimeValue.class), anyString());
+        verify(client, never()).update(any(UpdateRequest.class), any());
+    }
+
+    // ---------- parent reconcile ----------------------------------------------------------------------
+
+    /** A moved child gets the parent its document now holds, guarded by the version of the record it read. */
+    @Test
+    public void reconcileParent_writesTheDocumentsCurrentParent() {
+        ParentStore store = new ParentStore("g1", "g2");
+
+        assertEquals(List.of(true), reconcile(store, "g2"));
+        assertEquals(List.of(parentWrite("g2")), store.written);
+        assertEquals("g2", store.recordParent);
+        verify(store.builder).setIfSeqNo(11L);
+        verify(client).prepareUpdate(getSharingIndex(RESOURCE_INDEX), "res-1");
+    }
+
+    /** An update that keeps the parent costs no document read and no write. */
+    @Test
+    public void reconcileParent_doesNothingWhenTheParentIsUnchanged() {
+        ParentStore store = new ParentStore("g1", "g1");
+
+        assertEquals(List.of(false), reconcile(store, "g1"));
+        assertEquals(0, store.documentReads.get());
+        verify(client, never()).update(any(), any());
+    }
+
+    /** A late reconcile from an older write reads the document and keeps the newer parent the record already holds. */
+    @Test
+    public void reconcileParent_ignoresAStaleParentFromAnOlderWrite() {
+        ParentStore store = new ParentStore("g3", "g3");
+
+        assertEquals(List.of(false), reconcile(store, "g2"));
+        verify(client, never()).update(any(), any());
+    }
+
+    /**
+     * Two moves race: this reconcile read the record before another reconcile wrote the newer parent, so its write loses
+     * the compare-and-set. The retry reads the record and the document again and writes nothing.
+     */
+    @Test
+    public void reconcileParent_retriesAfterAConflictAndKeepsTheNewerParent() {
+        ParentStore store = new ParentStore("g1", "g2");
+        store.beforeFirstWrite = () -> {
+            store.documentParent = "g3";
+            store.recordParent = "g3";
+            store.seqNo++;
+        };
+
+        assertEquals(List.of(false), reconcile(store, "g2"));
+        assertEquals(List.of(), store.written);
+        assertEquals(2, store.recordReads.get());
+        verify(client, times(1)).update(any(), any());
+    }
+
+    /**
+     * The document moves back while this reconcile's write is in flight, and the reconcile for that move finds the record
+     * already on its parent and writes nothing. The write that lands is then checked against the document again.
+     */
+    @Test
+    public void reconcileParent_followsAMoveThatLandsWhileItsWriteIsInFlight() {
+        ParentStore store = new ParentStore("g1", "g2");
+        store.beforeFirstWrite = () -> {
+            store.documentParent = "g1";
+            assertEquals(List.of(false), reconcile(store, "g1"));
+        };
+
+        assertEquals(List.of(true), reconcile(store, "g2"));
+        assertEquals(List.of(parentWrite("g2"), parentWrite("g1")), store.written);
+        assertEquals("g1", store.recordParent);
+    }
+
+    /** A child taken out of its group loses both parent fields on its record. */
+    @Test
+    public void reconcileParent_clearsTheParentWhenTheDocumentHasNone() {
+        ParentStore store = new ParentStore("g1", null);
+
+        assertEquals(List.of(true), reconcile(store, null));
+        assertEquals(List.of(parentWrite(null)), store.written);
+    }
+
+    /** An empty parent id is no parent, on the record and on the document, so it needs no write. */
+    @Test
+    public void reconcileParent_treatsAnEmptyParentIdAsNone() {
+        ParentStore store = new ParentStore("", null);
+
+        assertEquals(List.of(false), reconcile(store, ""));
+        assertEquals(0, store.documentReads.get());
+        verify(client, never()).update(any(), any());
+    }
+
+    /** The record is created asynchronously, so an update that arrives first retries until the record exists. */
+    @Test
+    public void reconcileParent_retriesUntilTheRecordExists() {
+        runScheduledTasksInline();
+        ParentStore store = new ParentStore("g1", "g2");
+        store.missingReads = 1;
+
+        assertEquals(List.of(true), reconcile(store, "g2"));
+        assertEquals(List.of(parentWrite("g2")), store.written);
+    }
+
+    /** A record that never appears ends the retries with {@code false} after the attempt limit. */
+    @Test
+    public void reconcileParent_givesUpWhenTheRecordNeverAppears() {
+        runScheduledTasksInline();
+        ParentStore store = new ParentStore("g1", "g2");
+        store.missingReads = Integer.MAX_VALUE;
+
+        assertEquals(List.of(false), reconcile(store, "g2"));
+        assertEquals(5, store.recordReads.get());
+        verify(client, never()).update(any(), any());
+    }
+
+    /** After a resource update that keeps the parent, the parent check shares the one record read with the principal restore. */
+    @Test
+    public void syncAfterResourceUpdate_reconcilesTheParentFromTheSharedRecordRead() throws Exception {
+        ParentStore store = new ParentStore("g1", "g1");
+
+        List<Object> visibility = new ArrayList<>();
+        assertEquals(List.of(false), sync(store, "g1", visibility));
+        assertEquals(1, visibility.size());
+        assertEquals(1, store.recordReads.get());
+    }
+
+    /** An update that moves the child writes the new parent from the shared record read, guarded by that read. */
+    @Test
+    public void syncAfterResourceUpdate_movesTheParentFromTheSharedRecordRead() throws Exception {
+        ParentStore store = new ParentStore("g1", "g2");
+
+        assertEquals(List.of(true), sync(store, "g2", new ArrayList<>()));
+        assertEquals(List.of(parentWrite("g2")), store.written);
+        verify(store.builder).setIfSeqNo(11L);
+    }
+
+    private List<Boolean> reconcile(ParentStore store, String parentId) {
+        List<Boolean> responses = new ArrayList<>();
+        handler.reconcileParent(
+            RESOURCE_INDEX,
+            "res-1",
+            "group_id",
+            "group",
+            parentId,
+            ActionListener.wrap(responses::add, e -> fail(e.toString()))
+        );
+        return responses;
+    }
+
+    private List<Boolean> sync(ParentStore store, String parentId, List<Object> visibility) throws Exception {
+        List<Boolean> responses = new ArrayList<>();
+        handler.syncAfterResourceUpdate(
+            new ResourceUpdate(
+                RESOURCE_INDEX,
+                "res-1",
+                new ResourceVersion(RESOURCE_DOC_SEQ_NO, 1L),
+                Set.copyOf(principalsOf(store.recordJson())),
+                null,
+                "group_id",
+                "group",
+                parentId
+            ),
+            ActionListener.wrap(visibility::add, e -> fail(e.toString())),
+            ActionListener.wrap(changed -> fail("workspaces must not be reconciled"), e -> fail(e.toString())),
+            ActionListener.wrap(responses::add, e -> fail(e.toString()))
+        );
+        return responses;
+    }
+
+    private static Map<String, Object> parentWrite(String parentId) {
+        Map<String, Object> doc = new HashMap<>();
+        doc.put("parent_id", parentId);
+        doc.put("parent_type", parentId == null ? null : "group");
+        return doc;
+    }
+
+    /**
+     * A resource document and its sharing record, kept in memory. A parent update lands only when it is guarded by the
+     * record's current version, and moves the version on.
+     */
+    private final class ParentStore {
+        final UpdateRequestBuilder builder = stubUpdateBuilder();
+        final List<Map<String, Object>> written = new ArrayList<>();
+        final AtomicInteger recordReads = new AtomicInteger();
+        final AtomicInteger documentReads = new AtomicInteger();
+        String recordParent;
+        String documentParent;
+        long seqNo = 11L;
+        int missingReads;
+        Runnable beforeFirstWrite = () -> {};
+
+        @SuppressWarnings("unchecked")
+        ParentStore(String recordParent, String documentParent) {
+            this.recordParent = recordParent;
+            this.documentParent = documentParent;
+            stubGets(() -> {
+                documentReads.incrementAndGet();
+                return getResult(
+                    this.documentParent == null ? "{}" : "{\"group_id\":\"" + this.documentParent + "\"}",
+                    RESOURCE_DOC_SEQ_NO
+                );
+            }, () -> recordReads.incrementAndGet() <= missingReads ? missingResult() : getResult(recordJson(), seqNo));
+            AtomicLong ifSeqNo = new AtomicLong();
+            AtomicReference<Map<String, Object>> doc = new AtomicReference<>();
+            when(builder.setIfSeqNo(anyLong())).thenAnswer(inv -> {
+                ifSeqNo.set(inv.getArgument(0));
+                return builder;
+            });
+            when(builder.setDoc(any(Map.class))).thenAnswer(inv -> {
+                doc.set(new HashMap<>((Map<String, Object>) inv.getArgument(0)));
+                return builder;
+            });
+            doAnswer(inv -> {
+                ActionListener<UpdateResponse> l = inv.getArgument(1);
+                Runnable before = beforeFirstWrite;
+                beforeFirstWrite = () -> {};
+                before.run();
+                if (ifSeqNo.get() != seqNo) {
+                    l.onFailure(versionConflict());
+                    return null;
+                }
+                written.add(doc.get());
+                this.recordParent = (String) doc.get().get("parent_id");
+                seqNo++;
+                l.onResponse(mock(UpdateResponse.class));
+                return null;
+            }).when(client).update(any(UpdateRequest.class), any());
+        }
+
+        String recordJson() {
+            String parent = recordParent == null ? "" : ",\"parent_type\":\"group\",\"parent_id\":\"" + recordParent + "\"";
+            return "{\"created_by\":{\"user\":\"creator\"},\"resource_id\":\"res-1\"" + parent + ",\"share_with\":{}}";
+        }
     }
 
     // ---------- helpers for the visibility tests ------------------------------------------------------
@@ -807,7 +1648,7 @@ public class ResourceSharingIndexHandlerTests {
         stubRecordIndex(l -> l.onFailure(versionConflict()));
     }
 
-    private void stubRecordIndex(Consumer<ActionListener<IndexResponse>> outcome) {
+    private IndexRequestBuilder stubRecordIndex(Consumer<ActionListener<IndexResponse>> outcome) {
         IndexRequestBuilder indexBuilder = mock(IndexRequestBuilder.class, org.mockito.Answers.RETURNS_SELF);
         when(indexBuilder.request()).thenReturn(mock(IndexRequest.class));
         when(client.prepareIndex(anyString())).thenReturn(indexBuilder);
@@ -815,6 +1656,7 @@ public class ResourceSharingIndexHandlerTests {
             outcome.accept(inv.getArgument(1));
             return null;
         }).when(client).index(any(IndexRequest.class), any());
+        return indexBuilder;
     }
 
     private void stubUpdateFails(Supplier<Exception> failure) {
@@ -854,6 +1696,16 @@ public class ResourceSharingIndexHandlerTests {
             l.onResponse(new GetResponse(request.index().equals(RESOURCE_INDEX) ? resource.get() : record.get()));
             return null;
         }).when(client).get(any(GetRequest.class), any());
+    }
+
+    /** Same as {@link #stubSharingAndResource}, and counts the resource document reads. */
+    private AtomicInteger stubCountedGets(Supplier<GetResult> record) {
+        AtomicInteger resourceReads = new AtomicInteger();
+        stubGets(() -> {
+            resourceReads.incrementAndGet();
+            return resourceDoc();
+        }, record);
+        return resourceReads;
     }
 
     private GetResult resourceDoc() {

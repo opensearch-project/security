@@ -125,11 +125,13 @@ cluster_composite_ops_ro:
   allowed_actions:
   - "indices:data/read/mget"
   - "indices:data/read/msearch"
+  - "indices:data/read/msearch/template"
   - "indices:data/read/mtv"
   - "indices:admin/aliases/exists*"
   - "indices:admin/aliases/get*"
   - "indices:data/read/scroll"
   - "indices:admin/resolve/index"
+  - "indices:monitor/settings/describe"
   type: "cluster"
   description: "Allow readonly bulk and m* operations"
 get:

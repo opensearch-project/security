@@ -30,6 +30,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Supplier;
 
+import com.google.common.collect.ImmutableSet;
+
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.support.ActionRequestMetadata;
@@ -57,6 +59,9 @@ import org.opensearch.transport.client.Client;
  * The basic interface for privilege evaluation.
  */
 public interface PrivilegesEvaluator {
+
+    /** Resolves effective roles using the current request's caller address, without constructing an action context. */
+    ImmutableSet<String> resolveMappedRoles(User user);
 
     default PrivilegesEvaluationContext createContext(User user, String action) {
         return createContext(user, action, null, ActionRequestMetadata.empty(), null);
@@ -89,16 +94,16 @@ public interface PrivilegesEvaluator {
 
     boolean notFailOnForbiddenEnabled();
 
-    PrivilegesEvaluatorType type();
+    PrivilegeEvaluationMode mode();
 
     @SuppressWarnings("deprecation")
-    enum PrivilegesEvaluatorType {
+    enum PrivilegeEvaluationMode {
         NOT_INITIALIZED((c, d) -> new NotInitialized(c)),
         LEGACY(PrivilegesEvaluatorImpl::new),
         V4(org.opensearch.security.privileges.actionlevel.nextgen.PrivilegesEvaluatorImpl::new);
 
-        static PrivilegesEvaluatorType getFrom(SecurityDynamicConfiguration<ConfigV7> configConfig) {
-            final PrivilegesEvaluatorType defaultValue = LEGACY;
+        static PrivilegeEvaluationMode getFrom(SecurityDynamicConfiguration<ConfigV7> configConfig) {
+            final PrivilegeEvaluationMode defaultValue = LEGACY;
 
             if (configConfig == null) {
                 return defaultValue;
@@ -117,7 +122,7 @@ public interface PrivilegesEvaluator {
 
         final Factory factory;
 
-        PrivilegesEvaluatorType(Factory factory) {
+        PrivilegeEvaluationMode(Factory factory) {
             this.factory = factory;
         }
     }
@@ -138,8 +143,13 @@ public interface PrivilegesEvaluator {
         }
 
         @Override
-        public PrivilegesEvaluatorType type() {
-            return PrivilegesEvaluatorType.NOT_INITIALIZED;
+        public PrivilegeEvaluationMode mode() {
+            return PrivilegeEvaluationMode.NOT_INITIALIZED;
+        }
+
+        @Override
+        public ImmutableSet<String> resolveMappedRoles(User user) {
+            throw exception();
         }
 
         @Override

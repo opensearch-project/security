@@ -54,7 +54,7 @@ import org.opensearch.common.regex.Regex;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.common.Strings;
-import org.opensearch.core.common.transport.TransportAddress;
+import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.privileges.ActionPrivileges;
 import org.opensearch.security.privileges.CompiledRoles;
 import org.opensearch.security.privileges.DocumentAllowList;
@@ -139,6 +139,7 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
     private final IndicesRequestModifier indicesRequestModifier = new IndicesRequestModifier();
     private final RoleMapper roleMapper;
     private final ThreadPool threadPool;
+    private final AuditLog auditLog;
     private final RuntimeOptimizedActionPrivileges.SpecialIndexProtection specialIndexProtection;
     private final SpecialIndices specialIndices;
     private final SystemIndexRestoreEligibilityHelper restoreEligibility;
@@ -150,6 +151,7 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
         this.roleMapper = coreDependencies.roleMapper();
         this.threadContext = coreDependencies.threadContext();
         this.threadPool = coreDependencies.threadPool();
+        this.auditLog = coreDependencies.auditLog();
         this.clusterStateSupplier = coreDependencies.clusterStateSupplier();
         this.settings = coreDependencies.settings();
         this.specialIndices = dynamicDependencies.specialIndices();
@@ -213,6 +215,11 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
     }
 
     @Override
+    public ImmutableSet<String> resolveMappedRoles(User user) {
+        return roleMapper.mapForRequest(user, threadContext);
+    }
+
+    @Override
     public PrivilegesEvaluationContext createContext(User user, String action) {
         return createContext(user, action, null, ActionRequestMetadata.empty(), null);
     }
@@ -225,19 +232,14 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
         ActionRequestMetadata<?, ?> actionRequestMetadata,
         Task task
     ) {
-        TransportAddress caller = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_REMOTE_ADDRESS);
-
+        ImmutableSet<String> mappedRoles = resolveMappedRoles(user);
         ActionPrivileges actionPrivileges;
-        ImmutableSet<String> mappedRoles;
 
         if (user.isPluginUser()) {
-            mappedRoles = ImmutableSet.of();
             actionPrivileges = this.pluginIdToActionPrivileges.getOrDefault(user.getName(), ActionPrivileges.EMPTY);
         } else if (user.isApiTokenRequest()) {
-            mappedRoles = ImmutableSet.of();
             actionPrivileges = this.tokenIdToActionPrivileges.getOrDefault(user.getName(), ActionPrivileges.EMPTY);
         } else {
-            mappedRoles = this.roleMapper.map(user, caller);
             actionPrivileges = this.actionPrivileges.get();
         }
 
@@ -467,8 +469,8 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
     }
 
     @Override
-    public PrivilegesEvaluatorType type() {
-        return PrivilegesEvaluatorType.V4;
+    public PrivilegeEvaluationMode mode() {
+        return PrivilegeEvaluationMode.V4;
     }
 
     void logPrivilegeEvaluationResult(PrivilegesEvaluationContext context, PrivilegesEvaluatorResponse result, String privilegeType) {
@@ -647,6 +649,7 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
      */
     PrivilegesEvaluatorResponse handleRestoreSnapshot(PrivilegesEvaluationContext context, RestoreSnapshotRequest request) {
         if (request.includeGlobalState()) {
+            auditLog.logSecurityIndexAttempt(request, context.getAction(), context.getTask());
             return PrivilegesEvaluatorResponse.insufficient(context.getAction())
                 .reason("Restoring snapshot with 'include_global_state' enabled is not allowed");
         }
@@ -655,14 +658,24 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
             // We need to return ok here, because we can only retrieve the snapshot info on a cluster manager node.
             // This is fine, as the next thing the TransportAction implementation will do, is forwarding the request to a
             // cluster manager node.
-            return PrivilegesEvaluatorResponse.ok();
+            return PrivilegesEvaluatorResponse.deferredToClusterManager();
         }
 
-        OptionallyResolvedIndices optionallyResolvedIndices = SnapshotRestoreHelper.resolveTargetIndices(request);
-        if (!(optionallyResolvedIndices instanceof ResolvedIndices resolvedIndices)) {
+        List<String> originalIndices = SnapshotRestoreHelper.resolveOriginalIndices(request);
+        if (originalIndices == null) {
             return PrivilegesEvaluatorResponse.insufficient(context.getAction())
                 .reason("Could not retrieve information for snapshot " + request.repository() + "/" + request.snapshot());
         }
+
+        List<String> restoredSecurityIndices = originalIndices.stream().filter(specialIndices::isUniversallyDeniedIndex).toList();
+        if (!restoredSecurityIndices.isEmpty()) {
+            auditLog.logSecurityIndexAttempt(request, context.getAction(), context.getTask());
+            log.warn("{} for {} as source index is not allowed", context.getAction(), restoredSecurityIndices);
+            return PrivilegesEvaluatorResponse.insufficient(context.getAction())
+                .reason("Restoring " + restoredSecurityIndices + " from a snapshot is not allowed");
+        }
+
+        ResolvedIndices resolvedIndices = SnapshotRestoreHelper.resolveTargetIndices(request, originalIndices);
 
         PrivilegesEvaluatorResponse presponse = checkIndexPermissionBasic(
             context,
