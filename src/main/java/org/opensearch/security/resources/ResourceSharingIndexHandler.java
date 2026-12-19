@@ -174,7 +174,8 @@ public class ResourceSharingIndexHandler {
      *         has a sharing record
      */
     private static boolean isIndexMissing(final Exception e) {
-        return ExceptionsHelper.unwrapCause(e) instanceof IndexNotFoundException;
+        // A multi-get item reports a missing index as a NoShardAvailableActionException caused by it
+        return ExceptionsHelper.unwrap(e, IndexNotFoundException.class) != null;
     }
 
     public static String getSharingIndex(String resourceIndex) {

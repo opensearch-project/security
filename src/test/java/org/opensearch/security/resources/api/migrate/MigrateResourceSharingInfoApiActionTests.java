@@ -8,6 +8,7 @@
 
 package org.opensearch.security.resources.api.migrate;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -18,6 +19,15 @@ import java.util.Set;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.get.MultiGetItemResponse;
+import org.opensearch.action.get.MultiGetRequest;
+import org.opensearch.action.get.MultiGetResponse;
+import org.opensearch.action.support.PlainActionFuture;
+import org.opensearch.common.settings.Settings;
+import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.index.get.GetResult;
+import org.opensearch.index.seqno.SequenceNumbers;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.resources.ResourceVersion;
@@ -31,6 +41,7 @@ import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.setting.OpensearchDynamicSetting;
 import org.opensearch.security.spi.resources.ResourceProvider;
+import org.opensearch.transport.client.Client;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -44,6 +55,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link MigrateResourceSharingInfoApiAction#classifyDocType} and
@@ -381,5 +395,53 @@ public class MigrateResourceSharingInfoApiActionTests {
 
     private static Recipients users(String... names) {
         return new Recipients(new HashMap<>(Map.of(Recipient.USERS, new HashSet<>(Set.of(names)))));
+    }
+
+    @Test
+    public void existingDocumentsNamesTheParentsThatExist() throws Exception {
+        Client client = mock(Client.class);
+        PlainActionFuture<MultiGetResponse> future = new PlainActionFuture<>();
+        future.onResponse(new MultiGetResponse(new MultiGetItemResponse[] { item("g1", true), item("g2", false) }));
+        when(client.multiGet(any(MultiGetRequest.class))).thenReturn(future);
+
+        assertEquals(
+            Set.of("g1"),
+            MigrateResourceSharingInfoApiAction.existingDocuments(".groups", List.of("g1", "g2"), client, new ThreadContext(Settings.EMPTY))
+        );
+    }
+
+    @Test
+    public void existingDocumentsFailsOnAParentThatCannotBeRead() {
+        Client client = mock(Client.class);
+        PlainActionFuture<MultiGetResponse> future = new PlainActionFuture<>();
+        future.onResponse(
+            new MultiGetResponse(
+                new MultiGetItemResponse[] {
+                    new MultiGetItemResponse(null, new MultiGetResponse.Failure(".groups", "g1", new IOException("x"))) }
+            )
+        );
+        when(client.multiGet(any(MultiGetRequest.class))).thenReturn(future);
+
+        assertThrows(
+            IOException.class,
+            () -> MigrateResourceSharingInfoApiAction.existingDocuments(".groups", List.of("g1"), client, new ThreadContext(Settings.EMPTY))
+        );
+    }
+
+    private static MultiGetItemResponse item(String id, boolean exists) {
+        GetResult result = exists
+            ? new GetResult(".groups", id, 0, 1, 1, true, null, null, null)
+            : new GetResult(
+                ".groups",
+                id,
+                SequenceNumbers.UNASSIGNED_SEQ_NO,
+                SequenceNumbers.UNASSIGNED_PRIMARY_TERM,
+                -1,
+                false,
+                null,
+                null,
+                null
+            );
+        return new MultiGetItemResponse(new GetResponse(result), null);
     }
 }

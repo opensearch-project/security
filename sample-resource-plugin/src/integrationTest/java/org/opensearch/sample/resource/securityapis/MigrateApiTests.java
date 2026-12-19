@@ -1002,50 +1002,77 @@ public class MigrateApiTests {
     @Test
     public void testMigrateInheritFromCopiesTheParentsOwnerAndSharing() {
         String groupId = createSampleResourceGroup();
-        String resourceId = createSampleResourceWithGroup(groupId, false);
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            String workspaceId = createWorkspaceInGroup(client, groupId);
             setRecordOwner(client, groupId, "group_owner", "team_a");
             setRecordSharing(client, groupId, "{\"sample_group_read_only\":{\"users\":[\"reader\"]}}");
-            deleteSharingRecord(client, resourceId);
 
             client.postJson(
                 RESOURCE_SHARING_MIGRATION_ENDPOINT,
-                migrationPayload_inheritFrom(", \"access_levels\": {\"sample_group_read_only\": \"sample_read_only\"}")
+                migrationPayload_inheritFrom(", \"access_levels\": {\"sample_group_read_only\": \"workspace_read_only\"}")
             ).assertStatusCode(HttpStatus.SC_OK);
 
-            JsonNode record = sharingRecord(client, resourceId);
+            JsonNode record = sharingRecord(client, workspaceId);
             assertThat(record.at("/created_by/user").asString(), equalTo("group_owner"));
             assertThat(record.get("tenant").asString(), equalTo("team_a"));
-            assertThat(record.get("share_with").toString(), equalTo("{\"sample_read_only\":{\"users\":[\"reader\"]}}"));
+            assertThat(record.get("share_with").toString(), equalTo("{\"workspace_read_only\":{\"users\":[\"reader\"]}}"));
+            assertThat("inherit_from stores no parent link", record.get("parent_id"), nullValue());
         }
     }
 
     @Test
     public void testMigrateInheritFromFailsAChildWhoseParentLevelHasNoCounterpart() {
         String groupId = createSampleResourceGroup();
-        String resourceId = createSampleResourceWithGroup(groupId, false);
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            String workspaceId = createWorkspaceInGroup(client, groupId);
             setRecordSharing(client, groupId, "{\"sample_group_read_only\":{\"users\":[\"reader\"]}}");
-            deleteSharingRecord(client, resourceId);
 
             TestRestClient.HttpResponse response = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_inheritFrom(""));
             response.assertStatusCode(HttpStatus.SC_OK);
             assertThat(response.bodyAsMap().get("summary").toString(), containsString("failed 1"));
-            client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId).assertStatusCode(HttpStatus.SC_NOT_FOUND);
+            client.get(RESOURCE_SHARING_INDEX + "/_doc/" + workspaceId).assertStatusCode(HttpStatus.SC_NOT_FOUND);
         }
     }
 
     @Test
-    public void testMigrateInheritFromFailsAChildWhoseParentHasNoRecord() {
-        String resourceId = createSampleResourceWithGroup("nonexistent-group-id", false);
+    public void testMigrateInheritFromGivesTheDefaultOwnerWhenTheSourceIsGone() {
+        // An unrelated group makes the sharing index exist before the workspace write, so migrate reads a started shard
+        String unrelatedGroupId = createSampleResourceGroup();
         try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
-            deleteSharingRecord(client, resourceId);
+            Awaitility.await().until(() -> client.get(RESOURCE_SHARING_INDEX + "/_doc/" + unrelatedGroupId).getStatusCode(), equalTo(200));
+            String workspaceId = createWorkspaceInGroup(client, "nonexistent-group-id");
 
             TestRestClient.HttpResponse response = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_inheritFrom(""));
             response.assertStatusCode(HttpStatus.SC_OK);
-            assertThat(response.bodyAsMap().get("summary").toString(), containsString("failed 1"));
-            client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId).assertStatusCode(HttpStatus.SC_NOT_FOUND);
+            assertThat(response.bodyAsMap().get("resourcesWithDefaultOwner").toString(), containsString(workspaceId));
+            assertThat(sharingRecord(client, workspaceId).at("/created_by/user").asString(), equalTo("some_user"));
+            assertThat(sharingRecord(client, workspaceId).get("share_with"), nullValue());
         }
+    }
+
+    @Test
+    public void testMigrateInheritFromRejectsATypeThatDeclaresAParent() {
+        String groupId = createSampleResourceGroup();
+        createSampleResourceWithGroup(groupId, false);
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse response = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_inheritFrom(""));
+            response.assertStatusCode(HttpStatus.SC_BAD_REQUEST);
+            assertThat(response.getBody(), containsString("which declares parent"));
+        }
+    }
+
+    /** Writes a workspace that names {@code groupId}, as a plugin whose type declares no parent would, with no record. */
+    private static String createWorkspaceInGroup(TestRestClient client, String groupId) {
+        String workspaceId = "ws-" + java.util.UUID.randomUUID();
+        client.putJson(
+            RESOURCE_INDEX_NAME + "/_doc/" + workspaceId + "?refresh=true",
+            "{\"resource_type\":\"" + WORKSPACE_TYPE + "\",\"name\":\"ws\",\"group_id\":\"" + groupId + "\"}"
+        ).assertStatusCode(HttpStatus.SC_CREATED);
+        // A direct write may or may not get a record from the index listener; migrate must find none
+        client.delete(RESOURCE_SHARING_INDEX + "/_doc/" + workspaceId + "?refresh=true");
+        // The write can create the sharing index, and migrate reads it strictly, so wait until its shard is started
+        client.get("_cluster/health/" + RESOURCE_SHARING_INDEX + "?wait_for_status=yellow&timeout=30s").assertStatusCode(HttpStatus.SC_OK);
+        return workspaceId;
     }
 
     /** The valid payload with an {@code inherit_from} on the sample group, plus {@code extraInheritFields}. */
@@ -1058,7 +1085,8 @@ public class MigrateApiTests {
               "default_owner": "some_user",
               "default_access_level": {
                 "sample-resource": "sample_read_only",
-                "sample-resource-group": "sample_group_read_only"
+                "sample-resource-group": "sample_group_read_only",
+                "workspace": "workspace_read_only"
               },
               "inherit_from": {"resource_type": "%s", "id_path": "group_id"%s}
             }

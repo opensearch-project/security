@@ -27,6 +27,7 @@ import org.junit.Test;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.ResourceAlreadyExistsException;
 import org.opensearch.ResourceNotFoundException;
+import org.opensearch.action.NoShardAvailableActionException;
 import org.opensearch.action.admin.indices.create.CreateIndexRequest;
 import org.opensearch.action.admin.indices.create.CreateIndexResponse;
 import org.opensearch.action.admin.indices.exists.indices.IndicesExistsRequest;
@@ -574,6 +575,22 @@ public class ResourceSharingIndexHandlerTests {
     @Test
     public void fetchExistingSharingInfoForIds_treatsAMissingSharingIndexAsNoRecords() {
         stubMultiGet(failedItem("res-1", new IndexNotFoundException(getSharingIndex(RESOURCE_INDEX))));
+
+        AtomicReference<Map<String, ResourceSharing>> out = new AtomicReference<>();
+        handler.fetchExistingSharingInfoForIds(RESOURCE_INDEX, List.of("res-1"), ActionListener.wrap(out::set, e -> fail(e.toString())));
+
+        assertEquals(Map.of(), out.get());
+    }
+
+    /** A multi-get item reports a missing sharing index as a NoShardAvailableActionException caused by it. */
+    @Test
+    public void fetchExistingSharingInfoForIds_treatsAMissingIndexBehindNoShardAvailableAsNoRecords() {
+        stubMultiGet(
+            failedItem(
+                "res-1",
+                new NoShardAvailableActionException(null, "no shard", new IndexNotFoundException(getSharingIndex(RESOURCE_INDEX)))
+            )
+        );
 
         AtomicReference<Map<String, ResourceSharing>> out = new AtomicReference<>();
         handler.fetchExistingSharingInfoForIds(RESOURCE_INDEX, List.of("res-1"), ActionListener.wrap(out::set, e -> fail(e.toString())));

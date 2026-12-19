@@ -31,6 +31,9 @@ import com.google.common.collect.ImmutableSet;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import org.opensearch.action.get.MultiGetItemResponse;
+import org.opensearch.action.get.MultiGetRequest;
+import org.opensearch.action.get.MultiGetResponse;
 import org.opensearch.action.search.ClearScrollRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
@@ -50,6 +53,7 @@ import org.opensearch.rest.RestRequest;
 import org.opensearch.search.Scroll;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.fetch.subphase.FetchSourceContext;
 import org.opensearch.security.dlic.rest.api.AbstractApiAction;
 import org.opensearch.security.dlic.rest.api.Endpoint;
 import org.opensearch.security.dlic.rest.api.RequestHandler;
@@ -152,7 +156,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             // 1. read the old sharing docs
             .map(pair -> loadCurrentSharingInfo(request, client))
             // 2. transform and index the new ResourceSharing records
-            .map(this::createNewSharingRecords)
+            .map(sourceInfo -> createNewSharingRecords(sourceInfo, client))
             // 3. send the response
             .valid(stats -> { ok(channel, stats); })
             .error((status, toXContent) -> response(channel, status, toXContent));
@@ -376,7 +380,25 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
      * whose parent is such a child in the same call is migrated in a later round, so each parent has its record first.
      * A child whose parent has no record falls back to the default owner.
      */
-    private ValidationResult<MigrationStats> createNewSharingRecords(ValidationResultArg sourceInfo) throws IOException {
+    private ValidationResult<MigrationStats> createNewSharingRecords(ValidationResultArg sourceInfo, Client client) throws IOException {
+        if (sourceInfo.inheritFrom() != null) {
+            for (SourceDoc doc : sourceInfo.sourceDocs) {
+                String declaredParent = doc.type == null ? null : resourcePluginInfo.getParentType(doc.type);
+                if (declaredParent != null) {
+                    // The index listener adds the declared parent back, and the copied sharing would then outlive a revoke
+                    return ValidationResult.error(
+                        RestStatus.BAD_REQUEST,
+                        badRequestMessage(
+                            "inherit_from cannot be used for resource type ["
+                                + doc.type
+                                + "], which declares parent ["
+                                + declaredParent
+                                + "]"
+                        )
+                    );
+                }
+            }
+        }
         MigrationCounters counters = new MigrationCounters();
         List<SourceDoc> withOwner = new ArrayList<>();
         List<SourceDoc> inheritingOwner = new ArrayList<>();
@@ -411,10 +433,10 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             );
         }
 
-        migrateDocs(sourceInfo, withOwner, Collections.emptyMap(), counters);
+        migrateDocs(sourceInfo, withOwner, ParentRecords.NONE, counters);
         Function<String, String> parentTypeOf = type -> sourceInfo.parentTypeOf(type, resourcePluginInfo);
         for (List<SourceDoc> round : parentFirstRounds(inheritingOwner, parentTypeOf)) {
-            migrateDocs(sourceInfo, round, fetchParentRecords(round, parentTypeOf), counters);
+            migrateDocs(sourceInfo, round, fetchParentRecords(round, parentTypeOf, client), counters);
         }
 
         // Record writes force no refresh; one refresh at the end makes the records searchable when migrate answers
@@ -518,10 +540,25 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     }
 
     /**
-     * Reads the sharing records of the parents of {@code docs}, keyed by parent type and then parent id. A parent with no
-     * record is absent from the result.
+     * The sharing records of the parents of some documents, keyed by parent type and then parent id, and the parents
+     * that exist as documents but have no record yet.
+     *
+     * @param withoutRecord {@code type/id} of each parent document that has no sharing record
      */
-    private Map<String, Map<String, ResourceSharing>> fetchParentRecords(List<SourceDoc> docs, Function<String, String> parentTypeOf)
+    record ParentRecords(Map<String, Map<String, ResourceSharing>> records, Set<String> withoutRecord) {
+        static final ParentRecords NONE = new ParentRecords(Map.of(), Set.of());
+
+        ResourceSharing recordOf(String parentType, String parentId) {
+            return records.getOrDefault(parentType, Collections.emptyMap()).get(parentId);
+        }
+    }
+
+    /**
+     * Reads the sharing records of the parents of {@code docs}. For a parent with no record it also reads whether the
+     * parent document exists, so that a child of a parent that is not migrated yet can fail rather than take the
+     * default owner for good.
+     */
+    private ParentRecords fetchParentRecords(List<SourceDoc> docs, Function<String, String> parentTypeOf, Client client)
         throws IOException {
         Map<String, Set<String>> parentIdsByType = new HashMap<>();
         for (SourceDoc doc : docs) {
@@ -529,6 +566,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             parentIdsByType.computeIfAbsent(parentType, t -> new HashSet<>()).add(doc.parentId);
         }
         Map<String, Map<String, ResourceSharing>> parentRecords = new HashMap<>();
+        Set<String> withoutRecord = new HashSet<>();
         for (Map.Entry<String, Set<String>> entry : parentIdsByType.entrySet()) {
             String parentIndex = resourcePluginInfo.indexByType(entry.getKey());
             Map<String, ResourceSharing> records = new HashMap<>();
@@ -547,8 +585,39 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 }
             }
             parentRecords.put(entry.getKey(), records);
+            List<String> missing = ids.stream().filter(id -> !records.containsKey(id)).toList();
+            for (String id : existingDocuments(parentIndex, missing, client, threadPool.getThreadContext())) {
+                withoutRecord.add(key(entry.getKey(), id));
+            }
         }
-        return parentRecords;
+        return new ParentRecords(parentRecords, withoutRecord);
+    }
+
+    /** The ids of {@code ids} that exist as documents in {@code index}. Package-private for testability. */
+    static Set<String> existingDocuments(String index, List<String> ids, Client client, ThreadContext threadContext) throws IOException {
+        Set<String> existing = new HashSet<>();
+        for (int from = 0; from < ids.size(); from += PARENT_FETCH_BATCH_SIZE) {
+            MultiGetRequest request = new MultiGetRequest();
+            for (String id : ids.subList(from, Math.min(from + PARENT_FETCH_BATCH_SIZE, ids.size()))) {
+                request.add(new MultiGetRequest.Item(index, id).fetchSourceContext(FetchSourceContext.DO_NOT_FETCH_SOURCE));
+            }
+            MultiGetResponse response;
+            // The parent index can be a system index
+            try (ThreadContext.StoredContext ctx = threadContext.stashContext()) {
+                response = client.multiGet(request).actionGet();
+            } catch (Exception e) {
+                throw new IOException("Failed to read the parent documents in " + index, e);
+            }
+            for (MultiGetItemResponse item : response.getResponses()) {
+                if (item.isFailed()) {
+                    throw new IOException("Failed to read the parent document [" + item.getId() + "] in " + index);
+                }
+                if (item.getResponse().isExists()) {
+                    existing.add(item.getId());
+                }
+            }
+        }
+        return existing;
     }
 
     /**
@@ -556,12 +625,8 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
      *
      * @param parentRecords the parent records to take an owner from, keyed by parent type and then parent id
      */
-    private void migrateDocs(
-        ValidationResultArg sourceInfo,
-        List<SourceDoc> docs,
-        Map<String, Map<String, ResourceSharing>> parentRecords,
-        MigrationCounters counters
-    ) throws IOException {
+    private void migrateDocs(ValidationResultArg sourceInfo, List<SourceDoc> docs, ParentRecords parentRecords, MigrationCounters counters)
+        throws IOException {
         CountDownLatch migrationStatsLatch = new CountDownLatch(docs.size());
 
         for (SourceDoc doc : docs) {
@@ -589,13 +654,15 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 CreatedBy createdBy;
                 String tenant = null;
                 String parentType = sourceInfo.parentTypeOf(type, resourcePluginInfo);
-                ResourceSharing parentRecord = parentType == null
-                    ? null
-                    : parentRecords.getOrDefault(parentType, Collections.emptyMap()).get(doc.parentId);
+                ResourceSharing parentRecord = parentType == null ? null : parentRecords.recordOf(parentType, doc.parentId);
                 boolean ownerFromParent = !hasOwnOwner(doc) && parentRecord != null;
-                if (sourceInfo.inheritFrom() != null && doc.parentId != null && parentRecord == null) {
-                    // A rerun skips an existing record, so a record written without the sharing would keep it lost
-                    LOGGER.warn("Resource [{}] names [{}] in inherit_from, which has no sharing record", resourceId, doc.parentId);
+                if (parentRecord == null && parentRecords.withoutRecord().contains(key(parentType, doc.parentId))) {
+                    // A rerun skips an existing record, so a child written before its parent's record would keep the default
+                    LOGGER.warn(
+                        "Resource [{}] has parent [{}], which has no sharing record yet; migrate it first",
+                        resourceId,
+                        doc.parentId
+                    );
                     counters.failed.getAndIncrement();
                     migrationStatsLatch.countDown();
                     continue;
