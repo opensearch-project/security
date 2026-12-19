@@ -12,6 +12,7 @@
 package org.opensearch.security.configuration;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -23,13 +24,18 @@ import org.apache.lucene.search.BooleanClause;
 import org.junit.Test;
 
 import org.opensearch.OpenSearchSecurityException;
+import org.opensearch.Version;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.MultiGetRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
+import org.opensearch.cluster.ClusterName;
 import org.opensearch.cluster.ClusterState;
+import org.opensearch.cluster.metadata.AliasMetadata;
+import org.opensearch.cluster.metadata.IndexMetadata;
+import org.opensearch.cluster.metadata.Metadata;
 import org.opensearch.cluster.metadata.ResolvedIndices;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
@@ -42,6 +48,7 @@ import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.indices.TermsLookup;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.internal.VisibleSubsetQueryBuilder;
 import org.opensearch.search.suggest.SuggestBuilder;
 import org.opensearch.search.suggest.term.TermSuggestionBuilder;
 import org.opensearch.security.privileges.DocumentAllowList;
@@ -49,6 +56,7 @@ import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
 import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
+import org.opensearch.security.queries.QueryBuilderTraverser;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.transport.client.Client;
 
@@ -62,8 +70,10 @@ import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -1464,6 +1474,102 @@ public class DlsFilterLevelActionHandlerTest {
             assertThat(completed.get(), is(1));
             assertThat(threadContext.getHeader("caller"), is("original"));
         }
+    }
+
+    @Test
+    public void declaresTheDlsQueryAsTheVisibleSubsetOfAPlainSearch() {
+        BoolQueryBuilder query = (BoolQueryBuilder) searchedQuery(QueryBuilders.matchQuery("body", "blue"), null, true);
+        assertThat(query.should(), empty());
+        assertThat(query.must(), contains(QueryBuilders.matchQuery("body", "blue")));
+        assertThat(query.filter(), contains(new VisibleSubsetQueryBuilder(createDlsQuery())));
+    }
+
+    @Test
+    public void keepsTheFilterLevelQueryWithoutTheVisibleSubsetSetting() {
+        BoolQueryBuilder query = (BoolQueryBuilder) searchedQuery(QueryBuilders.matchQuery("body", "blue"), null, false);
+        assertThat(query, is(createDlsQuery().must(QueryBuilders.matchQuery("body", "blue"))));
+    }
+
+    @Test
+    public void addsNoVisibleSubsetWhenAnAliasDeclaresOne() {
+        QueryBuilder query = searchedQuery(QueryBuilders.matchQuery("body", "blue"), alias("filtered_stats"), true);
+        assertThat(query, is(createDlsQuery().must(QueryBuilders.matchQuery("body", "blue"))));
+        assertThat(
+            "an alias that does not declare a subset keeps the visible subset",
+            QueryBuilderTraverser.exists(
+                searchedQuery(QueryBuilders.matchQuery("body", "blue"), alias("unfiltered_stats"), true),
+                q -> q instanceof VisibleSubsetQueryBuilder
+            ),
+            is(true)
+        );
+    }
+
+    /** A filtering alias with the given scoring mode, which this core may not be able to build. */
+    private static AliasMetadata alias(String scoringMode) {
+        AliasMetadata alias = mock(AliasMetadata.class);
+        when(alias.alias()).thenReturn("view");
+        when(alias.filteringRequired()).thenReturn(true);
+        when(alias.scoringMode()).thenReturn(scoringMode);
+        return alias;
+    }
+
+    @Test
+    public void addsNoVisibleSubsetToAHybridQuery() {
+        QueryBuilder hybrid = mock(QueryBuilder.class);
+        stubHybridQuery(hybrid, QueryBuilders.matchQuery("body", "blue"));
+        QueryBuilder query = searchedQuery(hybrid, null, true);
+        assertThat(QueryBuilderTraverser.exists(query, q -> q instanceof VisibleSubsetQueryBuilder), is(false));
+    }
+
+    /**
+     * Runs a filter-level DLS search of {@code query} on an index with {@code alias}, or no alias when null, and returns
+     * the query the handler dispatches.
+     */
+    private static QueryBuilder searchedQuery(QueryBuilder query, AliasMetadata alias, boolean visibleSubsetStatistics) {
+        IndexMetadata index = IndexMetadata.builder("index")
+            .settings(Settings.builder().put(IndexMetadata.SETTING_VERSION_CREATED, Version.CURRENT))
+            .numberOfShards(1)
+            .numberOfReplicas(0)
+            .build();
+        ClusterState state = ClusterState.builder(ClusterName.DEFAULT).metadata(Metadata.builder().put(index, false)).build();
+        if (alias != null) {
+            IndexMetadata aliased = spy(index);
+            doReturn(Map.of(alias.alias(), alias)).when(aliased).getAliases();
+            Metadata metadata = spy(state.metadata());
+            doReturn(aliased).when(metadata).index("index");
+            state = spy(state);
+            doReturn(metadata).when(state).metadata();
+        }
+        ClusterService clusterService = mock(ClusterService.class);
+        when(clusterService.state()).thenReturn(state);
+        SearchRequest request = new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(query));
+        DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
+        when(rule.getQueryBuilder()).thenReturn(QueryBuilders.termQuery("tenant", "allowed"));
+        PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+        when(context.getAction()).thenReturn("indices:data/read/search");
+        when(context.getRequest()).thenReturn(request);
+        when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+        Client client = mock(Client.class);
+        AtomicReference<QueryBuilder> searched = new AtomicReference<>();
+        doAnswer(invocation -> {
+            searched.set(invocation.<SearchRequest>getArgument(0).source().query());
+            return null;
+        }).when(client).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+        boolean result = DlsFilterLevelActionHandler.handle(
+            context,
+            new IndexToRuleMap<>(ImmutableMap.of("index", new DlsRestriction(List.of(rule)))),
+            ActionListener.wrap(response -> {}, e -> {
+                throw new AssertionError(e);
+            }),
+            client,
+            clusterService,
+            null,
+            new ThreadContext(Settings.EMPTY),
+            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL,
+            visibleSubsetStatistics
+        );
+        assertThat(result, is(false));
+        return searched.get();
     }
 
     private static BoolQueryBuilder createDlsQuery() {

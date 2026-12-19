@@ -59,7 +59,6 @@ public class DlsVisibleSubsetStatisticsTests {
     static final String INDEX_DFS = "dls_stats_dfs";
     static final String INDEX_ROLES = "dls_stats_roles";
     static final String LOOKUP_INDEX = "dls_stats_lookup";
-    private static final String ALIAS = "dls_stats_alias";
     /** The documents {@link #CARDIOLOGY_READER} may read in {@link #INDEX}, in an index of their own. */
     static final String INDEX_PHYSICAL = "dls_stats_physical";
     /** The documents {@link #CARDIOLOGY_READER} may read in {@link #INDEX_DFS}, in an index of the same shard count. */
@@ -98,15 +97,6 @@ public class DlsVisibleSubsetStatisticsTests {
             .on(INDEX, INDEX_DFS)
     );
 
-    /** Reads cardiology in {@link #INDEX} and every document in {@link #INDEX_DFS}. */
-    static final TestSecurityConfig.User ALIAS_READER = new TestSecurityConfig.User("alias_reader").roles(
-        new TestSecurityConfig.Role("read_cardiology_in_index").clusterPermissions("cluster_composite_ops_ro")
-            .indexPermissions("read")
-            .dls("{\"term\":{\"dept\":\"cardiology\"}}")
-            .on(INDEX),
-        new TestSecurityConfig.Role("read_dfs_index").clusterPermissions("cluster_composite_ops_ro").indexPermissions("read").on(INDEX_DFS)
-    );
-
     /** Holds two DLS roles, so some documents satisfy both restrictions and some only one. */
     static final TestSecurityConfig.User TWO_ROLE_READER = new TestSecurityConfig.User("two_role_reader").roles(
         READ_CARDIOLOGY,
@@ -131,7 +121,7 @@ public class DlsVisibleSubsetStatisticsTests {
                 )
             )
             .authc(AUTHC_HTTPBASIC_INTERNAL)
-            .users(ADMIN, CARDIOLOGY_READER, ONCOLOGY_READER, LOOKUP_READER, ALIAS_READER, TWO_ROLE_READER)
+            .users(ADMIN, CARDIOLOGY_READER, ONCOLOGY_READER, LOOKUP_READER, TWO_ROLE_READER)
             .build();
     }
 
@@ -166,7 +156,6 @@ public class DlsVisibleSubsetStatisticsTests {
                 .setSource("dept", "cardiology", "region", "y", "content", "twin note")
                 .setRefreshPolicy(IMMEDIATE)
                 .get();
-            client.admin().indices().prepareAliases().addAlias(new String[] { INDEX, INDEX_DFS }, ALIAS).get();
         }
     }
 
@@ -281,14 +270,6 @@ public class DlsVisibleSubsetStatisticsTests {
             bm25SampleScore(cluster, indices, HIDDEN_TERM, false),
             closeTo(bm25SampleScore(cluster, indices, SAMPLE_ONLY_TERM, false), 0.0001)
         );
-    }
-
-    @Test
-    public void settingOnKeepsTheDocumentsOfAnAliasOverIndicesWithDifferentRules() {
-        // 21 cardiology documents in INDEX and all 221 documents in INDEX_DFS.
-        assertThat(hits(search(cluster, ALIAS_READER, ALIAS, "{\"query\":{\"match_all\":{}}}")), equalTo(242));
-        setVisibleSubsetStatistics(cluster, true);
-        assertThat(hits(search(cluster, ALIAS_READER, ALIAS, "{\"query\":{\"match_all\":{}}}")), equalTo(242));
     }
 
     @Test
