@@ -613,6 +613,16 @@ public class AuditConfig {
             rebuildBodyExclusionMatcher();
         }
 
+        /** Returns the action groups currently configured on this filter. */
+        public Map<String, List<String>> getActionGroups() {
+            return Collections.unmodifiableMap(actionGroups);
+        }
+
+        /** Returns the body logging exclusions currently configured on this filter. */
+        public List<String> getBodyLoggingExclusions() {
+            return Collections.unmodifiableList(bodyLoggingExclusions);
+        }
+
         /**
          * Rebuilds the pre-compiled body exclusion matcher from the current exclusions
          * and action groups. Called by both setters so order doesn't matter.
