@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.StreamSupport;
 
@@ -45,6 +46,7 @@ import org.opensearch.cluster.metadata.ResolvedIndices;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.util.FeatureFlags;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
@@ -103,6 +105,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
     private static final String MAP_EXECUTION_HINT = "map";
     private static final Logger log = LogManager.getLogger(DlsFlsValveImpl.class);
+    /** The core feature flag that enables statistics over a declared visible subset, FeatureFlags.VISIBLE_SUBSET_STATISTICS. */
+    public static final String VISIBLE_SUBSET_STATISTICS_FEATURE_FLAG = "opensearch.experimental.feature.visible_subset_statistics.enabled";
 
     private final Client nodeClient;
     private final ClusterService clusterService;
@@ -116,6 +120,9 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
     private final OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting;
     private final ResourcePluginInfo resourcePluginInfo;
     private volatile boolean dlsWriteBlockedEnabled;
+    private final boolean coreVisibleSubsetStatistics;
+    private final AtomicBoolean coreFeatureWarned = new AtomicBoolean();
+    private volatile boolean visibleSubsetStatisticsEnabled;
 
     public DlsFlsValveImpl(
         Settings settings,
@@ -148,7 +155,11 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
             }
         });
         this.dlsWriteBlockedEnabled = settings.getAsBoolean(SECURITY_DLS_WRITE_BLOCKED, SECURITY_DLS_WRITE_BLOCKED_ENABLED_DEFAULT);
+        this.coreVisibleSubsetStatistics = FeatureFlags.isEnabled(VISIBLE_SUBSET_STATISTICS_FEATURE_FLAG);
+        setVisibleSubsetStatistics(SecuritySettings.DLS_VISIBLE_SUBSET_STATISTICS.get(settings));
         if (clusterService.getClusterSettings() != null) {
+            clusterService.getClusterSettings()
+                .addSettingsUpdateConsumer(SecuritySettings.DLS_VISIBLE_SUBSET_STATISTICS, this::setVisibleSubsetStatistics);
             clusterService.getClusterSettings().addSettingsUpdateConsumer(SecuritySettings.DLS_WRITE_BLOCKED, newDlsWriteBlockedEnabled -> {
                 dlsWriteBlockedEnabled = newDlsWriteBlockedEnabled;
             });
@@ -449,7 +460,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                         ? (doFilterLevelDls
                             ? DlsFilterLevelActionHandler.QueryHandling.HYBRID_FILTER_LEVEL
                             : DlsFilterLevelActionHandler.QueryHandling.HYBRID_WITH_READER_DLS)
-                        : DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+                        : DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL,
+                    visibleSubsetStatisticsEnabled
                 );
             } else {
                 return true;
@@ -471,6 +483,21 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
     static boolean shouldApplyDlsFilterToHybridQuery(ActionRequest request, boolean hasDlsRestrictions, boolean localOnlyRequest) {
         return hasDlsRestrictions && localOnlyRequest && isTopLevelHybridQueryWithoutParentChildClauses(request);
+    }
+
+    /**
+     * Applies the visible subset statistics setting. Without the core feature, core cannot read the marker that declares
+     * the subset, so the setting has no effect and a warning is logged once.
+     */
+    private void setVisibleSubsetStatistics(boolean enabled) {
+        if (enabled && !coreVisibleSubsetStatistics && coreFeatureWarned.compareAndSet(false, true)) {
+            log.warn(
+                "{} has no effect because the core feature {} is not enabled",
+                SecuritySettings.DLS_VISIBLE_SUBSET_STATISTICS.getKey(),
+                VISIBLE_SUBSET_STATISTICS_FEATURE_FLAG
+            );
+        }
+        visibleSubsetStatisticsEnabled = enabled && coreVisibleSubsetStatistics;
     }
 
     static boolean isLocalOnlyRequest(OptionallyResolvedIndices resolved) {

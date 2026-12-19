@@ -114,6 +114,23 @@ public class SecuritySettings {
         Setting.Property.Dynamic
     );
 
+    /**
+     * Whether filter-level DLS computes relevance statistics over the documents the DLS query admits, rather than over
+     * the whole shard.
+     * <p>
+     * Applies only to filter-level DLS: the {@code filter_level} mode, and the {@code adaptive} mode when it chooses
+     * filter level. Reader-level DLS, hybrid queries, cross-cluster searches and searches over an index with a
+     * {@code filtered_stats} alias keep whole-shard statistics. Off by default because it changes the scores of existing
+     * DLS searches. It has no effect unless the core visible subset statistics feature is enabled, which must be the
+     * case on every node.
+     */
+    public static final Setting<Boolean> DLS_VISIBLE_SUBSET_STATISTICS = Setting.boolSetting(
+        ConfigConstants.SECURITY_DLS_VISIBLE_SUBSET_STATISTICS,
+        false,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic
+    );
+
     // Deprecated alias of ALLOW_NOW_IN_DLS. Kept so clusters still setting plugins.security.unsupported.allow_now_in_dls
     // continue to work; slated for removal in the next major version.
     public static final Setting<Boolean> LEGACY_UNSUPPORTED_ALLOW_NOW_IN_DLS = Setting.boolSetting(
