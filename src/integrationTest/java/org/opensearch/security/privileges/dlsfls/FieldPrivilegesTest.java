@@ -12,6 +12,7 @@ package org.opensearch.security.privileges.dlsfls;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -34,6 +35,7 @@ import org.opensearch.test.framework.TestSecurityConfig;
 import static org.opensearch.security.util.MockIndexMetadataBuilder.indices;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -142,6 +144,28 @@ public class FieldPrivilegesTest {
             assertTrue("other_field should be allowed", rule.isAllowedAssumingParentsAreAllowed("other_field"));
         }
 
+        @Test
+        public void hasAnyRestrictedRules() throws Exception {
+            SecurityDynamicConfiguration<RoleV7> roleConfig = roleConfig(
+                new TestSecurityConfig.Role("fls_role_1").indexPermissions("*").fls("~excluded_field_a").on("index_a*"),
+                new TestSecurityConfig.Role("fls_role_all").indexPermissions("*").fls("~excluded_field_a").on("*"),
+                new TestSecurityConfig.Role("non_fls_role_b").indexPermissions("*").on("index_b*"),
+                new TestSecurityConfig.Role("non_fls_role").indexPermissions("*").on("*")
+            );
+
+            FieldPrivileges subject = createSubject(roleConfig);
+
+            assertTrue("Rule on an index pattern", subject.hasAnyRestrictedRules(ctx("fls_role_1")));
+            assertTrue("Rule on all indices", subject.hasAnyRestrictedRules(ctx("fls_role_all")));
+            assertTrue("Rule of one of several roles", subject.hasAnyRestrictedRules(ctx("fls_role_1", "non_fls_role_b")));
+            assertFalse("No rule", subject.hasAnyRestrictedRules(ctx("non_fls_role_b")));
+            assertFalse(
+                "Unrestricted role on all indices overrides rules",
+                subject.hasAnyRestrictedRules(ctx("fls_role_1", "non_fls_role"))
+            );
+            assertTrue("No mapped roles", subject.hasAnyRestrictedRules(ctx()));
+        }
+
         static SecurityDynamicConfiguration<RoleV7> roleConfig(TestSecurityConfig.Role... roles) {
             return TestSecurityConfig.Role.toRolesConfiguration(roles);
         }
@@ -160,6 +184,19 @@ public class FieldPrivilegesTest {
     }
 
     public static class FlsRule {
+        @Test
+        public void equalityOfRulesWithEqualPatterns() throws Exception {
+            assertEquals(FieldPrivileges.FlsRule.of("a", "b"), FieldPrivileges.FlsRule.of("b", "a"));
+            assertEquals(FieldPrivileges.FlsRule.of("a", "b").hashCode(), FieldPrivileges.FlsRule.of("b", "a").hashCode());
+            assertEquals(
+                FieldPrivileges.FlsRule.merge(List.of(FieldPrivileges.FlsRule.of("~a"), FieldPrivileges.FlsRule.of("~b"))),
+                FieldPrivileges.FlsRule.merge(List.of(FieldPrivileges.FlsRule.of("~b"), FieldPrivileges.FlsRule.of("~a")))
+            );
+            assertNotEquals(FieldPrivileges.FlsRule.of("a"), FieldPrivileges.FlsRule.of("b"));
+            assertNotEquals(FieldPrivileges.FlsRule.of("a"), FieldPrivileges.FlsRule.of("~a"));
+            assertNotEquals(FieldPrivileges.FlsRule.of("a.b"), FieldPrivileges.FlsRule.of("~a.b"));
+        }
+
         @Test
         public void simple_inclusive() throws Exception {
             FieldPrivileges.FlsRule flsRule = FieldPrivileges.FlsRule.of("field_inclusive");
