@@ -188,6 +188,7 @@ import org.opensearch.security.dlic.rest.validation.PasswordValidator;
 import org.opensearch.security.dlic.rest.validation.RolePermissionValidator;
 import org.opensearch.security.filter.AuditActionFilter;
 import org.opensearch.security.filter.AuditTransportInterceptor;
+import org.opensearch.security.filter.QueryCompletedAuditTaskListener;
 import org.opensearch.security.filter.SecurityFilter;
 import org.opensearch.security.filter.SecurityRestFilter;
 import org.opensearch.security.hasher.PasswordHasher;
@@ -261,6 +262,7 @@ import org.opensearch.security.user.User;
 import org.opensearch.security.user.UserFactory;
 import org.opensearch.security.user.UserService;
 import org.opensearch.tasks.Task;
+import org.opensearch.tasks.TaskManager;
 import org.opensearch.telemetry.tracing.Tracer;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.RemoteClusterService;
@@ -1291,7 +1293,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
     @Override
     public List<ActionFilter> getActionFilters() {
-        List<ActionFilter> filters = new ArrayList<>(1);
+        List<ActionFilter> filters = new ArrayList<>(2);
         if (!client && !disabled && !sslConfig.isSslOnlyMode()) {
             filters.add(Objects.requireNonNull(sf));
 
@@ -1309,6 +1311,14 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             );
         }
         return filters;
+    }
+
+    @Override
+    public List<TaskManager.TaskEventListeners> getTaskEventListeners() {
+        if (!client && !disabled && !sslConfig.isSslOnlyMode() && auditLog instanceof AuditLogImpl) {
+            return List.of(new QueryCompletedAuditTaskListener((AuditLogImpl) auditLog, cs, threadPool));
+        }
+        return List.of();
     }
 
     @Override

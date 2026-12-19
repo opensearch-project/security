@@ -1,0 +1,435 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The OpenSearch Contributors require contributions made to
+ * this file be licensed under the Apache-2.0 license or a
+ * compatible open source license.
+ */
+package org.opensearch.security.filter;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.junit.Test;
+
+import org.opensearch.OpenSearchSecurityException;
+import org.opensearch.cluster.ClusterName;
+import org.opensearch.cluster.node.DiscoveryNode;
+import org.opensearch.cluster.service.ClusterService;
+import org.opensearch.common.settings.Settings;
+import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
+import org.opensearch.core.tasks.TaskCancelledException;
+import org.opensearch.core.tasks.TaskId;
+import org.opensearch.rest.RestRequest;
+import org.opensearch.security.auditlog.AuditTestUtils;
+import org.opensearch.security.auditlog.impl.AuditLogImpl;
+import org.opensearch.security.auditlog.impl.AuditMessage;
+import org.opensearch.security.auditlog.integration.TestAuditlogImpl;
+import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.test.AbstractSecurityUnitTest;
+import org.opensearch.security.user.User;
+import org.opensearch.tasks.CancellableTask;
+import org.opensearch.tasks.Task;
+import org.opensearch.tasks.TaskOutcome;
+import org.opensearch.threadpool.ThreadPool;
+import org.opensearch.wlm.WorkloadGroupTask;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Unit tests for {@link QueryCompletedAuditTaskListener}: record shape, the failure classification
+ * matrix, status/path/count capture via transients, and the audit gate. Security has no sql
+ * dependency, so a security-local {@link WrappedQueryException} models sql's cause-chained error and
+ * a {@link TestPplTask} stands in for sql's PPLQueryTask (it exposes {@code getQueryInsightsQueryText}).
+ */
+public class QueryCompletedAuditTaskListenerTest {
+
+    private static final String QUERY = "source=t | head 1";
+    private static final String PATH = "/_plugins/_ppl";
+
+    /** Stands in for sql's cause-chaining error wrapper; carries a message and chains a cause. */
+    static final class WrappedQueryException extends RuntimeException {
+        WrappedQueryException(Throwable cause) {
+            super(cause == null ? null : cause.getMessage(), cause);
+        }
+    }
+
+    /** A PPL task exposing the query-text accessor the listener reflects, plus an optional cancel reason. */
+    static final class TestPplTask extends CancellableTask {
+        private final String queryText;
+
+        TestPplTask(String queryText) {
+            super(1, "transport", QueryCompletedAuditTaskListener.PPL_ACTION, "PPL: " + queryText, TaskId.EMPTY_TASK_ID, Map.of());
+            this.queryText = queryText;
+        }
+
+        public String getQueryInsightsQueryText() {
+            return queryText;
+        }
+
+        @Override
+        public boolean shouldCancelChildrenOnCancellation() {
+            return false;
+        }
+    }
+
+    private static ClusterService mockClusterService() {
+        ClusterService clusterService = mock(ClusterService.class);
+        DiscoveryNode node = mock(DiscoveryNode.class);
+        when(clusterService.localNode()).thenReturn(node);
+        when(clusterService.getClusterName()).thenReturn(new ClusterName("test"));
+        when(node.getHostAddress()).thenReturn("127.0.0.1");
+        when(node.getHostName()).thenReturn("localhost");
+        when(node.getName()).thenReturn("node");
+        when(node.getId()).thenReturn("id");
+        return clusterService;
+    }
+
+    private static Task pplTask() {
+        Task task = mock(Task.class);
+        when(task.getAction()).thenReturn(QueryCompletedAuditTaskListener.PPL_ACTION);
+        return task;
+    }
+
+    private static CancellableTask cancelledPplTask(String reason) {
+        CancellableTask task = mock(CancellableTask.class);
+        when(task.getAction()).thenReturn(QueryCompletedAuditTaskListener.PPL_ACTION);
+        when(task.isCancelled()).thenReturn(true);
+        when(task.getReasonCancelled()).thenReturn(reason);
+        return task;
+    }
+
+    /** Context fixture: carries the optional workloadGroupId header and the captured record. */
+    private static final class Fixture {
+        final AuditLogImpl auditLog = mock(AuditLogImpl.class);
+        final ThreadContext tc = new ThreadContext(Settings.EMPTY);
+        final AtomicReference<AuditMessage> captured = new AtomicReference<>();
+
+        Fixture(boolean auditEnabled) {
+            when(auditLog.isQueryCompletedAuditEnabled(any(), any(), any(), any())).thenReturn(auditEnabled);
+            doAnswer(inv -> {
+                captured.set(inv.getArgument(0));
+                return null;
+            }).when(auditLog).logQueryCompleted(any());
+        }
+    }
+
+    /**
+     * Drives the listener: completion carries the outcome, then the channel's capture of status/path is
+     * simulated, then response delivery writes the record (the real {@code TransportAction} ordering).
+     */
+    private static AuditMessage run(
+        Fixture f,
+        Task task,
+        boolean success,
+        Exception failure,
+        Integer capturedStatus,
+        String workloadGroupId,
+        String path
+    ) {
+        if (workloadGroupId != null) {
+            f.tc.putHeader(WorkloadGroupTask.WORKLOAD_GROUP_ID_HEADER, workloadGroupId);
+        }
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(f.tc);
+
+        QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(f.auditLog, mockClusterService(), threadPool);
+
+        listener.onTaskCompleted(task, new TaskOutcome(success, failure));
+        if (capturedStatus != null) {
+            f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, capturedStatus);
+        }
+        if (path != null) {
+            f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_PATH_TRANSIENT, path);
+        }
+        listener.onTaskResponseDelivered(task);
+        return f.captured.get();
+    }
+
+    private static AuditMessage run(Fixture f, Task task, boolean success, Exception failure, Integer capturedStatus, String wlm) {
+        return run(f, task, success, failure, capturedStatus, wlm, PATH);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> failureDetails(AuditMessage m) {
+        return (Map<String, Object>) m.getAsMap().get(AuditMessage.REQUEST_FAILURE_DETAILS);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> wlm(AuditMessage m) {
+        return (Map<String, Object>) m.getAsMap().get(AuditMessage.QUERY_WLM);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> resultSet(AuditMessage m) {
+        return (Map<String, Object>) m.getAsMap().get("audit_result_set");
+    }
+
+    @Test
+    public void success_recordsResultStatusDurationAndReflectedFields() {
+        AuditMessage r = run(new Fixture(true), new TestPplTask(QUERY), true, null, 200, null);
+        assertNotNull(r);
+        Map<String, Object> m = r.getAsMap();
+        assertEquals("success", m.get(AuditMessage.REQUEST_RESULT));
+        assertEquals(200, m.get(AuditMessage.REST_RESPONSE_STATUS));
+        assertEquals(RestRequest.Method.POST, m.get(AuditMessage.REST_REQUEST_METHOD));
+        assertNotNull(m.get(AuditMessage.REQUEST_DURATION_MILLIS));
+        assertEquals(PATH, m.get(AuditMessage.REST_REQUEST_PATH));
+        // Reflected PPL query-text accessor must resolve: a sql method rename would null this and fail here.
+        assertEquals(QUERY, m.get(AuditMessage.REQUEST_BODY));
+    }
+
+    @Test
+    public void success_noCapturedStatus_defaultsTo200() {
+        AuditMessage r = run(new Fixture(true), pplTask(), true, null, null, null);
+        assertEquals(200, r.getAsMap().get(AuditMessage.REST_RESPONSE_STATUS));
+    }
+
+    @Test
+    public void failure_noCapturedStatus_isNotCapturedSentinel() {
+        AuditMessage r = run(new Fixture(true), pplTask(), false, new WrappedQueryException(new RuntimeException("x")), null, null);
+        assertEquals(0, r.getAsMap().get(AuditMessage.REST_RESPONSE_STATUS));
+    }
+
+    @Test
+    public void failure_securityDenial() {
+        AuditMessage r = run(
+            new Fixture(true),
+            pplTask(),
+            false,
+            new WrappedQueryException(new OpenSearchSecurityException("no permissions for [cluster:admin/opensearch/ppl]")),
+            403,
+            null
+        );
+        assertEquals("failure", r.getAsMap().get(AuditMessage.REQUEST_RESULT));
+        assertEquals("denied", failureDetails(r).get("type"));
+        assertEquals("security", failureDetails(r).get("source"));
+        assertEquals(403, r.getAsMap().get(AuditMessage.REST_RESPONSE_STATUS));
+    }
+
+    @Test
+    public void failure_wlmReject_isRejectedWithHeaderGroupId() {
+        AuditMessage r = run(
+            new Fixture(true),
+            pplTask(),
+            false,
+            new WrappedQueryException(new OpenSearchRejectedExecutionException("WorkloadGroup grpA is already contended.")),
+            429,
+            "grpA"
+        );
+        assertEquals("rejected", failureDetails(r).get("type"));
+        assertEquals("wlm", failureDetails(r).get("source"));
+        assertEquals(429, r.getAsMap().get(AuditMessage.REST_RESPONSE_STATUS));
+        assertEquals("grpA", wlm(r).get("workload_group_id"));
+        assertNull(wlm(r).get("resource_type"));
+        assertNull(wlm(r).get("resource_limit"));
+    }
+
+    @Test
+    public void failure_engineError_isGenericEngine() {
+        AuditMessage r = run(
+            new Fixture(true),
+            pplTask(),
+            false,
+            new WrappedQueryException(new IllegalArgumentException("Field [nope] could not be resolved")),
+            400,
+            null
+        );
+        assertEquals("error", failureDetails(r).get("type"));
+        assertEquals("engine", failureDetails(r).get("source"));
+    }
+
+    @Test
+    public void failure_taskCancelledWithoutReason_isUnknown() {
+        AuditMessage r = run(new Fixture(true), pplTask(), false, new TaskCancelledException("cancelled"), 500, null);
+        assertEquals("cancelled", failureDetails(r).get("type"));
+        assertEquals("unknown", failureDetails(r).get("source"));
+    }
+
+    @Test
+    public void failure_timeout_fromCancelReasonPrefix() {
+        AuditMessage r = run(
+            new Fixture(true),
+            cancelledPplTask("Query execution timed out after 30000ms"),
+            false,
+            new WrappedQueryException(new RuntimeException("timed out")),
+            500,
+            null
+        );
+        assertEquals("cancelled", failureDetails(r).get("type"));
+        assertEquals("timeout", failureDetails(r).get("source"));
+    }
+
+    @Test
+    public void failure_cancelApi_fromNonTimeoutCancelReason() {
+        AuditMessage r = run(
+            new Fixture(true),
+            cancelledPplTask("task cancelled by user"),
+            false,
+            new WrappedQueryException(new RuntimeException("boom")),
+            500,
+            null
+        );
+        assertEquals("cancelled", failureDetails(r).get("type"));
+        assertEquals("cancel_api", failureDetails(r).get("source"));
+    }
+
+    @Test
+    public void failureMessage_isWhitespaceCollapsed() {
+        AuditMessage r = run(
+            new Fixture(true),
+            pplTask(),
+            false,
+            new WrappedQueryException(new IllegalArgumentException("line one\n   line two\t tabs")),
+            400,
+            null
+        );
+        assertEquals("line one line two tabs", failureDetails(r).get("message"));
+    }
+
+    @Test
+    public void gateDisabled_writesNothing() {
+        Fixture f = new Fixture(false);
+        AuditMessage r = run(f, pplTask(), true, null, 200, null);
+        assertNull(r);
+        verify(f.auditLog, never()).logQueryCompleted(any());
+    }
+
+    @Test
+    public void nonPplAction_writesNothing() {
+        Fixture f = new Fixture(true);
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(f.tc);
+        QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(f.auditLog, mockClusterService(), threadPool);
+
+        Task task = mock(Task.class);
+        when(task.getAction()).thenReturn("indices:data/read/search");
+        listener.onTaskCompleted(task, new TaskOutcome(true, null));
+        listener.onTaskResponseDelivered(task);
+
+        verify(f.auditLog, never()).logQueryCompleted(any());
+    }
+
+    @Test
+    public void responseDeliveredWithoutCompletion_writesNothing() {
+        Fixture f = new Fixture(true);
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(f.tc);
+        QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(f.auditLog, mockClusterService(), threadPool);
+
+        // No onTaskCompleted park: delivery alone must not write.
+        listener.onTaskResponseDelivered(pplTask());
+        verify(f.auditLog, never()).logQueryCompleted(any());
+    }
+
+    private static Fixture fixtureWithResultCounts(int columnCount, int rowCount) {
+        Fixture f = new Fixture(true);
+        f.tc.putTransient(QueryCompletedAuditTaskListener.RESULT_COLUMN_COUNT_TRANSIENT, columnCount);
+        f.tc.putTransient(QueryCompletedAuditTaskListener.RESULT_ROW_COUNT_TRANSIENT, rowCount);
+        return f;
+    }
+
+    @Test
+    public void success_recordsAuditResultSetFromTransients() {
+        AuditMessage r = run(fixtureWithResultCounts(2, 3), pplTask(), true, null, 200, null);
+        assertEquals(3, resultSet(r).get("row_count"));
+        assertEquals(2, resultSet(r).get("column_count"));
+    }
+
+    @Test
+    public void successEmptyResult_recordsZeroRowsAndColumnCount() {
+        AuditMessage r = run(fixtureWithResultCounts(5, 0), pplTask(), true, null, 200, null);
+        assertEquals(0, resultSet(r).get("row_count"));
+        assertEquals(5, resultSet(r).get("column_count"));
+    }
+
+    @Test
+    public void failure_omitsAuditResultSet() {
+        AuditMessage r = run(
+            fixtureWithResultCounts(2, 3),
+            pplTask(),
+            false,
+            new WrappedQueryException(new IllegalArgumentException("boom")),
+            500,
+            null
+        );
+        assertNull(resultSet(r));
+    }
+
+    @Test
+    public void successWithoutResultTransients_omitsAuditResultSet() {
+        AuditMessage r = run(new Fixture(true), pplTask(), true, null, 200, null);
+        assertNull(resultSet(r));
+    }
+
+    /**
+     * Drives the listener end-to-end against a real {@link AuditLogImpl} (QUERY_COMPLETED enabled) with the
+     * given {@code ignore_requests} patterns, and returns the number of records the audit sink captured.
+     */
+    private static int recordsWithIgnoreRequests(List<String> ignoreRequests, String requestPath) {
+        Settings settings = Settings.builder()
+            .put("plugins.security.audit.type", TestAuditlogImpl.class.getName())
+            .putList(ConfigConstants.SECURITY_AUDIT_CONFIG_DISABLED_CATEGORIES, "NONE")
+            .putList(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_IGNORE_REQUESTS, ignoreRequests)
+            .build();
+        AuditLogImpl auditLog = (AuditLogImpl) AuditTestUtils.createAuditLog(
+            settings,
+            null,
+            null,
+            AbstractSecurityUnitTest.MOCK_POOL,
+            null,
+            mockClusterService()
+        );
+        TestAuditlogImpl.clear();
+
+        ThreadContext tc = new ThreadContext(Settings.EMPTY);
+        tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("pplUser"));
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(tc);
+
+        QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(auditLog, mockClusterService(), threadPool);
+        Task task = new TestPplTask(QUERY);
+        listener.onTaskCompleted(task, new TaskOutcome(true, null));
+        tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
+        if (requestPath != null) {
+            tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_PATH_TRANSIENT, requestPath);
+        }
+        listener.onTaskResponseDelivered(task);
+        return TestAuditlogImpl.messages.size();
+    }
+
+    @Test
+    public void ignoreRequestsExactPath_writesNoRecord() {
+        assertEquals(0, recordsWithIgnoreRequests(List.of("/_plugins/_ppl"), "/_plugins/_ppl"));
+    }
+
+    @Test
+    public void ignoreRequestsWildcardPath_writesNoRecord() {
+        assertEquals(0, recordsWithIgnoreRequests(List.of("/_plugins/_ppl*"), "/_plugins/_ppl/explain"));
+    }
+
+    @Test
+    public void ignoreRequestsNonMatchingPath_writesOneRecord() {
+        assertEquals(1, recordsWithIgnoreRequests(List.of("/_plugins/_ppl*"), "/_plugins/_sql"));
+    }
+
+    @Test
+    public void ignoreRequestsTransportActionName_writesNoRecord() {
+        assertEquals(0, recordsWithIgnoreRequests(List.of(QueryCompletedAuditTaskListener.PPL_ACTION), "/_plugins/_ppl"));
+    }
+
+    @Test
+    public void ignoreRequestsActionMatchesWhenPathUnknown_writesNoRecord() {
+        assertEquals(0, recordsWithIgnoreRequests(List.of(QueryCompletedAuditTaskListener.PPL_ACTION), null));
+    }
+}
