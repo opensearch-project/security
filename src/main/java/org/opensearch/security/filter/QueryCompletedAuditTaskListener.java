@@ -20,6 +20,7 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.tasks.TaskCancelledException;
+import org.opensearch.core.tasks.resourcetracker.TaskResourceUsage;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.auditlog.AuditLog.Origin;
 import org.opensearch.security.auditlog.impl.AuditCategory;
@@ -141,12 +142,23 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
             msg.addQueryFailureDetails(c.type, c.source, c.message);
         }
         addWlm(msg, p.workloadGroupId);
+        addTaskResourceStats(msg, task);
         auditLog.logQueryCompleted(msg);
     }
 
     private void addWlm(AuditMessage msg, String workloadGroupId) {
         if (workloadGroupId != null) {
             msg.addQueryWlm(workloadGroupId, null, null, null, null, null);
+        }
+    }
+
+    // Values are final once the task's resource tracking has stopped (unregister -> stopTracking), which
+    // precedes this callback; a non-empty resourceStats map means tracking was active for the task, so the
+    // field is omitted (never zero-filled) when tracking is off.
+    private void addTaskResourceStats(AuditMessage msg, Task task) {
+        if (task.supportsResourceTracking() && !task.getResourceStats().isEmpty()) {
+            TaskResourceUsage usage = task.getTotalResourceStats();
+            msg.addTaskResourceStats(usage.getCpuTimeInNanos(), usage.getMemoryInBytes());
         }
     }
 

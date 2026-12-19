@@ -22,6 +22,8 @@ import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.tasks.TaskCancelledException;
 import org.opensearch.core.tasks.TaskId;
+import org.opensearch.core.tasks.resourcetracker.TaskResourceUsage;
+import org.opensearch.core.tasks.resourcetracker.ThreadResourceInfo;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.auditlog.AuditTestUtils;
 import org.opensearch.security.auditlog.impl.AuditLogImpl;
@@ -64,17 +66,45 @@ public class QueryCompletedAuditTaskListenerTest {
         }
     }
 
-    /** A PPL task exposing the query-text accessor the listener reflects, plus an optional cancel reason. */
+    /**
+     * A PPL task exposing the query-text accessor the listener reflects, the cancel state, and configurable
+     * resource-tracking data (a non-empty resourceStats map models tracking being active for the task).
+     */
     static final class TestPplTask extends CancellableTask {
         private final String queryText;
+        private final boolean tracking;
+        private final long cpu;
+        private final long mem;
 
         TestPplTask(String queryText) {
+            this(queryText, false, 0L, 0L);
+        }
+
+        TestPplTask(String queryText, boolean tracking, long cpu, long mem) {
             super(1, "transport", QueryCompletedAuditTaskListener.PPL_ACTION, "PPL: " + queryText, TaskId.EMPTY_TASK_ID, Map.of());
             this.queryText = queryText;
+            this.tracking = tracking;
+            this.cpu = cpu;
+            this.mem = mem;
         }
 
         public String getQueryInsightsQueryText() {
             return queryText;
+        }
+
+        @Override
+        public boolean supportsResourceTracking() {
+            return true;
+        }
+
+        @Override
+        public Map<Long, List<ThreadResourceInfo>> getResourceStats() {
+            return tracking ? Map.of(1L, List.<ThreadResourceInfo>of()) : Map.of();
+        }
+
+        @Override
+        public TaskResourceUsage getTotalResourceStats() {
+            return new TaskResourceUsage(cpu, mem);
         }
 
         @Override
@@ -370,6 +400,38 @@ public class QueryCompletedAuditTaskListenerTest {
     public void successWithoutResultTransients_omitsAuditResultSet() {
         AuditMessage r = run(new Fixture(true), pplTask(), true, null, 200, null);
         assertNull(resultSet(r));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> taskStats(AuditMessage m) {
+        return (Map<String, Object>) m.getAsMap().get(AuditMessage.TASK_RESOURCE_STATS);
+    }
+
+    @Test
+    public void success_withResourceTracking_recordsTaskResourceStats() {
+        AuditMessage r = run(new Fixture(true), new TestPplTask(QUERY, true, 1234567L, 89012L), true, null, 200, null);
+        assertEquals(Long.valueOf(1234567L), taskStats(r).get("cpu_time_in_nanos"));
+        assertEquals(Long.valueOf(89012L), taskStats(r).get("memory_in_bytes"));
+    }
+
+    @Test
+    public void resourceTrackingOff_omitsTaskResourceStats() {
+        AuditMessage r = run(new Fixture(true), new TestPplTask(QUERY, false, 0L, 0L), true, null, 200, null);
+        assertNull(taskStats(r));
+    }
+
+    @Test
+    public void failure_withResourceTracking_recordsTaskResourceStats() {
+        AuditMessage r = run(
+            new Fixture(true),
+            new TestPplTask(QUERY, true, 42L, 7L),
+            false,
+            new WrappedQueryException(new IllegalArgumentException("boom")),
+            400,
+            null
+        );
+        assertEquals(Long.valueOf(42L), taskStats(r).get("cpu_time_in_nanos"));
+        assertEquals(Long.valueOf(7L), taskStats(r).get("memory_in_bytes"));
     }
 
     /**
