@@ -38,9 +38,9 @@ import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchScrollAction;
 import org.opensearch.action.support.ContextPreservingActionListener;
+import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.cluster.metadata.IndexMetadata;
-import org.opensearch.cluster.metadata.Metadata;
 import org.opensearch.cluster.metadata.OptionallyResolvedIndices;
 import org.opensearch.cluster.metadata.ResolvedIndices;
 import org.opensearch.cluster.service.ClusterService;
@@ -79,6 +79,7 @@ public class DlsFilterLevelActionHandler {
     private static final Logger log = LogManager.getLogger(DlsFilterLevelActionHandler.class);
     private static final String HYBRID_QUERY_NAME = "hybrid";
     /** The alias scoring mode that declares the alias filter as the population for relevance statistics. */
+    // A string, not the core enum constant: a core without filtered_stats aliases must still compile this class.
     static final String FILTERED_STATS_SCORING_MODE = "filtered_stats";
 
     /** Query shape and reader protection are independent: term lookup requires filter-level completion. */
@@ -121,9 +122,10 @@ public class DlsFilterLevelActionHandler {
 
     /**
      * As {@link #handle(PrivilegesEvaluationContext, IndexToRuleMap, ActionListener, Client, ClusterService, IndicesService,
-     * ThreadContext, QueryHandling)}, and declares the DLS query of a search as the population for its relevance statistics.
+     * ThreadContext, QueryHandling)}, and declares the DLS query of a search as the population for its relevance statistics
+     * when the search allows it.
      *
-     * @param visibleSubsetStatistics whether to wrap the DLS query of a search in a {@link VisibleSubsetQueryBuilder}
+     * @param visibleSubsetStatistics whether the visible subset statistics setting is on
      * @return false when the request was dispatched again or failed
      */
     static boolean handle(
@@ -313,15 +315,9 @@ public class DlsFilterLevelActionHandler {
         }
 
         BoolQueryBuilder dlsQuery = filter.query();
-        // A search that a remote cluster runs for another cluster's coordinator keeps whole-shard statistics, as do the
-        // coordinator's own shards.
-        if (visibleSubsetStatistics
-            && localClusterAlias == null
-            && !isHybridQuery(query)
-            && resolved instanceof ResolvedIndices resolvedIndices
-            && !hasFilteredStatsAlias(resolvedIndices.local().namesOfIndices(clusterService.state()), clusterService.state().metadata())) {
+        if (canDeclareVisibleSubset(localClusterAlias, query)) {
             // Only the DLS query goes in the marker. As a FILTER clause it also stops adding to the score.
-            dlsQuery = QueryBuilders.boolQuery().filter(new VisibleSubsetQueryBuilder(filter.query()));
+            dlsQuery = QueryBuilders.boolQuery().filter(new VisibleSubsetQueryBuilder(dlsQuery));
             if (query == null) {
                 searchSource.query(QueryBuilders.matchAllQuery());
             }
@@ -354,17 +350,37 @@ public class DlsFilterLevelActionHandler {
     }
 
     /**
-     * Whether one of {@code indices} has a filtering alias with the {@code filtered_stats} scoring mode. Such an alias
-     * declares its own subset on the shard, and core accepts one declaration per search, so DLS does not add a second.
+     * Whether to declare the DLS query of this search as the population for its relevance statistics. A search across
+     * clusters keeps whole-shard statistics on every cluster, as do hybrid queries and searches through a
+     * {@code filtered_stats} alias.
+     *
+     * @param localClusterAlias the alias of this cluster when it runs the search for another cluster's coordinator
+     * @param query the query of the search
      */
-    static boolean hasFilteredStatsAlias(Set<String> indices, Metadata metadata) {
-        for (String index : indices) {
-            IndexMetadata indexMetadata = metadata.index(index);
-            if (indexMetadata == null) {
+    private boolean canDeclareVisibleSubset(String localClusterAlias, QueryBuilder query) {
+        if (!visibleSubsetStatistics
+            || localClusterAlias != null
+            || isHybridQuery(query)
+            || !DlsFlsValveImpl.isLocalOnlyRequest(resolved)) {
+            return false;
+        }
+        return !targetsFilteredStatsAlias(((ResolvedIndices) resolved).local(), clusterService.state());
+    }
+
+    /**
+     * Whether the search reaches an index through a filtering alias with the {@code filtered_stats} scoring mode. Core
+     * declares the filter of such an alias as the subset of the shard and accepts one declaration per search, so DLS
+     * does not add a second. A search that names the index itself has no alias filter on that index.
+     */
+    static boolean targetsFilteredStatsAlias(ResolvedIndices.Local local, ClusterState state) {
+        Set<String> names = local.names();
+        for (String index : local.namesOfIndices(state)) {
+            IndexMetadata indexMetadata = state.metadata().index(index);
+            if (indexMetadata == null || names.contains(index)) {
                 continue;
             }
             for (AliasMetadata alias : indexMetadata.getAliases().values()) {
-                if (alias.filteringRequired() && FILTERED_STATS_SCORING_MODE.equals(alias.scoringMode())) {
+                if (names.contains(alias.alias()) && alias.filteringRequired() && FILTERED_STATS_SCORING_MODE.equals(alias.scoringMode())) {
                     return true;
                 }
             }

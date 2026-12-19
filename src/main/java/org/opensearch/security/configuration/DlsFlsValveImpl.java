@@ -106,7 +106,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
     private static final String MAP_EXECUTION_HINT = "map";
     private static final Logger log = LogManager.getLogger(DlsFlsValveImpl.class);
     /** The core feature flag that enables statistics over a declared visible subset, FeatureFlags.VISIBLE_SUBSET_STATISTICS. */
-    static final String VISIBLE_SUBSET_STATISTICS_FEATURE_FLAG = "opensearch.experimental.feature.visible_subset_statistics.enabled";
+    public static final String VISIBLE_SUBSET_STATISTICS_FEATURE_FLAG = "opensearch.experimental.feature.visible_subset_statistics.enabled";
 
     private final Client nodeClient;
     private final ClusterService clusterService;
@@ -461,7 +461,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                             ? DlsFilterLevelActionHandler.QueryHandling.HYBRID_FILTER_LEVEL
                             : DlsFilterLevelActionHandler.QueryHandling.HYBRID_WITH_READER_DLS)
                         : DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL,
-                    visibleSubsetStatisticsEnabled && doFilterLevelDls && !applyDlsFilterToHybridQuery && isLocalOnlyRequest(resolved)
+                    visibleSubsetStatisticsEnabled
                 );
             } else {
                 return true;

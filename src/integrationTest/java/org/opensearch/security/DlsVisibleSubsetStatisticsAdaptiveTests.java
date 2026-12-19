@@ -9,7 +9,7 @@
 */
 package org.opensearch.security;
 
-import java.util.Map;
+import java.util.List;
 
 import org.junit.After;
 import org.junit.BeforeClass;
@@ -32,6 +32,7 @@ import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.INDEX_ROLE
 import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.LOOKUP_READER;
 import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.SAMPLE_ONLY_TERM;
 import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.TWO_ROLE_READER;
+import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.matchQuery;
 import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.physicalScore;
 import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.sampleScore;
 import static org.opensearch.security.DlsVisibleSubsetStatisticsTests.scoresById;
@@ -59,21 +60,17 @@ public class DlsVisibleSubsetStatisticsAdaptiveTests {
 
     @Test
     public void settingOnLeavesReaderLevelDlsUnchanged() {
-        Map<String, Map<String, Double>> off = readerLevelScores();
+        List<Object> off = readerLevelScores();
         setVisibleSubsetStatistics(cluster, true);
         assertThat(readerLevelScores(), equalTo(off));
     }
 
-    private static Map<String, Map<String, Double>> readerLevelScores() {
-        return Map.of(
-            "hidden term",
-            Map.of("score", sampleScore(cluster, CARDIOLOGY_READER, INDEX, HIDDEN_TERM, false)),
-            "hidden term with dfs",
-            Map.of("score", sampleScore(cluster, CARDIOLOGY_READER, INDEX_DFS, HIDDEN_TERM, true)),
-            "sample only term",
-            Map.of("score", sampleScore(cluster, CARDIOLOGY_READER, INDEX, SAMPLE_ONLY_TERM, false)),
-            "two roles",
-            scoresById(search(cluster, TWO_ROLE_READER, INDEX_ROLES, "{\"query\":{\"match\":{\"content\":\"twin\"}}}"))
+    private static List<Object> readerLevelScores() {
+        return List.of(
+            sampleScore(cluster, CARDIOLOGY_READER, INDEX, HIDDEN_TERM, false),
+            sampleScore(cluster, CARDIOLOGY_READER, INDEX_DFS, HIDDEN_TERM, true),
+            sampleScore(cluster, CARDIOLOGY_READER, INDEX, SAMPLE_ONLY_TERM, false),
+            scoresById(search(cluster, TWO_ROLE_READER, INDEX_ROLES, matchQuery("twin")))
         );
     }
 

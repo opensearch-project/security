@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Maps;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.lucene.search.BooleanClause;
@@ -26,11 +27,13 @@ import org.junit.Test;
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.Version;
 import org.opensearch.action.ActionRequest;
+import org.opensearch.action.OriginalIndices;
 import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.MultiGetRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
+import org.opensearch.action.support.IndicesOptions;
 import org.opensearch.cluster.ClusterName;
 import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.AliasMetadata;
@@ -1491,20 +1494,88 @@ public class DlsFilterLevelActionHandlerTest {
     }
 
     @Test
-    public void addsNoVisibleSubsetWhenAnAliasDeclaresOne() {
-        QueryBuilder query = searchedQuery(QueryBuilders.matchQuery("body", "blue"), alias("filtered_stats"), true);
+    public void addsNoVisibleSubsetToASearchThroughAnAliasThatDeclaresOne() {
+        QueryBuilder query = searchedQuery(
+            QueryBuilders.matchQuery("body", "blue"),
+            alias("filtered_stats"),
+            ResolvedIndices.of("view"),
+            null,
+            true
+        );
         assertThat(query, is(createDlsQuery().must(QueryBuilders.matchQuery("body", "blue"))));
         assertThat(
             "an alias that does not declare a subset keeps the visible subset",
-            QueryBuilderTraverser.exists(
-                searchedQuery(QueryBuilders.matchQuery("body", "blue"), alias("unfiltered_stats"), true),
-                q -> q instanceof VisibleSubsetQueryBuilder
+            hasVisibleSubset(
+                searchedQuery(QueryBuilders.matchQuery("body", "blue"), alias("unfiltered_stats"), ResolvedIndices.of("view"), null, true)
             ),
             is(true)
         );
     }
 
-    /** A filtering alias with the given scoring mode, which this core may not be able to build. */
+    @Test
+    public void declaresTheVisibleSubsetOfASearchThatNamesAnIndexWithAFilteredStatsAlias() {
+        QueryBuilder query = searchedQuery(QueryBuilders.matchQuery("body", "blue"), alias("filtered_stats"), true);
+        assertThat(hasVisibleSubset(query), is(true));
+    }
+
+    @Test
+    public void declaresTheVisibleSubsetOfASearchThatNamesTheIndexAndItsFilteredStatsAlias() {
+        QueryBuilder query = searchedQuery(
+            QueryBuilders.matchQuery("body", "blue"),
+            alias("filtered_stats"),
+            ResolvedIndices.of("index", "view"),
+            null,
+            true
+        );
+        assertThat(hasVisibleSubset(query), is(true));
+    }
+
+    @Test
+    public void declaresTheVisibleSubsetOfASearchThroughAnotherAliasOfTheIndex() {
+        QueryBuilder query = searchedQuery(
+            QueryBuilders.matchQuery("body", "blue"),
+            alias("filtered_stats"),
+            ResolvedIndices.of("other"),
+            null,
+            true
+        );
+        assertThat(hasVisibleSubset(query), is(true));
+    }
+
+    @Test
+    public void addsNoVisibleSubsetToASearchThatARemoteClusterRuns() {
+        QueryBuilder query = searchedQuery(QueryBuilders.matchQuery("body", "blue"), null, ResolvedIndices.of("index"), "remote", true);
+        assertThat(hasVisibleSubset(query), is(false));
+    }
+
+    @Test
+    public void addsNoVisibleSubsetToASearchThatAlsoReadsRemoteIndices() {
+        OriginalIndices remote = new OriginalIndices(new String[] { "remote-index" }, IndicesOptions.strictExpandOpen());
+        QueryBuilder query = searchedQuery(
+            QueryBuilders.matchQuery("body", "blue"),
+            null,
+            ResolvedIndices.of("index").withRemoteIndices(Map.of("remote", remote)),
+            null,
+            true
+        );
+        assertThat(hasVisibleSubset(query), is(false));
+    }
+
+    @Test
+    public void addsNoVisibleSubsetToAHybridQuery() {
+        QueryBuilder hybrid = mock(QueryBuilder.class);
+        stubHybridQuery(hybrid, QueryBuilders.matchQuery("body", "blue"));
+        assertThat(hasVisibleSubset(searchedQuery(hybrid, null, true)), is(false));
+    }
+
+    private static boolean hasVisibleSubset(QueryBuilder query) {
+        return QueryBuilderTraverser.exists(query, q -> q instanceof VisibleSubsetQueryBuilder);
+    }
+
+    /**
+     * The filtering alias {@code view} of {@code index} with the given scoring mode, which this core may not be able to
+     * build. The index also has the alias {@code other}, which has no filter.
+     */
     private static AliasMetadata alias(String scoringMode) {
         AliasMetadata alias = mock(AliasMetadata.class);
         when(alias.alias()).thenReturn("view");
@@ -1513,44 +1584,39 @@ public class DlsFilterLevelActionHandlerTest {
         return alias;
     }
 
-    @Test
-    public void addsNoVisibleSubsetToASearchThatARemoteClusterRuns() {
-        QueryBuilder query = searchedQuery(QueryBuilders.matchQuery("body", "blue"), null, true, "remote");
-        assertThat(QueryBuilderTraverser.exists(query, q -> q instanceof VisibleSubsetQueryBuilder), is(false));
-    }
-
-    @Test
-    public void addsNoVisibleSubsetToAHybridQuery() {
-        QueryBuilder hybrid = mock(QueryBuilder.class);
-        stubHybridQuery(hybrid, QueryBuilders.matchQuery("body", "blue"));
-        QueryBuilder query = searchedQuery(hybrid, null, true);
-        assertThat(QueryBuilderTraverser.exists(query, q -> q instanceof VisibleSubsetQueryBuilder), is(false));
+    /**
+     * Runs a local filter-level DLS search of {@code index} for {@code query}, where {@code index} has {@code alias}, or no
+     * alias when null, and returns the query the handler dispatches.
+     */
+    private static QueryBuilder searchedQuery(QueryBuilder query, AliasMetadata alias, boolean visibleSubsetStatistics) {
+        return searchedQuery(query, alias, ResolvedIndices.of("index"), null, visibleSubsetStatistics);
     }
 
     /**
-     * Runs a filter-level DLS search of {@code query} on an index with {@code alias}, or no alias when null, and returns
-     * the query the handler dispatches.
+     * As {@link #searchedQuery(QueryBuilder, AliasMetadata, boolean)}, for a search that resolves to {@code resolved}, run
+     * by a remote cluster when {@code localClusterAlias} is not null.
      */
-    private static QueryBuilder searchedQuery(QueryBuilder query, AliasMetadata alias, boolean visibleSubsetStatistics) {
-        return searchedQuery(query, alias, visibleSubsetStatistics, null);
-    }
-
-    /** As {@link #searchedQuery(QueryBuilder, AliasMetadata, boolean)}, for a search that a remote cluster runs. */
     private static QueryBuilder searchedQuery(
         QueryBuilder query,
         AliasMetadata alias,
-        boolean visibleSubsetStatistics,
-        String localClusterAlias
+        ResolvedIndices resolved,
+        String localClusterAlias,
+        boolean visibleSubsetStatistics
     ) {
-        IndexMetadata index = IndexMetadata.builder("index")
+        IndexMetadata.Builder indexBuilder = IndexMetadata.builder("index")
             .settings(Settings.builder().put(IndexMetadata.SETTING_VERSION_CREATED, Version.CURRENT))
             .numberOfShards(1)
-            .numberOfReplicas(0)
-            .build();
+            .numberOfReplicas(0);
+        if (alias != null) {
+            indexBuilder.putAlias(AliasMetadata.builder(alias.alias()).filter("{\"term\":{\"tenant\":\"allowed\"}}"))
+                .putAlias(AliasMetadata.builder("other"));
+        }
+        IndexMetadata index = indexBuilder.build();
         ClusterState state = ClusterState.builder(ClusterName.DEFAULT).metadata(Metadata.builder().put(index, false)).build();
         if (alias != null) {
+            // The real alias resolves the search; the mock adds the scoring mode.
             IndexMetadata aliased = spy(index);
-            doReturn(Map.of(alias.alias(), alias)).when(aliased).getAliases();
+            doReturn(Map.of(alias.alias(), alias, "other", index.getAliases().get("other"))).when(aliased).getAliases();
             Metadata metadata = spy(state.metadata());
             doReturn(aliased).when(metadata).index("index");
             state = spy(state);
@@ -1565,16 +1631,17 @@ public class DlsFilterLevelActionHandlerTest {
         PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
         when(context.getAction()).thenReturn("indices:data/read/search");
         when(context.getRequest()).thenReturn(request);
-        when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+        when(context.getResolvedIndices()).thenReturn(resolved);
         Client client = mock(Client.class);
         AtomicReference<QueryBuilder> searched = new AtomicReference<>();
         doAnswer(invocation -> {
             searched.set(invocation.<SearchRequest>getArgument(0).source().query());
             return null;
         }).when(client).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+        DlsRestriction restriction = new DlsRestriction(List.of(rule));
         boolean result = DlsFilterLevelActionHandler.handle(
             context,
-            new IndexToRuleMap<>(ImmutableMap.of("index", new DlsRestriction(List.of(rule)))),
+            new IndexToRuleMap<>(ImmutableMap.copyOf(Maps.asMap(resolved.local().names(), name -> restriction))),
             ActionListener.wrap(response -> {}, e -> {
                 throw new AssertionError(e);
             }),
