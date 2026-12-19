@@ -67,13 +67,12 @@ public class SecuritySettings {
     );
 
     /**
-     * Whether DLS scores documents against statistics over the documents a user may read, rather than over the
-     * whole shard.
+     * Whether filter-level DLS computes relevance statistics over the documents the DLS query admits, rather than over
+     * the whole shard.
      * <p>
-     * Off by default because it changes the scores existing DLS users see. Enable it only when every node supports the
-     * visible subset query, because searches then carry it to the shards. A search whose shard cannot get statistics
-     * over the readable documents reads no corpus statistics instead: the main query scores every hit the same, and
-     * rescoring and inner hits score without corpus statistics.
+     * Applies only to filter-level DLS: the {@code filter_level} mode, and the {@code adaptive} mode when it chooses
+     * filter level. Reader-level DLS keeps whole-shard statistics. Off by default because it changes the scores of
+     * existing DLS searches. It has no effect unless the core visible subset statistics feature is enabled on the node.
      */
     public static final Setting<Boolean> DLS_VISIBLE_SUBSET_STATISTICS = Setting.boolSetting(
         ConfigConstants.SECURITY_DLS_VISIBLE_SUBSET_STATISTICS,

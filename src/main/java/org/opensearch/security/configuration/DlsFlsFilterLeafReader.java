@@ -63,7 +63,6 @@ import org.apache.lucene.util.automaton.CompiledAutomaton;
 
 import org.opensearch.ExceptionsHelper;
 import org.opensearch.cluster.service.ClusterService;
-import org.opensearch.common.lucene.index.ContentPreservingWrapper;
 import org.opensearch.common.lucene.index.SequentialStoredFieldsLeafReader;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.index.shard.ShardId;
@@ -77,7 +76,7 @@ import org.opensearch.security.privileges.dlsfls.FieldPrivileges;
 import org.opensearch.security.privileges.dlsfls.FlsStoredFieldVisitor;
 import org.opensearch.security.support.ConfigConstants;
 
-class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader implements ContentPreservingWrapper {
+class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
     private final FieldInfos flsFieldInfos;
     private final IndexService indexService;
@@ -142,11 +141,9 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader implements
         private final int numDocs;
         private final CacheHelper readerCacheHelper;
         private final boolean hasDeletions;
-        private final boolean appliesDls;
 
         public DlsGetEvaluator(final Query dlsQuery, final LeafReader in, boolean applyDlsHere) throws IOException {
-            appliesDls = dlsQuery != null && applyDlsHere;
-            if (appliesDls) {
+            if (dlsQuery != null && applyDlsHere) {
                 // borrowed from Apache Lucene (Copyright Apache Software Foundation (ASF))
                 // https://github.com/apache/lucene-solr/blob/branch_6_3/lucene/misc/src/java/org/apache/lucene/index/PKIndexSplitter.java
                 final IndexSearcher searcher = new IndexSearcher(DlsFlsFilterLeafReader.this);
@@ -201,11 +198,6 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader implements
 
         public boolean hasDeletions() {
             return hasDeletions;
-        }
-
-        /** Whether the live documents are narrowed to the DLS query. */
-        public boolean appliesDls() {
-            return appliesDls;
         }
     }
 
@@ -811,15 +803,6 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader implements
     @Override
     public boolean hasDeletions() {
         return dge.hasDeletions();
-    }
-
-    /**
-     * Returns true only when FLS and field masking allow every field and DLS does not narrow the live documents, so the
-     * reader shows the indexed content of its delegate unchanged.
-     */
-    @Override
-    public boolean preservesDelegateContent() {
-        return flsRule.isAllowAll() && fmRule.isAllowAll() && !dge.appliesDls();
     }
 
     private static class MaskedTermsEnum extends TermsEnum {

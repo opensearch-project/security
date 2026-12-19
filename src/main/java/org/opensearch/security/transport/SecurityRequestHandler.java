@@ -47,7 +47,6 @@ import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.OpenSearchSecurityPlugin;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auditlog.AuditLog.Origin;
-import org.opensearch.security.configuration.DlsVisibleSubset;
 import org.opensearch.security.privileges.DocumentAllowList;
 import org.opensearch.security.privileges.dlsfls.DlsRequestHeadersUtil;
 import org.opensearch.security.ssl.SslExceptionHandler;
@@ -270,7 +269,6 @@ public class SecurityRequestHandler<T extends TransportRequest> extends Security
     }
 
     private void populateShardSearchContext(TransportRequest request) {
-        DlsVisibleSubset.combineAliasFilter(request, getThreadContext());
         if (request instanceof ShardSearchRequest shardSearchRequest && shardSearchRequest.source() != null) {
             if (shardSearchRequest.source().suggest() != null) {
                 getThreadContext().putTransient("_opendistro_security_issuggest", Boolean.TRUE);

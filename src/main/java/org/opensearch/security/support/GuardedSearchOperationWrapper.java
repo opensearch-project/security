@@ -28,9 +28,6 @@ public interface GuardedSearchOperationWrapper {
 
     void onPreQueryPhase(final SearchContext context);
 
-    /** Called before the fetch phase of a search. */
-    default void onPreFetchPhase(final SearchContext context) {}
-
     void onNewReaderContext(final ReaderContext readerContext);
 
     void onNewScrollContext(final ReaderContext readerContext);
@@ -55,16 +52,6 @@ public interface GuardedSearchOperationWrapper {
         public void onPreQueryPhase(final SearchContext searchContext) {
             try {
                 that.onPreQueryPhase(searchContext);
-            } catch (final Exception e) {
-                searchContext.setTask(null);
-                log.error("Cancelled request due to internal error", e);
-            }
-        }
-
-        @Override
-        public void onPreFetchPhase(final SearchContext searchContext) {
-            try {
-                that.onPreFetchPhase(searchContext);
             } catch (final Exception e) {
                 searchContext.setTask(null);
                 log.error("Cancelled request due to internal error", e);
