@@ -342,6 +342,13 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 SearchScrollRequest scrollRequest = new SearchScrollRequest(scrollId).scroll(scroll);
                 searchResponse = client.searchScroll(scrollRequest).actionGet();
                 scrollId = searchResponse.getScrollId();
+                String failure = failedShards(searchResponse, sourceIndex);
+                if (failure != null) {
+                    ClearScrollRequest clear = new ClearScrollRequest();
+                    clear.addScrollId(scrollId);
+                    client.clearScroll(clear).actionGet();
+                    throw new IOException(failure);
+                }
             }
 
             // 5) clear the scroll context to free resources
@@ -734,6 +741,16 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             );
         }
         return query;
+    }
+
+    /**
+     * The error for a scroll page that read only some shards, or {@code null}. A scroll page fails only when every shard
+     * fails, so a page with some failed shards has documents missing. Package-private for testability.
+     */
+    static String failedShards(SearchResponse page, String sourceIndex) {
+        return page.getFailedShards() > 0
+            ? "Migration stopped: " + page.getFailedShards() + " shards failed while reading " + sourceIndex
+            : null;
     }
 
     /** The type-to-access-level map in {@code body} at {@code key}, or an empty map when it is absent. */

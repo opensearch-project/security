@@ -15,6 +15,7 @@ import java.util.Set;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.opensearch.action.search.SearchResponse;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.index.query.QueryBuilder;
@@ -35,6 +36,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link MigrateResourceSharingInfoApiAction#classifyDocType} and
@@ -231,6 +234,19 @@ public class MigrateResourceSharingInfoApiActionTests {
         assertEquals("b", MigrateResourceSharingInfoApiAction.typeOutsideIndex(Set.of("b"), resourcePluginInfo, ".a"));
         assertNull(MigrateResourceSharingInfoApiAction.typeOutsideIndex(Set.of("a"), resourcePluginInfo, ".a"));
         assertEquals("unknown", MigrateResourceSharingInfoApiAction.typeOutsideIndex(Set.of("unknown"), resourcePluginInfo, ".a"));
+    }
+
+    @Test
+    public void failedShardsStopsAMigrationOnAPartialScrollPage() {
+        SearchResponse complete = mock(SearchResponse.class);
+        SearchResponse partial = mock(SearchResponse.class);
+        when(partial.getFailedShards()).thenReturn(2);
+
+        assertNull(MigrateResourceSharingInfoApiAction.failedShards(complete, ".a"));
+        assertEquals(
+            "Migration stopped: 2 shards failed while reading .a",
+            MigrateResourceSharingInfoApiAction.failedShards(partial, ".a")
+        );
     }
 
     private static NamedXContentRegistry xContentRegistry() {
