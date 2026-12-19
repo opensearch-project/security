@@ -43,8 +43,10 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -432,6 +434,50 @@ public class QueryCompletedAuditTaskListenerTest {
         );
         assertEquals(Long.valueOf(42L), taskStats(r).get("cpu_time_in_nanos"));
         assertEquals(Long.valueOf(7L), taskStats(r).get("memory_in_bytes"));
+    }
+
+    private static QueryCompletedAuditTaskListener listener(Fixture f) {
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(f.tc);
+        return new QueryCompletedAuditTaskListener(f.auditLog, mockClusterService(), threadPool);
+    }
+
+    @Test
+    public void secondDeliveryWritesNothing() {
+        Fixture f = new Fixture(true);
+        QueryCompletedAuditTaskListener l = listener(f);
+        Task task = new TestPplTask(QUERY);
+        l.onTaskCompleted(task, new TaskOutcome(true, null));
+        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
+        l.onTaskResponseDelivered(task);
+        l.onTaskResponseDelivered(task);
+        verify(f.auditLog, times(1)).logQueryCompleted(any());
+    }
+
+    @Test
+    public void cancelledTaskWritesExactlyOneRecord() {
+        Fixture f = new Fixture(true);
+        QueryCompletedAuditTaskListener l = listener(f);
+        CancellableTask task = cancelledPplTask("task cancelled by user");
+        // A cancel fires onTaskCancelled (no-op here) and later onTaskCompleted; only completion+delivery writes.
+        l.onTaskCancelled(task);
+        l.onTaskCompleted(task, new TaskOutcome(false, new WrappedQueryException(new RuntimeException("boom"))));
+        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 500);
+        l.onTaskResponseDelivered(task);
+        verify(f.auditLog, times(1)).logQueryCompleted(any());
+    }
+
+    @Test
+    public void deliveryClearsParkedEntryEvenWhenWriteFails() {
+        Fixture f = new Fixture(true);
+        doThrow(new RuntimeException("audit sink down")).when(f.auditLog).logQueryCompleted(any());
+        QueryCompletedAuditTaskListener l = listener(f);
+        Task task = new TestPplTask(QUERY);
+        l.onTaskCompleted(task, new TaskOutcome(true, null));
+        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
+        l.onTaskResponseDelivered(task); // write throws, is swallowed; the parked entry is already removed
+        l.onTaskResponseDelivered(task); // entry gone -> no second write attempt
+        verify(f.auditLog, times(1)).logQueryCompleted(any());
     }
 
     /**

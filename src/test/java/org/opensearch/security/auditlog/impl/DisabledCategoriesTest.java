@@ -274,7 +274,7 @@ public class DisabledCategoriesTest {
      * Filters out categories that logAll() does not generate events for:
      * compliance categories (tested separately), API_TOKEN_WRITE, REQUEST_AUDIT,
      * TRANSPORT_AUDIT, RESOURCE_* categories (require resource sharing subsystem),
-     * and QUERY_COMPLETED (emitted by the PPL completion ActionFilter, not a direct log call).
+     * and QUERY_COMPLETED (emitted by the PPL task-completion listener, not a direct logAll() call).
      */
     private static final AuditCategory[] filterUntestableCategories(AuditCategory[] cats) {
         List<AuditCategory> retval = new ArrayList<AuditCategory>();

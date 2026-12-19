@@ -7,9 +7,11 @@
  */
 package org.opensearch.security.filter;
 
+import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -63,11 +65,20 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
     // 0 is not a valid HTTP status, so a consumer can tell "not captured" from a real code.
     static final int STATUS_NOT_CAPTURED = 0;
 
+    // Core's post-send event removes each parked entry; this LRU cap is a second guard so a task whose
+    // delivery event somehow never fires cannot grow the map without bound.
+    static final int MAX_PARKED_TASKS = 10_000;
+
     private final AuditLogImpl auditLog;
     private final ClusterService clusterService;
     private final ThreadPool threadPool;
     // Carries the completion outcome from onTaskCompleted to onTaskResponseDelivered, keyed by task id.
-    private final ConcurrentHashMap<Long, Parked> parked = new ConcurrentHashMap<>();
+    private final Map<Long, Parked> parked = Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Long, Parked> eldest) {
+            return size() > MAX_PARKED_TASKS;
+        }
+    });
 
     public QueryCompletedAuditTaskListener(AuditLogImpl auditLog, ClusterService clusterService, ThreadPool threadPool) {
         this.auditLog = auditLog;
