@@ -690,6 +690,64 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     }
 
     @Test
+    public void passwordAuditTimestamps() throws Exception {
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            // client supplied values are ignored
+            assertThat(
+                client.putJson(
+                    apiPath("audit_user"),
+                    (builder, params) -> builder.startObject()
+                        .field("password", randomAsciiAlphanumOfLength(10))
+                        .field("created_at", "1999-01-01T00:00:00Z")
+                        .field("password_changed_at", "1999-01-01T00:00:00Z")
+                        .endObject()
+                ),
+                isCreated()
+            );
+            var user = client.get(apiPath("audit_user")).bodyAsJsonNode().get("audit_user");
+            final var createdAt = user.get("created_at").asText();
+            final var firstPasswordChange = user.get("password_changed_at").asText();
+            assertThat(createdAt, not("1999-01-01T00:00:00Z"));
+            assertThat(firstPasswordChange, is(createdAt));
+
+            Thread.sleep(10);
+
+            // unrelated update keeps both timestamps
+            assertThat(
+                client.putJson(
+                    apiPath("audit_user"),
+                    (builder, params) -> builder.startObject().field("backend_roles", configJsonArray("role_a")).endObject()
+                ),
+                isOk()
+            );
+            user = client.get(apiPath("audit_user")).bodyAsJsonNode().get("audit_user");
+            assertThat(user.get("created_at").asText(), is(createdAt));
+            assertThat(user.get("password_changed_at").asText(), is(firstPasswordChange));
+
+            // PUT with a new password only moves password_changed_at
+            assertThat(
+                client.putJson(
+                    apiPath("audit_user"),
+                    (builder, params) -> builder.startObject().field("password", randomAsciiAlphanumOfLength(10)).endObject()
+                ),
+                isOk()
+            );
+            user = client.get(apiPath("audit_user")).bodyAsJsonNode().get("audit_user");
+            final var secondPasswordChange = user.get("password_changed_at").asText();
+            assertThat(user.get("created_at").asText(), is(createdAt));
+            assertThat(secondPasswordChange, not(firstPasswordChange));
+
+            Thread.sleep(10);
+
+            // PATCH with a new password only moves password_changed_at
+            assertThat(client.patch(apiPath("audit_user"), patch(addOp("password", randomAsciiAlphanumOfLength(10)))), isOk());
+            user = client.get(apiPath("audit_user")).bodyAsJsonNode().get("audit_user");
+            assertThat(user.get("created_at").asText(), is(createdAt));
+            assertThat(user.get("password_changed_at").asText(), not(secondPasswordChange));
+        }
+    }
+
+    @Test
     public void securityRoles() throws Exception {
         final var userWithSecurityRoles = randomAsciiAlphanumOfLength(15);
         final var userWithSecurityRolesPassword = randomAsciiAlphanumOfLength(10);

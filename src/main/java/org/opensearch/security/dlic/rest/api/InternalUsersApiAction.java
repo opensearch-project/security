@@ -12,8 +12,10 @@
 package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -34,6 +36,7 @@ import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
+import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.support.SecurityJsonNode;
 import org.opensearch.security.user.UserFilterType;
 import org.opensearch.security.user.UserService;
@@ -95,6 +98,9 @@ public class InternalUsersApiAction extends AbstractApiAction {
             new DeprecatedRoute(Method.PATCH, "/internalusers/{name}", OPENDISTRO_API_DEPRECATION_MESSAGE)
         )
     );
+
+    static final String CREATED_AT = "created_at";
+    static final String PASSWORD_CHANGED_AT = "password_changed_at";
 
     UserService userService;
 
@@ -213,13 +219,65 @@ public class InternalUsersApiAction extends AbstractApiAction {
                 content.put("enabled", request.param("enabled"));
             }
             content.put("name", username);
+            final var existingUser = existingUser(securityConfiguration);
             // FIXME add better solution for account and internal users
             final var updateConfiguration = userService.createOrUpdateAccount(content);
+            // the hash is final at this point, so a password change can be detected
+            applyAuditFields(content, existingUser);
             // remove extra user in case we deal with the new one. not nice better to redesign account users.
             if (!securityConfiguration.entityExists()) updateConfiguration.remove(securityConfiguration.entityName());
             return ValidationResult.success(SecurityConfiguration.of(content, username, updateConfiguration));
         } catch (UserServiceException ex) {
             return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(ex.getMessage()));
+        }
+    }
+
+    private static InternalUserV7 existingUser(final SecurityConfiguration securityConfiguration) {
+        if (securityConfiguration.entityExists()
+            && securityConfiguration.configuration().getCEntry(securityConfiguration.entityName()) instanceof InternalUserV7 user) {
+            return user;
+        }
+        return null;
+    }
+
+    private void applyAuditFields(final ObjectNode content, final InternalUserV7 existing) {
+        if (UserService.passwordAuditFieldsSupported(clusterService)) {
+            stampTimestamps(content, existing);
+            return;
+        }
+        // mixed-version cluster, older nodes would fail to parse the fields: write none, but keep what is stored
+        content.remove(CREATED_AT);
+        content.remove(PASSWORD_CHANGED_AT);
+        if (existing != null && existing.getCreated_at() != null) {
+            content.put(CREATED_AT, existing.getCreated_at());
+        }
+        if (existing != null && existing.getPassword_changed_at() != null) {
+            content.put(PASSWORD_CHANGED_AT, existing.getPassword_changed_at());
+        }
+    }
+
+    /**
+     * Sets the server managed audit fields. Client supplied values are discarded. {@code created_at} is kept from the existing
+     * user and {@code password_changed_at} is only refreshed when the hash differs from the existing one. Users created before
+     * these fields existed keep them unset until their password changes. Expects the final hash to be present in the content.
+     */
+    static void stampTimestamps(final ObjectNode content, final InternalUserV7 existing) {
+        final var now = Instant.now().toString();
+        content.remove(CREATED_AT);
+        content.remove(PASSWORD_CHANGED_AT);
+        if (existing == null) {
+            content.put(CREATED_AT, now);
+            content.put(PASSWORD_CHANGED_AT, now);
+            return;
+        }
+        if (existing.getCreated_at() != null) {
+            content.put(CREATED_AT, existing.getCreated_at());
+        }
+        final var newHash = content.has("hash") ? content.get("hash").asText() : null;
+        if (!Objects.equals(newHash, existing.getHash())) {
+            content.put(PASSWORD_CHANGED_AT, now);
+        } else if (existing.getPassword_changed_at() != null) {
+            content.put(PASSWORD_CHANGED_AT, existing.getPassword_changed_at());
         }
     }
 
@@ -264,6 +322,10 @@ public class InternalUsersApiAction extends AbstractApiAction {
                 return EndpointValidator.super.onConfigChange(securityConfiguration).map(this::validateUserName)
                     .map(this::generateHashForPassword)
                     .map(InternalUsersApiAction.this::validateAndUpdatePassword)
+                    .map(sc -> {
+                        applyAuditFields((ObjectNode) sc.requestContent(), existingUser(sc));
+                        return ValidationResult.success(sc);
+                    })
                     .map(InternalUsersApiAction.this::validateSecurityRoles);
             }
 
@@ -309,6 +371,9 @@ public class InternalUsersApiAction extends AbstractApiAction {
                             .put("opendistro_security_roles", FieldConfiguration.of(DataType.ARRAY))
                             .put("hash", FieldConfiguration.of(DataType.STRING))
                             .put("password", FieldConfiguration.of(DataType.STRING))
+                            // server managed, always overwritten by stampTimestamps
+                            .put(CREATED_AT, FieldConfiguration.of(DataType.STRING))
+                            .put(PASSWORD_CHANGED_AT, FieldConfiguration.of(DataType.STRING))
                             .build();
                     }
                 });
