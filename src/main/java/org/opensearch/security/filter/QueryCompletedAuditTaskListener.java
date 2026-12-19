@@ -163,9 +163,9 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
         }
     }
 
-    // Values are final once the task's resource tracking has stopped (unregister -> stopTracking), which
-    // precedes this callback; a non-empty resourceStats map means tracking was active for the task, so the
-    // field is omitted (never zero-filled) when tracking is off.
+    // Read after unregister: final for the task's own thread, though a worker thread may close its scope
+    // later, so a lookahead scope's usage can land after this. A non-empty resourceStats map means tracking
+    // was active for the task, so the field is omitted (never zero-filled) when tracking is off.
     private void addTaskResourceStats(AuditMessage msg, Task task) {
         if (task.supportsResourceTracking() && !task.getResourceStats().isEmpty()) {
             TaskResourceUsage usage = task.getTotalResourceStats();
