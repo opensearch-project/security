@@ -94,6 +94,7 @@ public class SystemIndexAccessEvaluatorTest {
     private SystemIndexAccessEvaluator evaluator;
     private static final String UNPROTECTED_ACTION = "indices:data/read";
     private static final String PROTECTED_ACTION = "indices:data/write";
+    private static final String CREATE_INDEX_ACTION = "indices:admin/create";
 
     private static final String TEST_SYSTEM_INDEX = ".test_system_index";
     private static final String TEST_INDEX = ".test";
@@ -613,6 +614,46 @@ public class SystemIndexAccessEvaluatorTest {
         verify(auditLog).logSecurityIndexAttempt(request, PROTECTED_ACTION, task);
         assertThat(response.isAllowed(), is(false));
         verify(log).warn("{} for '{}' index is not allowed for a regular user", PROTECTED_ACTION, TEST_SYSTEM_INDEX);
+    }
+
+    @Test
+    public void testCreateIndexOnSystemIndex_systemIndexPermissionDisabled() {
+        setup(true, false, TEST_SYSTEM_INDEX, false);
+        final Resolved resolved = createResolved(TEST_SYSTEM_INDEX);
+
+        // Action
+        PrivilegesEvaluatorResponse response = evaluator.evaluate(
+            request,
+            task,
+            CREATE_INDEX_ACTION,
+            resolved,
+            ctx(CREATE_INDEX_ACTION),
+            actionPrivileges,
+            user
+        );
+
+        verify(auditLog).logSecurityIndexAttempt(request, CREATE_INDEX_ACTION, task);
+        assertThat(response.isAllowed(), is(false));
+        verify(log).warn("{} for '{}' index is not allowed for a regular user", CREATE_INDEX_ACTION, TEST_SYSTEM_INDEX);
+    }
+
+    @Test
+    public void testCreateIndexOnRegularIndex_systemIndexPermissionDisabled() {
+        setup(true, false, TEST_INDEX, false);
+        final Resolved resolved = createResolved(TEST_INDEX);
+
+        // Action
+        PrivilegesEvaluatorResponse response = evaluator.evaluate(
+            request,
+            task,
+            CREATE_INDEX_ACTION,
+            resolved,
+            ctx(CREATE_INDEX_ACTION),
+            actionPrivileges,
+            user
+        );
+
+        assertThat(response, is(nullValue()));
     }
 
     @Test
