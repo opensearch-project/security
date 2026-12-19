@@ -313,22 +313,12 @@ public class LDAPConnectionFactoryFactory {
             this.sslConfig.getEffectiveKeyAlias()
         );
 
-        ldaptiveSslConfig.setCredentialConfig(cc);
-
-        if (!this.sslConfig.isHostnameVerificationEnabled()) {
+        if (this.sslConfig.isHostnameVerificationEnabled()) {
+            ldaptiveSslConfig.setCredentialConfig(cc);
+        } else {
+            // skips ldaptive's hostname check, and JNDI's own LDAPS check for this domain only
             ldaptiveSslConfig.setHostnameVerifier(new AllowAnyHostnameVerifier());
-
-            if (!Boolean.parseBoolean(System.getProperty("com.sun.jndi.ldap.object.disableEndpointIdentification"))) {
-                log.warn(
-                    "In order to disable host name verification for LDAP connections (verify_hostnames: true), "
-                        + "you also need to set set the system property com.sun.jndi.ldap.object.disableEndpointIdentification to true when starting the JVM running OpenSearch. "
-                        + "This applies for all Java versions released since July 2018."
-                );
-                // See:
-                // https://www.oracle.com/technetwork/java/javase/8u181-relnotes-4479407.html
-                // https://www.oracle.com/technetwork/java/javase/10-0-2-relnotes-4477557.html
-                // https://www.oracle.com/technetwork/java/javase/11-0-1-relnotes-5032023.html
-            }
+            ldaptiveSslConfig.setCredentialConfig(new NoEndpointIdentificationCredentialConfig(cc));
         }
 
         final String[] enabledCipherSuites = this.sslConfig.getSupportedCipherSuites();
