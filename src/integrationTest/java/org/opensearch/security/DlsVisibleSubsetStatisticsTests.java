@@ -54,13 +54,19 @@ import static org.opensearch.test.framework.TestSecurityConfig.Role.ALL_ACCESS;
  */
 public class DlsVisibleSubsetStatisticsTests {
 
-    private static final String INDEX = "dls_stats";
-    private static final String INDEX_DFS = "dls_stats_dfs";
+    static final String INDEX = "dls_stats";
+    static final String INDEX_DFS = "dls_stats_dfs";
     private static final String INDEX_ROLES = "dls_stats_roles";
     private static final String LOOKUP_INDEX = "dls_stats_lookup";
     private static final String ALIAS = "dls_stats_alias";
-    private static final String HIDDEN_TERM = "infarction";
-    private static final String SAMPLE_ONLY_TERM = "zzqxkjpwvbm";
+    /** The documents {@link #CARDIOLOGY_READER} may read in {@link #INDEX}, in an index of their own. */
+    static final String INDEX_PHYSICAL = "dls_stats_physical";
+    /** The documents {@link #CARDIOLOGY_READER} may read in {@link #INDEX_DFS}, in an index of the same shard count. */
+    static final String INDEX_DFS_PHYSICAL = "dls_stats_dfs_physical";
+    /** The documents {@link #ONCOLOGY_READER} may read in {@link #INDEX}, in an index of their own. */
+    private static final String ONCOLOGY_PHYSICAL = "dls_stats_oncology_physical";
+    static final String HIDDEN_TERM = "infarction";
+    static final String SAMPLE_ONLY_TERM = "zzqxkjpwvbm";
 
     static final TestSecurityConfig.User ADMIN = new TestSecurityConfig.User("admin").roles(ALL_ACCESS);
 
@@ -110,6 +116,14 @@ public class DlsVisibleSubsetStatisticsTests {
     /** Reads cardiology only. */
     static final TestSecurityConfig.User CARDIOLOGY_READER = new TestSecurityConfig.User("cardiology_reader").roles(READ_CARDIOLOGY);
 
+    /** Reads oncology only, on the same indices as {@link #CARDIOLOGY_READER}. */
+    static final TestSecurityConfig.User ONCOLOGY_READER = new TestSecurityConfig.User("oncology_reader").roles(
+        new TestSecurityConfig.Role("read_oncology").clusterPermissions("cluster_composite_ops_ro")
+            .indexPermissions("read")
+            .dls("{\"term\":{\"dept\":\"oncology\"}}")
+            .on(INDEX)
+    );
+
     /** Holds two DLS roles, so some documents satisfy both restrictions and some only one. */
     static final TestSecurityConfig.User TWO_ROLE_READER = new TestSecurityConfig.User("two_role_reader").roles(
         READ_CARDIOLOGY,
@@ -121,7 +135,7 @@ public class DlsVisibleSubsetStatisticsTests {
         .anonymousAuth(false)
         .nodeSettings(Map.of("plugins.security.restapi.roles_enabled", "[\"" + ALL_ACCESS.getName() + "\"]"))
         .authc(AUTHC_HTTPBASIC_INTERNAL)
-        .users(ADMIN, CARDIOLOGY_READER, TWO_ROLE_READER, LOOKUP_READER, ALIAS_READER, FLS_READER, MASKED_READER)
+        .users(ADMIN, CARDIOLOGY_READER, ONCOLOGY_READER, TWO_ROLE_READER, LOOKUP_READER, ALIAS_READER, FLS_READER, MASKED_READER)
         .build();
 
     @BeforeClass
@@ -129,6 +143,14 @@ public class DlsVisibleSubsetStatisticsTests {
         try (Client client = cluster.getInternalNodeClient()) {
             createCorpus(client, INDEX, 1);
             createCorpus(client, INDEX_DFS, 3);
+            createReadableCorpus(client, INDEX_PHYSICAL, 1);
+            createReadableCorpus(client, INDEX_DFS_PHYSICAL, 3);
+            create(client, ONCOLOGY_PHYSICAL, 1);
+            BulkRequestBuilder oncology = client.prepareBulk().setRefreshPolicy(IMMEDIATE);
+            for (int i = 0; i < 200; i++) {
+                oncology.add(client.prepareIndex(ONCOLOGY_PHYSICAL).setSource(hiddenDocument(i)));
+            }
+            assertThat(oncology.get().hasFailures(), equalTo(false));
             client.prepareIndex(LOOKUP_INDEX).setId("allowed").setSource("depts", List.of("cardiology")).setRefreshPolicy(IMMEDIATE).get();
 
             create(client, INDEX_ROLES, 1);
@@ -181,7 +203,67 @@ public class DlsVisibleSubsetStatisticsTests {
 
         setVisibleSubsetStatistics(true);
         Map<String, Double> on = scoresById(TWO_ROLE_READER);
+        assertThat("expected BM25, not a constant-score fallback", on.get("both"), not(closeTo(1.0, 0.0001)));
         assertThat(on.get("both"), equalTo(on.get("one")));
+    }
+
+    @Test
+    public void settingOnScoresAsAnIndexOfOnlyTheReadableDocuments() {
+        assertThat(
+            "control: without the setting, statistics cover the whole shard",
+            bm25SampleScore(INDEX, HIDDEN_TERM, false),
+            not(closeTo(physicalScore(INDEX_PHYSICAL, HIDDEN_TERM, false), 0.0001))
+        );
+        setVisibleSubsetStatistics(true);
+        for (TestSecurityConfig.User user : new TestSecurityConfig.User[] { CARDIOLOGY_READER, LOOKUP_READER }) {
+            for (String term : new String[] { HIDDEN_TERM, SAMPLE_ONLY_TERM }) {
+                assertThat(
+                    user.getName() + " " + term,
+                    sampleScore(user, INDEX, term, false),
+                    closeTo(physicalScore(INDEX_PHYSICAL, term, false), 0.0001)
+                );
+                assertThat(
+                    user.getName() + " " + term + " with dfs over three shards",
+                    sampleScore(user, INDEX_DFS, term, true),
+                    closeTo(physicalScore(INDEX_DFS_PHYSICAL, term, true), 0.0001)
+                );
+            }
+        }
+    }
+
+    @Test
+    public void settingOnScoresEachUserOverTheDocumentsThatUserMayRead() {
+        assertThat(
+            "control: without the setting, statistics cover the whole shard",
+            topScore(search(ONCOLOGY_READER, INDEX, matchQuery(HIDDEN_TERM)), 200),
+            not(closeTo(topScore(search(ADMIN, ONCOLOGY_PHYSICAL, matchQuery(HIDDEN_TERM)), 200), 0.0001))
+        );
+        setVisibleSubsetStatistics(true);
+        double oncologyExpected = topScore(search(ADMIN, ONCOLOGY_PHYSICAL, matchQuery(HIDDEN_TERM)), 200);
+        double cardiologyExpected = physicalScore(INDEX_PHYSICAL, HIDDEN_TERM, false);
+        // Alternate the users, so that statistics computed for one user are never served to the other.
+        for (int i = 0; i < 2; i++) {
+            assertThat(topScore(search(ONCOLOGY_READER, INDEX, matchQuery(HIDDEN_TERM)), 200), closeTo(oncologyExpected, 0.0001));
+            assertThat(bm25SampleScore(INDEX, HIDDEN_TERM, false), closeTo(cardiologyExpected, 0.0001));
+        }
+    }
+
+    @Test
+    public void settingOnScopesTheStatisticsOfARescoreQuery() {
+        setVisibleSubsetStatistics(true);
+        String rescore = "{\"query\":{\"match\":{\"content\":\""
+            + SAMPLE_ONLY_TERM
+            + "\"}},\"rescore\":{\"window_size\":10,\"query\":{\"rescore_query\":{\"match\":{\"content\":\""
+            + HIDDEN_TERM
+            + "\"}},\"query_weight\":0,\"rescore_query_weight\":1}}}";
+        assertThat(
+            topScore(search(CARDIOLOGY_READER, INDEX, rescore), 1),
+            closeTo(topScore(search(ADMIN, INDEX_PHYSICAL, rescore), 1), 0.0001)
+        );
+        assertThat(
+            topScore(search(CARDIOLOGY_READER, INDEX_DFS + "?search_type=dfs_query_then_fetch", rescore), 1),
+            closeTo(topScore(search(ADMIN, INDEX_DFS_PHYSICAL + "?search_type=dfs_query_then_fetch", rescore), 1), 0.0001)
+        );
     }
 
     @Test
@@ -263,6 +345,38 @@ public class DlsVisibleSubsetStatisticsTests {
         }
     }
 
+    private static String matchQuery(String term) {
+        return "{\"query\":{\"match\":{\"content\":\"" + term + "\"}}}";
+    }
+
+    /** Runs a search as {@code user}; {@code target} is the index and any URL parameters. */
+    private static TestRestClient.HttpResponse search(TestSecurityConfig.User user, String target, String body) {
+        int params = target.indexOf('?') < 0 ? target.length() : target.indexOf('?');
+        String index = target.substring(0, params);
+        String path = (index.isEmpty() ? "" : index + "/") + "_search" + target.substring(params);
+        try (TestRestClient client = cluster.getRestClient(user)) {
+            TestRestClient.HttpResponse response = client.postJson(path, body);
+            response.assertStatusCode(200);
+            assertThat(response.getBody(), response.getTextFromJsonBody("/_shards/failed"), equalTo("0"));
+            return response;
+        }
+    }
+
+    private static int hits(TestRestClient.HttpResponse response) {
+        return Integer.parseInt(response.getTextFromJsonBody("/hits/total/value"));
+    }
+
+    /** Score of the first hit of a search that must find {@code expectedHits} documents. */
+    private static double topScore(TestRestClient.HttpResponse response, int expectedHits) {
+        assertThat(hits(response), equalTo(expectedHits));
+        return Double.parseDouble(response.getTextFromJsonBody("/hits/hits/0/_score"));
+    }
+
+    /** Score of the sample holding {@code term} in an index that holds only readable documents, searching as admin. */
+    private static double physicalScore(String index, String term, boolean dfs) {
+        return topScore(search(ADMIN, index + (dfs ? "?search_type=dfs_query_then_fetch" : ""), matchQuery(term)), 1);
+    }
+
     /** Score of the single readable sample that holds {@code term}, searching as {@code user}. */
     private static double sampleScore(TestSecurityConfig.User user, String index, String term, boolean dfs) {
         try (TestRestClient client = cluster.getRestClient(user)) {
@@ -311,14 +425,29 @@ public class DlsVisibleSubsetStatisticsTests {
     }
 
     /** Hidden documents carrying {@link #HIDDEN_TERM}, readable filler, and one readable sample holding both terms. */
-    private static void createCorpus(Client client, String index, int shards) {
+    static void createCorpus(Client client, String index, int shards) {
         create(client, index, shards);
         BulkRequestBuilder bulk = client.prepareBulk().setRefreshPolicy(IMMEDIATE);
         for (int i = 0; i < 200; i++) {
-            bulk.add(
-                client.prepareIndex(index).setSource("dept", "oncology", "region", "z", "content", "filler " + HIDDEN_TERM + " n" + i)
-            );
+            bulk.add(client.prepareIndex(index).setSource(hiddenDocument(i)));
         }
+        addReadable(client, bulk, index);
+        assertThat(bulk.get().hasFailures(), equalTo(false));
+    }
+
+    private static Map<String, Object> hiddenDocument(int i) {
+        return Map.of("dept", "oncology", "region", "z", "content", "filler " + HIDDEN_TERM + " n" + i);
+    }
+
+    /** The readable documents of {@link #createCorpus}: 20 notes and the sample. */
+    static void createReadableCorpus(Client client, String index, int shards) {
+        create(client, index, shards);
+        BulkRequestBuilder bulk = client.prepareBulk().setRefreshPolicy(IMMEDIATE);
+        addReadable(client, bulk, index);
+        assertThat(bulk.get().hasFailures(), equalTo(false));
+    }
+
+    private static void addReadable(Client client, BulkRequestBuilder bulk, String index) {
         for (int i = 0; i < 20; i++) {
             bulk.add(client.prepareIndex(index).setSource("dept", "cardiology", "region", "z", "content", "cardio note " + i));
         }
@@ -326,7 +455,6 @@ public class DlsVisibleSubsetStatisticsTests {
             client.prepareIndex(index)
                 .setSource("dept", "cardiology", "region", "z", "content", "sample " + HIDDEN_TERM + " " + SAMPLE_ONLY_TERM)
         );
-        assertThat(bulk.get().hasFailures(), equalTo(false));
     }
 
     private static void create(Client client, String index, int shards) {
