@@ -26,7 +26,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.lucene.search.BooleanClause.Occur;
 import org.apache.lucene.search.BooleanQuery;
-import org.apache.lucene.search.ConstantScoreQuery;
 import org.apache.lucene.util.BytesRef;
 
 import org.opensearch.OpenSearchException;
@@ -574,14 +573,12 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
                 assert searchContext.parsedQuery() != null;
 
-                BooleanQuery.Builder queryBuilder = dlsRestriction.toBooleanQueryBuilder(
-                    searchContext.getQueryShardContext(),
-                    (q) -> new ConstantScoreQuery(q)
-                );
-
-                queryBuilder.add(searchContext.parsedQuery().query(), Occur.MUST);
-
-                searchContext.parsedQuery(new ParsedQuery(queryBuilder.build()));
+                // Multiple role queries may match the same document. They determine eligibility only.
+                BooleanQuery policy = dlsRestriction.toBooleanQueryBuilder(searchContext.getQueryShardContext(), null).build();
+                BooleanQuery query = new BooleanQuery.Builder().add(searchContext.parsedQuery().query(), Occur.MUST)
+                    .add(policy, Occur.FILTER)
+                    .build();
+                searchContext.parsedQuery(new ParsedQuery(query));
                 searchContext.preProcess(true);
             }
         } catch (Exception e) {
