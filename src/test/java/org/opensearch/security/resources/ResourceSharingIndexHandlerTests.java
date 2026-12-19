@@ -27,6 +27,7 @@ import org.junit.Test;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.ResourceAlreadyExistsException;
 import org.opensearch.ResourceNotFoundException;
+import org.opensearch.action.NoShardAvailableActionException;
 import org.opensearch.action.admin.indices.create.CreateIndexRequest;
 import org.opensearch.action.admin.indices.create.CreateIndexResponse;
 import org.opensearch.action.admin.indices.exists.indices.IndicesExistsRequest;
@@ -91,6 +92,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -548,6 +550,64 @@ public class ResourceSharingIndexHandlerTests {
         assertEquals(1, out.get().size());
         assertTrue(out.get().containsKey("res-1"));
         assertEquals("alice", out.get().get("res-1").getCreatedBy().getUsername());
+    }
+
+    @Test
+    public void fetchExistingSharingInfoForIds_failsOnAnItemThatCannotBeRead() {
+        RuntimeException shardFailure = new RuntimeException("no shard available");
+        stubMultiGet(
+            existingItem("res-1", "{\"resource_id\":\"res-1\",\"created_by\":{\"user\":\"alice\"}}"),
+            failedItem("res-2", shardFailure)
+        );
+
+        AtomicReference<Map<String, ResourceSharing>> out = new AtomicReference<>();
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        handler.fetchExistingSharingInfoForIds(RESOURCE_INDEX, List.of("res-1", "res-2"), ActionListener.wrap(out::set, failure::set));
+
+        assertNull(out.get());
+        assertSame(shardFailure, failure.get());
+
+        // The lenient read used on the authorization path keeps skipping the item
+        handler.fetchSharingInfoForIds(RESOURCE_INDEX, List.of("res-1", "res-2"), ActionListener.wrap(out::set, e -> {}));
+        assertEquals(Set.of("res-1"), out.get().keySet());
+    }
+
+    @Test
+    public void fetchExistingSharingInfoForIds_treatsAMissingSharingIndexAsNoRecords() {
+        stubMultiGet(failedItem("res-1", new IndexNotFoundException(getSharingIndex(RESOURCE_INDEX))));
+
+        AtomicReference<Map<String, ResourceSharing>> out = new AtomicReference<>();
+        handler.fetchExistingSharingInfoForIds(RESOURCE_INDEX, List.of("res-1"), ActionListener.wrap(out::set, e -> fail(e.toString())));
+
+        assertEquals(Map.of(), out.get());
+    }
+
+    /** A multi-get item reports a missing sharing index as a NoShardAvailableActionException caused by it. */
+    @Test
+    public void fetchExistingSharingInfoForIds_treatsAMissingIndexBehindNoShardAvailableAsNoRecords() {
+        stubMultiGet(
+            failedItem(
+                "res-1",
+                new NoShardAvailableActionException(null, "no shard", new IndexNotFoundException(getSharingIndex(RESOURCE_INDEX)))
+            )
+        );
+
+        AtomicReference<Map<String, ResourceSharing>> out = new AtomicReference<>();
+        handler.fetchExistingSharingInfoForIds(RESOURCE_INDEX, List.of("res-1"), ActionListener.wrap(out::set, e -> fail(e.toString())));
+
+        assertEquals(Map.of(), out.get());
+    }
+
+    private void stubMultiGet(MultiGetItemResponse... items) {
+        doAnswer(inv -> {
+            ActionListener<MultiGetResponse> l = inv.getArgument(1);
+            l.onResponse(new MultiGetResponse(items));
+            return null;
+        }).when(client).multiGet(any(MultiGetRequest.class), any());
+    }
+
+    private static MultiGetItemResponse failedItem(String id, Exception cause) {
+        return new MultiGetItemResponse(null, new MultiGetResponse.Failure(getSharingIndex(RESOURCE_INDEX), id, cause));
     }
 
     // ---------- reconcileWorkspaces ----------------------------------------------------------------
