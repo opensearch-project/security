@@ -227,7 +227,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                         clusterService,
                         OpenSearchSecurityPlugin.GuiceHolder.getIndicesService(),
                         threadContext,
-                        false
+                        false,
+                        visibleSubsetStatisticsEnabled && isLocalOnlyRequest(resolved)
                     );
                 }
             }
