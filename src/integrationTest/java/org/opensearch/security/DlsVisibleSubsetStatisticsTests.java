@@ -9,6 +9,7 @@
 */
 package org.opensearch.security;
 
+import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,18 +20,25 @@ import org.junit.ClassRule;
 import org.junit.Test;
 
 import org.opensearch.action.bulk.BulkRequestBuilder;
+import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.index.IndexService;
+import org.opensearch.index.cache.filteredstats.FilteredStatsCacheStats;
+import org.opensearch.index.cache.filteredstats.IndicesFilteredStatsCache;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.indices.IndicesService;
 import org.opensearch.indices.TermsLookup;
 import org.opensearch.test.framework.TestSecurityConfig;
 import org.opensearch.test.framework.cluster.ClusterManager;
 import org.opensearch.test.framework.cluster.LocalCluster;
+import org.opensearch.test.framework.cluster.LocalOpenSearchCluster;
 import org.opensearch.test.framework.cluster.TestRestClient;
 import org.opensearch.transport.client.Client;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.closeTo;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.not;
 import static org.opensearch.action.support.WriteRequest.RefreshPolicy.IMMEDIATE;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_DLS_VISIBLE_SUBSET_STATISTICS;
@@ -81,6 +89,24 @@ public class DlsVisibleSubsetStatisticsTests {
         new TestSecurityConfig.Role("read_dfs_index").clusterPermissions("cluster_composite_ops_ro").indexPermissions("read").on(INDEX_DFS)
     );
 
+    /** Reads cardiology with a field hidden. */
+    static final TestSecurityConfig.User FLS_READER = new TestSecurityConfig.User("fls_reader").roles(
+        new TestSecurityConfig.Role("read_cardiology_without_region").clusterPermissions("cluster_composite_ops_ro")
+            .indexPermissions("read")
+            .dls("{\"term\":{\"dept\":\"cardiology\"}}")
+            .fls("~region")
+            .on(INDEX)
+    );
+
+    /** Reads cardiology with a field masked. */
+    static final TestSecurityConfig.User MASKED_READER = new TestSecurityConfig.User("masked_reader").roles(
+        new TestSecurityConfig.Role("read_cardiology_masked_region").clusterPermissions("cluster_composite_ops_ro")
+            .indexPermissions("read")
+            .dls("{\"term\":{\"dept\":\"cardiology\"}}")
+            .maskedFields("region")
+            .on(INDEX)
+    );
+
     /** Reads cardiology only. */
     static final TestSecurityConfig.User CARDIOLOGY_READER = new TestSecurityConfig.User("cardiology_reader").roles(READ_CARDIOLOGY);
 
@@ -95,7 +121,7 @@ public class DlsVisibleSubsetStatisticsTests {
         .anonymousAuth(false)
         .nodeSettings(Map.of("plugins.security.restapi.roles_enabled", "[\"" + ALL_ACCESS.getName() + "\"]"))
         .authc(AUTHC_HTTPBASIC_INTERNAL)
-        .users(ADMIN, CARDIOLOGY_READER, TWO_ROLE_READER, LOOKUP_READER, ALIAS_READER)
+        .users(ADMIN, CARDIOLOGY_READER, TWO_ROLE_READER, LOOKUP_READER, ALIAS_READER, FLS_READER, MASKED_READER)
         .build();
 
     @BeforeClass
@@ -190,6 +216,43 @@ public class DlsVisibleSubsetStatisticsTests {
         assertThat(aliasHits(), equalTo("242"));
         setVisibleSubsetStatistics(true);
         assertThat(aliasHits(), equalTo("242"));
+    }
+
+    @Test
+    public void settingOnCachesStatisticsOnlyForReadersThatShowTheSegmentUnchanged() throws Exception {
+        setVisibleSubsetStatistics(true);
+        IndexService indexService = indexService(INDEX);
+        indexService.cache().filteredStatsCache().clear("test");
+
+        for (TestSecurityConfig.User user : new TestSecurityConfig.User[] { FLS_READER, MASKED_READER }) {
+            FilteredStatsCacheStats before = nodeCacheStats();
+            sampleScore(user, INDEX, HIDDEN_TERM, false);
+            sampleScore(user, INDEX, HIDDEN_TERM, false);
+            FilteredStatsCacheStats after = nodeCacheStats();
+            assertThat(user.getName() + " reads through a reader that hides content", after.getHitCount(), equalTo(before.getHitCount()));
+            assertThat(after.getMissCount(), equalTo(before.getMissCount()));
+            assertThat(indexService.cache().filteredStatsCache().ramBytesUsed(), equalTo(0L));
+        }
+
+        bm25SampleScore(INDEX, HIDDEN_TERM, false);
+        assertThat(indexService.cache().filteredStatsCache().ramBytesUsed(), greaterThan(0L));
+        long hits = nodeCacheStats().getHitCount();
+        bm25SampleScore(INDEX, HIDDEN_TERM, false);
+        assertThat("the second search reads the cached statistics", nodeCacheStats().getHitCount(), greaterThan(hits));
+    }
+
+    private static IndexService indexService(String index) {
+        LocalOpenSearchCluster.Node node = cluster.nodes().get(0);
+        return node.getInjectable(IndicesService.class)
+            .indexService(node.getInjectable(ClusterService.class).state().metadata().index(index).getIndex());
+    }
+
+    /** Counters of the node-level statistics cache, which node stats do not report in this core. */
+    private static FilteredStatsCacheStats nodeCacheStats() throws ReflectiveOperationException {
+        Field field = IndicesService.class.getDeclaredField("indicesFilteredStatsCache");
+        field.setAccessible(true);
+        IndicesService indicesService = cluster.nodes().get(0).getInjectable(IndicesService.class);
+        return ((IndicesFilteredStatsCache) field.get(indicesService)).stats();
     }
 
     private static String aliasHits() {

@@ -21,6 +21,7 @@ import org.apache.lucene.index.StoredFieldVisitor;
 import org.apache.lucene.index.StoredFields;
 
 import org.opensearch.common.CheckedFunction;
+import org.opensearch.common.lucene.index.ContentPreservingWrapper;
 import org.opensearch.common.lucene.index.SequentialStoredFieldsLeafReader;
 import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.index.shard.ShardUtils;
@@ -89,7 +90,7 @@ public class ReadInterceptIndexSearcherWrapper implements CheckedFunction<Direct
         }
     }
 
-    static class InterceptLeafReader extends SequentialStoredFieldsLeafReader {
+    static class InterceptLeafReader extends SequentialStoredFieldsLeafReader implements ContentPreservingWrapper {
 
         private final Supplier<FieldReadHandler> handlerFactory;
 
@@ -116,6 +117,12 @@ public class ReadInterceptIndexSearcherWrapper implements CheckedFunction<Direct
         @Override
         public CacheHelper getReaderCacheHelper() {
             return in.getReaderCacheHelper();
+        }
+
+        /** Returns true: the reader only observes stored field reads. */
+        @Override
+        public boolean preservesDelegateContent() {
+            return true;
         }
 
         private static class InterceptStoredFieldsReader extends StoredFieldsReader {
