@@ -226,7 +226,12 @@ public class DocumentPrivileges extends AbstractRuleBasedPrivileges<DocumentPriv
         return new RenderedDlsQuery(parseQuery(xContentRegistry, query), query);
     }
 
-    static QueryBuilder parseQuery(NamedXContentRegistry xContentRegistry, String queryString) throws IOException {
+    /**
+     * Parses exactly one query DSL object; trailing whitespace is allowed.
+     *
+     * @throws IllegalArgumentException if the string holds no query or more than one
+     */
+    public static QueryBuilder parseQuery(NamedXContentRegistry xContentRegistry, String queryString) throws IOException {
         try (
             XContentParser parser = JsonXContent.jsonXContent.createParser(
                 xContentRegistry,
@@ -235,9 +240,8 @@ public class DocumentPrivileges extends AbstractRuleBasedPrivileges<DocumentPriv
             )
         ) {
             QueryBuilder query = AbstractQueryBuilder.parseInnerQueryBuilder(parser);
-            // Require one complete query for both API validation and stored DLS; trailing whitespace is allowed.
             if (query == null || parser.nextToken() != null) {
-                throw new IllegalArgumentException("DLS must contain exactly one query DSL object");
+                throw new IllegalArgumentException("expected exactly one query DSL object");
             }
             return query;
         }

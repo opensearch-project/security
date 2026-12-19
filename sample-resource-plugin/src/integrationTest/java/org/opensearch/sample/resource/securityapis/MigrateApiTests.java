@@ -44,6 +44,7 @@ import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
+import static org.opensearch.sample.resource.TestUtils.LIMITED_ACCESS_USER;
 import static org.opensearch.sample.resource.TestUtils.RESOURCE_SHARING_MIGRATION_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.SAMPLE_RESOURCE_CREATE_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.SAMPLE_RESOURCE_GET_ENDPOINT;
@@ -57,6 +58,7 @@ import static org.opensearch.sample.resource.TestUtils.migrationPayload_missingU
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_valid;
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_valid_withParent;
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_valid_withSpecifiedAccessLevel;
+import static org.opensearch.sample.resource.TestUtils.migrationPayload_withQuery;
 import static org.opensearch.sample.utils.Constants.RESOURCE_GROUP_TYPE;
 import static org.opensearch.sample.utils.Constants.RESOURCE_INDEX_NAME;
 import static org.opensearch.sample.utils.Constants.RESOURCE_TYPE;
@@ -100,7 +102,7 @@ public class MigrateApiTests {
         )
         .anonymousAuth(false)
         .authc(AUTHC_HTTPBASIC_INTERNAL)
-        .users(MIGRATION_USER, MIGRATION_USER_REST_ADMIN)
+        .users(MIGRATION_USER, MIGRATION_USER_REST_ADMIN, LIMITED_ACCESS_USER)
         .nodeSettings(
             Map.of(
                 SECURITY_SYSTEM_INDICES_ENABLED_KEY,
@@ -873,6 +875,169 @@ public class MigrateApiTests {
             assertThat(resourceSource.get("parent_type").asString(), equalTo(RESOURCE_GROUP_TYPE));
             assertThat(resourceSource.get("parent_id").asString(), equalTo(groupId));
         }
+    }
+
+    @Test
+    public void testMigrateMigratesOnlyTheDocumentsThatMatchTheQuery() {
+        String included = createSampleResource();
+        String excluded = createSampleResource();
+        clearResourceSharingEntries();
+
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_withQuery("{\"ids\": {\"values\": [\"" + included + "\"]}}")
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(
+                migrateResponse.bodyAsMap().get("summary"),
+                equalTo("Migration complete. migrated 1; backfilledExisting 0; skippedNoType 0; skippedExisting 0; failed 0")
+            );
+            client.get(RESOURCE_SHARING_INDEX + "/_doc/" + included).assertStatusCode(HttpStatus.SC_OK);
+            client.get(RESOURCE_SHARING_INDEX + "/_doc/" + excluded).assertStatusCode(HttpStatus.SC_NOT_FOUND);
+        }
+    }
+
+    @Test
+    public void testMigrateRejectsAQueryThatDoesNotParse() {
+        createSampleResource();
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_withQuery("{\"no_such_query\": {}}")
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_BAD_REQUEST);
+            assertThat(migrateResponse.getBody(), containsString("query must contain exactly one valid query DSL object"));
+        }
+    }
+
+    @Test
+    public void testMigrateGivesGeneralAccessToTheDocumentsThatMatchTheQuery() {
+        String publicResource = createSampleResource();
+        String privateResource = createSampleResource();
+        clearResourceSharingEntries();
+
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse first = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_withQuery("{\"ids\": {\"values\": [\"" + publicResource + "\"]}}", "sample_read_only")
+            );
+            first.assertStatusCode(HttpStatus.SC_OK);
+            TestRestClient.HttpResponse rest = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid());
+            rest.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(
+                rest.bodyAsMap().get("summary"),
+                equalTo("Migration complete. migrated 1; backfilledExisting 0; skippedNoType 0; skippedExisting 1; failed 0")
+            );
+
+            assertThat(sharingRecord(client, publicResource).at("/share_with/general_access").asString(), equalTo("sample_read_only"));
+            assertThat(sharingRecord(client, privateResource).at("/share_with/general_access").isMissingNode(), equalTo(true));
+            // The search filter matches general access through this field
+            TestRestClient.HttpResponse doc = client.get(RESOURCE_INDEX_NAME + "/_doc/" + publicResource);
+            assertThat(doc.bodyAsJsonNode().at("/_source/all_shared_principals").toString(), containsString("public"));
+        }
+    }
+
+    @Test
+    public void testMigrateReportsGeneralAccessThatAnExistingRecordDoesNotGet() {
+        String resourceId = createSampleResource();
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            // The record was created when the resource was written, so the migration leaves it as it is
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_withQuery("{\"match_all\": {}}", "sample_read_only")
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(migrateResponse.bodyAsMap().get("existingWithoutGeneralAccess"), equalTo(List.of(resourceId)));
+            assertThat(sharingRecord(client, resourceId).at("/share_with/general_access").isMissingNode(), equalTo(true));
+        }
+    }
+
+    @Test
+    public void testMigrateRejectsAQueryTypeThatIsNotAccepted() {
+        createSampleResource();
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_withQuery(
+                    "{\"terms\": {\"name\": {\"index\": \".opendistro_security\", \"id\": \"config\", \"path\": \"x\"}}}"
+                )
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_BAD_REQUEST);
+            assertThat(migrateResponse.getBody(), containsString("is not accepted"));
+        }
+    }
+
+    @Test
+    public void testMigrateGeneralAccessLetsAnotherUserReadTheResource() {
+        String publicResource = createSampleResourceNoUser();
+        String privateResource = createSampleResourceNoUser();
+        clearResourceSharingEntries();
+
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_withQuery("{\"ids\": {\"values\": [\"" + publicResource + "\"]}}", "sample_read_only")
+            ).assertStatusCode(HttpStatus.SC_OK);
+            client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid()).assertStatusCode(HttpStatus.SC_OK);
+            assertThat(
+                sharingRecord(client, publicResource).get("share_with").toString(),
+                equalTo("{\"general_access\":\"sample_read_only\"}")
+            );
+        }
+        try (TestRestClient user = cluster.getRestClient(LIMITED_ACCESS_USER)) {
+            user.get(SAMPLE_RESOURCE_GET_ENDPOINT + "/" + publicResource).assertStatusCode(HttpStatus.SC_OK);
+            assertThat(user.get(SAMPLE_RESOURCE_GET_ENDPOINT + "/" + privateResource).getStatusCode(), equalTo(HttpStatus.SC_FORBIDDEN));
+        }
+    }
+
+    @Test
+    public void testMigrateRejectsAGeneralAccessLevelThatCanShare() {
+        createSampleResource();
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_withQuery("{\"match_all\": {}}", "sample_full_access")
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_BAD_REQUEST);
+            assertThat(migrateResponse.getBody(), containsString("includes share permission"));
+        }
+    }
+
+    @Test
+    public void testMigrateQueryCanUseAFieldNamedLikeARequestField() {
+        createSampleResource();
+        clearResourceSharingEntries();
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_withQuery("{\"bool\": {\"must_not\": {\"term\": {\"query\": \"x\"}}}}")
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(
+                migrateResponse.bodyAsMap().get("summary"),
+                equalTo("Migration complete. migrated 1; backfilledExisting 0; skippedNoType 0; skippedExisting 0; failed 0")
+            );
+        }
+    }
+
+    @Test
+    public void testMigrateRejectsAGeneralAccessLevelTheTypeDoesNotHave() {
+        createSampleResource();
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_withQuery("{\"match_all\": {}}", "no_such_level")
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_BAD_REQUEST);
+            assertThat(migrateResponse.getBody(), containsString("Invalid access level no_such_level"));
+        }
+    }
+
+    private static JsonNode sharingRecord(TestRestClient client, String resourceId) {
+        TestRestClient.HttpResponse response = client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId);
+        response.assertStatusCode(HttpStatus.SC_OK);
+        return response.bodyAsJsonNode().get("_source");
     }
 
     private String createSampleResourceGroup() {

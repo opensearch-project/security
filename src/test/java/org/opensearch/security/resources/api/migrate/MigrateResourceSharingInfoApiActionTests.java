@@ -9,11 +9,18 @@
 package org.opensearch.security.resources.api.migrate;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Set;
 
 import org.junit.Before;
 import org.junit.Test;
 
+import org.opensearch.action.search.SearchResponse;
+import org.opensearch.common.settings.Settings;
+import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.index.query.QueryBuilder;
+import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.search.SearchModule;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.spi.resources.ResourceProvider;
@@ -28,6 +35,9 @@ import static org.opensearch.security.resources.ResourceProviderFixtures.provide
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link MigrateResourceSharingInfoApiAction#classifyDocType} and
@@ -160,4 +170,86 @@ public class MigrateResourceSharingInfoApiActionTests {
         assertEquals("role_b", backendRoles.get(1).asText());
     }
 
+    @Test
+    public void parseDocumentFilterReadsOneQuery() throws Exception {
+        QueryBuilder query = MigrateResourceSharingInfoApiAction.parseDocumentFilter(
+            xContentRegistry(),
+            "{\"bool\": {\"must_not\": {\"exists\": {\"field\": \"chunk_number\"}}}}"
+        );
+        assertEquals(QueryBuilders.boolQuery().mustNot(QueryBuilders.existsQuery("chunk_number")), query);
+    }
+
+    @Test
+    public void parseDocumentFilterRejectsTwoQueries() {
+        assertThrows(
+            Exception.class,
+            () -> MigrateResourceSharingInfoApiAction.parseDocumentFilter(
+                xContentRegistry(),
+                "{\"match_all\": {}, \"exists\": {\"field\": \"x\"}}"
+            )
+        );
+    }
+
+    @Test
+    public void parseDocumentFilterRejectsAnUnknownQuery() {
+        assertThrows(
+            Exception.class,
+            () -> MigrateResourceSharingInfoApiAction.parseDocumentFilter(xContentRegistry(), "{\"no_such_query\": {}}")
+        );
+    }
+
+    @Test
+    public void parseDocumentFilterAcceptsTheTypesTheMigrationGuideUses() throws Exception {
+        assertEquals(
+            QueryBuilders.termQuery("access", "public"),
+            MigrateResourceSharingInfoApiAction.parseDocumentFilter(xContentRegistry(), "{\"term\": {\"access\": \"public\"}}")
+        );
+        MigrateResourceSharingInfoApiAction.parseDocumentFilter(
+            xContentRegistry(),
+            "{\"constant_score\": {\"filter\": {\"bool\": {\"must\": [{\"ids\": {\"values\": [\"a\"]}},"
+                + " {\"terms\": {\"t\": [\"x\"]}}, {\"match_all\": {}}]}}}}"
+        );
+    }
+
+    @Test
+    public void parseDocumentFilterRejectsATypeThatReadsOtherDocuments() {
+        for (String query : List.of(
+            "{\"terms\": {\"t\": {\"index\": \"other\", \"id\": \"1\", \"path\": \"p\"}}}",
+            "{\"bool\": {\"filter\": {\"terms\": {\"t\": {\"index\": \"other\", \"id\": \"1\", \"path\": \"p\"}}}}}",
+            "{\"wildcard\": {\"name\": \"a*\"}}",
+            "{\"range\": {\"n\": {\"gte\": 1}}}",
+            "{\"bool\": {\"must_not\": {\"prefix\": {\"name\": \"a\"}}}}"
+        )) {
+            IllegalArgumentException e = assertThrows(
+                IllegalArgumentException.class,
+                () -> MigrateResourceSharingInfoApiAction.parseDocumentFilter(xContentRegistry(), query)
+            );
+            assertTrue(query, e.getMessage().contains("is not accepted"));
+        }
+    }
+
+    @Test
+    public void typeOutsideIndexNamesAGeneralAccessTypeOfAnotherIndex() {
+        resourcePluginInfo.setResourceSharingExtensions(Set.of(extension(provider("a", ".a", null), provider("b", ".b", null))));
+        assertEquals("b", MigrateResourceSharingInfoApiAction.typeOutsideIndex(Set.of("b"), resourcePluginInfo, ".a"));
+        assertNull(MigrateResourceSharingInfoApiAction.typeOutsideIndex(Set.of("a"), resourcePluginInfo, ".a"));
+        assertEquals("unknown", MigrateResourceSharingInfoApiAction.typeOutsideIndex(Set.of("unknown"), resourcePluginInfo, ".a"));
+    }
+
+    @Test
+    public void failedShardsStopsAMigrationOnAPartialScrollPage() {
+        SearchResponse complete = mock(SearchResponse.class);
+        SearchResponse partial = mock(SearchResponse.class);
+        when(partial.getFailedShards()).thenReturn(2);
+
+        assertNull(MigrateResourceSharingInfoApiAction.failedShards(complete, ".a"));
+        assertEquals(
+            "Migration stopped: 2 shards failed while reading .a",
+            MigrateResourceSharingInfoApiAction.failedShards(partial, ".a")
+        );
+    }
+
+    private static NamedXContentRegistry xContentRegistry() {
+        return new NamedXContentRegistry(new SearchModule(Settings.EMPTY, Collections.emptyList()).getNamedXContents());
+    }
 }
