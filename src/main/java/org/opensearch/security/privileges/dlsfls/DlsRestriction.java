@@ -12,7 +12,6 @@ package org.opensearch.security.privileges.dlsfls;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.function.Function;
 
 import com.google.common.collect.ImmutableList;
 import org.apache.lucene.search.BooleanClause;
@@ -22,7 +21,6 @@ import org.apache.lucene.search.join.BitSetProducer;
 import org.apache.lucene.search.join.ToChildBlockJoinQuery;
 
 import org.opensearch.common.lucene.search.Queries;
-import org.opensearch.index.query.ParsedQuery;
 import org.opensearch.index.query.QueryShardContext;
 import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.security.queries.QueryBuilderTraverser;
@@ -47,27 +45,17 @@ public class DlsRestriction extends AbstractRuleBasedPrivileges.Rule {
         return this.queries.isEmpty();
     }
 
-    public org.apache.lucene.search.BooleanQuery.Builder toBooleanQueryBuilder(
-        QueryShardContext queryShardContext,
-        Function<Query, Query> queryMapFunction
-    ) {
-        if (this.queries.isEmpty()) {
+    /** Returns the combined DLS query, or null when access is unrestricted. */
+    public BooleanQuery toQuery(QueryShardContext queryShardContext) {
+        if (isUnrestricted()) {
             return null;
         }
 
         boolean hasNestedMapping = queryShardContext.getMapperService().hasNested();
-
-        org.apache.lucene.search.BooleanQuery.Builder dlsQueryBuilder = new org.apache.lucene.search.BooleanQuery.Builder();
-        dlsQueryBuilder.setMinimumNumberShouldMatch(1);
+        BooleanQuery.Builder dlsQueryBuilder = new BooleanQuery.Builder().setMinimumNumberShouldMatch(1);
 
         for (DocumentPrivileges.RenderedDlsQuery query : this.queries) {
-            ParsedQuery parsedQuery = queryShardContext.toQuery(query.getQueryBuilder());
-            org.apache.lucene.search.Query luceneQuery = parsedQuery.query();
-
-            if (queryMapFunction != null) {
-                luceneQuery = queryMapFunction.apply(luceneQuery);
-            }
-
+            Query luceneQuery = queryShardContext.toQuery(query.getQueryBuilder()).query();
             dlsQueryBuilder.add(luceneQuery, BooleanClause.Occur.SHOULD);
 
             if (hasNestedMapping) {
@@ -83,7 +71,7 @@ public class DlsRestriction extends AbstractRuleBasedPrivileges.Rule {
             }
         }
 
-        return dlsQueryBuilder;
+        return dlsQueryBuilder.build();
     }
 
     public boolean containsTermLookupQuery() {
