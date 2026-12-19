@@ -141,6 +141,8 @@ public class DlsFlsFilterLeafReaderTest {
             SEARCH_ACTION
         );
 
+        assertThat("read history wraps the shard reader", wrapsTheLeaf(readHistory), is(true));
+        assertThat(showsSegmentContent(readHistory), is(true));
         assertThat(showsSegmentContent(allowAll), is(true));
         assertThat(showsSegmentContent(in -> readHistory.apply(allowAll.apply(in))), is(true));
         assertThat(showsSegmentContent(in -> readHistory.apply(fls.apply(in))), is(false));
@@ -180,6 +182,16 @@ public class DlsFlsFilterLeafReaderTest {
         ) {
             LeafReader leaf = wrapper.apply(in).leaves().get(0).reader();
             return ContentPreservingWrapper.showsSegmentContent(leaf);
+        }
+    }
+
+    /** Whether a wrapper replaces the leaf of a one-segment shard reader, rather than return the reader as it is. */
+    private static boolean wrapsTheLeaf(CheckedFunction<DirectoryReader, DirectoryReader, IOException> wrapper) throws IOException {
+        try (
+            Directory directory = directory();
+            DirectoryReader in = OpenSearchDirectoryReader.wrap(DirectoryReader.open(directory), new ShardId("idx", "_na_", 0))
+        ) {
+            return wrapper.apply(in).leaves().get(0).reader() != in.leaves().get(0).reader();
         }
     }
 
