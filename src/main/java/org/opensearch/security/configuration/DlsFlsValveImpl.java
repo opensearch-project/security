@@ -58,6 +58,8 @@ import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.ParsedQuery;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.index.query.QueryShardContext;
+import org.opensearch.index.query.Rewriteable;
 import org.opensearch.index.reindex.ReindexAction;
 import org.opensearch.script.mustache.RenderSearchTemplateAction;
 import org.opensearch.search.DocValueFormat;
@@ -553,14 +555,16 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
     /**
      * Declares the DLS restriction as the population for relevance statistics on the shard's searcher. Converting the
-     * marker to a Lucene query makes the declaration.
+     * rewritten marker to a Lucene query makes the declaration.
      */
     private static void declareVisibleSubset(SearchContext searchContext, DlsRestriction dlsRestriction) throws IOException {
         BoolQueryBuilder rules = QueryBuilders.boolQuery().minimumShouldMatch(1);
         for (DocumentPrivileges.RenderedDlsQuery rule : dlsRestriction.getQueries()) {
             rules.should(rule.getQueryBuilder());
         }
-        new VisibleSubsetQueryBuilder(rules).toQuery(searchContext.getQueryShardContext());
+        QueryShardContext queryShardContext = searchContext.getQueryShardContext();
+        // Rewrite as QueryShardContext.toQuery does: a terms query with no values, for example, has no Lucene form.
+        Rewriteable.rewrite(new VisibleSubsetQueryBuilder(rules), queryShardContext, true).toQuery(queryShardContext);
     }
 
     @Override

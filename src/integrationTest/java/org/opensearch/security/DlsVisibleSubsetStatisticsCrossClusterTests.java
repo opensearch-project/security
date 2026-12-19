@@ -60,6 +60,15 @@ public class DlsVisibleSubsetStatisticsCrossClusterTests {
         READ_CARDIOLOGY
     );
 
+    /** Holds a rule that matches nothing and that has a Lucene form only after a rewrite, next to the cardiology rule. */
+    private static final TestSecurityConfig.User EMPTY_TERMS_READER = new TestSecurityConfig.User("empty_terms_reader").roles(
+        READ_CARDIOLOGY,
+        new TestSecurityConfig.Role("read_no_dept").clusterPermissions("cluster_composite_ops_ro")
+            .indexPermissions("read", "indices:admin/shards/search_shards")
+            .dls("{\"terms\":{\"dept\":[]}}")
+            .on("dls_stats*")
+    );
+
     private static final TestCertificates CERTIFICATES = new TestCertificates();
 
     @ClassRule
@@ -68,7 +77,7 @@ public class DlsVisibleSubsetStatisticsCrossClusterTests {
         .anonymousAuth(false)
         .clusterName(REMOTE)
         .authc(AUTHC_HTTPBASIC_INTERNAL)
-        .users(ADMIN, CARDIOLOGY_READER)
+        .users(ADMIN, CARDIOLOGY_READER, EMPTY_TERMS_READER)
         .build();
 
     @ClassRule
@@ -78,7 +87,7 @@ public class DlsVisibleSubsetStatisticsCrossClusterTests {
         .clusterName("dlsStatsLocal")
         .remote(REMOTE, remoteCluster)
         .authc(AUTHC_HTTPBASIC_INTERNAL)
-        .users(ADMIN, CARDIOLOGY_READER)
+        .users(ADMIN, CARDIOLOGY_READER, EMPTY_TERMS_READER)
         .build();
 
     @BeforeClass
@@ -126,6 +135,14 @@ public class DlsVisibleSubsetStatisticsCrossClusterTests {
                 closeTo(physicalScore(INDEX_PHYSICAL, term, false), 0.0001)
             );
         }
+    }
+
+    @Test
+    public void remoteShardDeclaresARuleThatHasALuceneFormOnlyAfterARewrite() {
+        assertThat(
+            remoteSampleScore(EMPTY_TERMS_READER, INDEX, HIDDEN_TERM, false, false),
+            closeTo(physicalScore(INDEX_PHYSICAL, HIDDEN_TERM, false), 0.0001)
+        );
     }
 
     @Test
