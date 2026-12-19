@@ -38,7 +38,8 @@ public enum AuditCategory {
     TRANSPORT_AUDIT,
     RESOURCE_ACCESS_GRANTED,
     RESOURCE_ACCESS_DENIED,
-    RESOURCE_SHARING_CHANGED;
+    RESOURCE_SHARING_CHANGED,
+    QUERY_COMPLETED;
 
     /**
      * Categories that require an authentication/authorization layer to produce events.

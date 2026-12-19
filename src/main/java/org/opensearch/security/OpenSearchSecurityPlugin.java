@@ -188,6 +188,7 @@ import org.opensearch.security.dlic.rest.validation.PasswordValidator;
 import org.opensearch.security.dlic.rest.validation.RolePermissionValidator;
 import org.opensearch.security.filter.AuditActionFilter;
 import org.opensearch.security.filter.AuditTransportInterceptor;
+import org.opensearch.security.filter.QueryCompletedAuditFilter;
 import org.opensearch.security.filter.SecurityFilter;
 import org.opensearch.security.filter.SecurityRestFilter;
 import org.opensearch.security.hasher.PasswordHasher;
@@ -1291,9 +1292,13 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
     @Override
     public List<ActionFilter> getActionFilters() {
-        List<ActionFilter> filters = new ArrayList<>(1);
+        List<ActionFilter> filters = new ArrayList<>(2);
         if (!client && !disabled && !sslConfig.isSslOnlyMode()) {
             filters.add(Objects.requireNonNull(sf));
+
+            if (auditLog instanceof AuditLogImpl) {
+                filters.add(new QueryCompletedAuditFilter((AuditLogImpl) auditLog, cs, threadPool));
+            }
 
             // !(auditLog instanceof NullAuditLog) prevents registering AuditActionFilter when there's no real sink to send events to. No
             // point intercepting every request just to discard the message.
