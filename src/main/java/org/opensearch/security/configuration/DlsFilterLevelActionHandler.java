@@ -313,7 +313,10 @@ public class DlsFilterLevelActionHandler {
         }
 
         BoolQueryBuilder dlsQuery = filter.query();
+        // A search that a remote cluster runs for another cluster's coordinator keeps whole-shard statistics, as do the
+        // coordinator's own shards.
         if (visibleSubsetStatistics
+            && localClusterAlias == null
             && !isHybridQuery(query)
             && resolved instanceof ResolvedIndices resolvedIndices
             && !hasFilteredStatsAlias(resolvedIndices.local().namesOfIndices(clusterService.state()), clusterService.state().metadata())) {

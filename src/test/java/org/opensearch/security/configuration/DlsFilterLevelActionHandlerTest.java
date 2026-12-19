@@ -1514,6 +1514,12 @@ public class DlsFilterLevelActionHandlerTest {
     }
 
     @Test
+    public void addsNoVisibleSubsetToASearchThatARemoteClusterRuns() {
+        QueryBuilder query = searchedQuery(QueryBuilders.matchQuery("body", "blue"), null, true, "remote");
+        assertThat(QueryBuilderTraverser.exists(query, q -> q instanceof VisibleSubsetQueryBuilder), is(false));
+    }
+
+    @Test
     public void addsNoVisibleSubsetToAHybridQuery() {
         QueryBuilder hybrid = mock(QueryBuilder.class);
         stubHybridQuery(hybrid, QueryBuilders.matchQuery("body", "blue"));
@@ -1526,6 +1532,16 @@ public class DlsFilterLevelActionHandlerTest {
      * the query the handler dispatches.
      */
     private static QueryBuilder searchedQuery(QueryBuilder query, AliasMetadata alias, boolean visibleSubsetStatistics) {
+        return searchedQuery(query, alias, visibleSubsetStatistics, null);
+    }
+
+    /** As {@link #searchedQuery(QueryBuilder, AliasMetadata, boolean)}, for a search that a remote cluster runs. */
+    private static QueryBuilder searchedQuery(
+        QueryBuilder query,
+        AliasMetadata alias,
+        boolean visibleSubsetStatistics,
+        String localClusterAlias
+    ) {
         IndexMetadata index = IndexMetadata.builder("index")
             .settings(Settings.builder().put(IndexMetadata.SETTING_VERSION_CREATED, Version.CURRENT))
             .numberOfShards(1)
@@ -1542,7 +1558,8 @@ public class DlsFilterLevelActionHandlerTest {
         }
         ClusterService clusterService = mock(ClusterService.class);
         when(clusterService.state()).thenReturn(state);
-        SearchRequest request = new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(query));
+        SearchRequest request = spy(new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(query)));
+        doReturn(localClusterAlias).when(request).getLocalClusterAlias();
         DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
         when(rule.getQueryBuilder()).thenReturn(QueryBuilders.termQuery("tenant", "allowed"));
         PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
