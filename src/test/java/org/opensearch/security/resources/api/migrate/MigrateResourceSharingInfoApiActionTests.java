@@ -325,7 +325,7 @@ public class MigrateResourceSharingInfoApiActionTests {
     }
 
     @Test
-    public void inheritFromNeedsAProtectedTypeAndAnIdPath() throws Exception {
+    public void inheritFromNeedsARegisteredTypeAndAnIdPath() throws Exception {
         resourcePluginInfo.setResourceSharingExtensions(
             Set.of(extension(provider("group", ".groups", null), provider("unprotected", ".unprotected", null)))
         );
@@ -333,6 +333,14 @@ public class MigrateResourceSharingInfoApiActionTests {
         ObjectMapper mapper = new ObjectMapper();
 
         assertNull(MigrateResourceSharingInfoApiAction.InheritFrom.parse(null, resourcePluginInfo));
+        // A registered type can be the source before it is protected
+        assertEquals(
+            "unprotected",
+            MigrateResourceSharingInfoApiAction.InheritFrom.parse(
+                mapper.readTree("{\"resource_type\":\"unprotected\",\"id_path\":\"/x\"}"),
+                resourcePluginInfo
+            ).resourceType()
+        );
         assertEquals(
             new MigrateResourceSharingInfoApiAction.InheritFrom("group", "/group_id", Map.of("a", "b")),
             MigrateResourceSharingInfoApiAction.InheritFrom.parse(
@@ -349,7 +357,6 @@ public class MigrateResourceSharingInfoApiActionTests {
         );
         for (String invalid : List.of(
             "{\"resource_type\":\"other\",\"id_path\":\"/x\"}",
-            "{\"resource_type\":\"unprotected\",\"id_path\":\"/x\"}",
             "{\"resource_type\":\"group\",\"id_path\":\"/x\",\"access_level\":{}}",
             "{\"resource_type\":\"group\",\"id_path\":\"/x\",\"access_levels\":\"x\"}",
             "{\"resource_type\":\"group\",\"id_path\":\"/x\",\"access_levels\":{\"a\":{\"b\":1}}}"

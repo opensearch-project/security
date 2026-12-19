@@ -976,8 +976,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             if (resourceType.isEmpty() || idPath.isEmpty()) {
                 throw new IllegalArgumentException("inherit_from needs resource_type and id_path");
             }
-            if (!resourcePluginInfo.isProtectedType(resourceType)) {
-                throw new IllegalArgumentException("inherit_from: resource type [" + resourceType + "] is not a protected type");
+            // Not only protected types: a source type is migrated before protection starts, so its resources have records first
+            if (resourcePluginInfo.indexByType(resourceType) == null) {
+                throw new IllegalArgumentException("inherit_from: resource type [" + resourceType + "] is not registered");
             }
             node.properties().forEach(field -> {
                 if (!Set.of("resource_type", "id_path", "access_levels").contains(field.getKey())) {
