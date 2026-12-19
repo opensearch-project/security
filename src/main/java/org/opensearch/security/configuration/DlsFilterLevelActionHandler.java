@@ -62,6 +62,7 @@ import org.opensearch.script.mustache.MultiSearchTemplateAction;
 import org.opensearch.script.mustache.SearchTemplateAction;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.internal.VisibleSubsetQueryBuilder;
 import org.opensearch.security.privileges.DocumentAllowList;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
@@ -91,6 +92,38 @@ public class DlsFilterLevelActionHandler {
         IndicesService indicesService,
         ThreadContext threadContext,
         boolean applyDlsFilterToHybridQuery
+    ) {
+        return handle(
+            context,
+            dlsRestrictionMap,
+            listener,
+            nodeClient,
+            clusterService,
+            indicesService,
+            threadContext,
+            applyDlsFilterToHybridQuery,
+            false
+        );
+    }
+
+    /**
+     * As {@link #handle(PrivilegesEvaluationContext, IndexToRuleMap, ActionListener, Client, ClusterService, IndicesService,
+     * ThreadContext, boolean)}, and when {@code visibleSubsetStatistics} is true, also declares the DLS query of a search as
+     * the population for its relevance statistics.
+     *
+     * @param visibleSubsetStatistics whether to wrap the DLS query of a search in a {@link VisibleSubsetQueryBuilder}
+     * @return false when the request was dispatched again or failed
+     */
+    static boolean handle(
+        PrivilegesEvaluationContext context,
+        IndexToRuleMap<DlsRestriction> dlsRestrictionMap,
+        ActionListener<?> listener,
+        Client nodeClient,
+        ClusterService clusterService,
+        IndicesService indicesService,
+        ThreadContext threadContext,
+        boolean applyDlsFilterToHybridQuery,
+        boolean visibleSubsetStatistics
     ) {
 
         if (threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null
@@ -129,7 +162,8 @@ public class DlsFilterLevelActionHandler {
             clusterService,
             indicesService,
             threadContext,
-            applyDlsFilterToHybridQuery
+            applyDlsFilterToHybridQuery,
+            visibleSubsetStatistics
         ).handle();
     }
 
@@ -144,6 +178,7 @@ public class DlsFilterLevelActionHandler {
     private final IndicesService indicesService;
     private final ThreadContext threadContext;
     private final boolean applyDlsFilterToHybridQuery;
+    private final boolean visibleSubsetStatistics;
     private BoolQueryBuilder filterLevelQueryBuilder;
     private DocumentAllowList documentAllowlist;
 
@@ -155,7 +190,8 @@ public class DlsFilterLevelActionHandler {
         ClusterService clusterService,
         IndicesService indicesService,
         ThreadContext threadContext,
-        boolean applyDlsFilterToHybridQuery
+        boolean applyDlsFilterToHybridQuery,
+        boolean visibleSubsetStatistics
     ) {
         this.action = context.getAction();
         this.request = context.getRequest();
@@ -167,6 +203,7 @@ public class DlsFilterLevelActionHandler {
         this.indicesService = indicesService;
         this.threadContext = threadContext;
         this.applyDlsFilterToHybridQuery = applyDlsFilterToHybridQuery;
+        this.visibleSubsetStatistics = visibleSubsetStatistics;
 
         this.requiresIndexScoping = resolved instanceof ResolvedIndices resolvedIndices
             ? resolvedIndices.local().names().size() != 1
@@ -257,7 +294,16 @@ public class DlsFilterLevelActionHandler {
             }
         }
 
-        if (!tryApplyFilterLevelDls(searchSource, filterLevelQueryBuilder, applyDlsFilterToHybridQuery, listener)) {
+        BoolQueryBuilder dlsQuery = filterLevelQueryBuilder;
+        if (visibleSubsetStatistics) {
+            // Only the DLS query goes in the marker. As a FILTER clause it also stops adding to the score.
+            dlsQuery = QueryBuilders.boolQuery().filter(new VisibleSubsetQueryBuilder(filterLevelQueryBuilder));
+            if (query == null) {
+                searchSource.query(QueryBuilders.matchAllQuery());
+            }
+        }
+
+        if (!tryApplyFilterLevelDls(searchSource, dlsQuery, applyDlsFilterToHybridQuery, listener)) {
             return false;
         }
 
@@ -802,14 +848,73 @@ public class DlsFilterLevelActionHandler {
     }
 
     private boolean modifyQuery(String localClusterAlias) throws IOException {
-        Map<String, DlsRestriction> filterLevelQueries = dlsRestrictionMap.getIndexMap();
-
-        BoolQueryBuilder dlsQueryBuilder = QueryBuilders.boolQuery().minimumShouldMatch(1);
         DocumentAllowList documentAllowlist = new DocumentAllowList();
+        BoolQueryBuilder dlsQueryBuilder = dlsQuery(
+            dlsRestrictionMap.getIndexMap(),
+            resolved.local().names(clusterService.state()),
+            localClusterAlias,
+            requiresIndexScoping,
+            documentAllowlist
+        );
+
+        if (dlsQueryBuilder == null) {
+            // Return false to indicate that no query manipulation is necessary
+            return false;
+        } else {
+            this.filterLevelQueryBuilder = dlsQueryBuilder;
+            this.documentAllowlist = documentAllowlist;
+            return true;
+        }
+    }
+
+    /**
+     * Adds the DLS query of the searched indices to a search as a {@link VisibleSubsetQueryBuilder} filter, so relevance
+     * statistics, also those of the dfs phase, cover only the documents DLS admits. Reader-level DLS still restricts the
+     * documents on each shard.
+     *
+     * @param searchRequest the search to change
+     * @param dlsRestrictionMap the DLS restriction of each index in {@code indices}
+     * @param indices the concrete local indices of the search
+     * @return whether the search was changed
+     */
+    static boolean addVisibleSubset(SearchRequest searchRequest, IndexToRuleMap<DlsRestriction> dlsRestrictionMap, Set<String> indices) {
+        BoolQueryBuilder dlsQuery = dlsQuery(
+            dlsRestrictionMap.getIndexMap(),
+            indices,
+            LOCAL_CLUSTER_ALIAS_GETTER.apply(searchRequest),
+            indices.size() != 1,
+            new DocumentAllowList()
+        );
+        if (dlsQuery == null) {
+            return false;
+        }
+        SearchSourceBuilder searchSource = getOrCreateSearchSource(searchRequest);
+        QueryBuilder query = searchSource.query();
+        searchSource.query(
+            QueryBuilders.boolQuery()
+                .must(query == null ? QueryBuilders.matchAllQuery() : query)
+                .filter(new VisibleSubsetQueryBuilder(dlsQuery))
+        );
+        return true;
+    }
+
+    /**
+     * Builds the DLS query of a request over {@code indices}. With {@code requiresIndexScoping}, each rule applies only to
+     * its own index and an index without rules matches all its documents.
+     *
+     * @param documentAllowlist receives the lookup documents that terms lookup rules read
+     * @return the query, or null when no index has a DLS rule
+     */
+    private static BoolQueryBuilder dlsQuery(
+        Map<String, DlsRestriction> filterLevelQueries,
+        Set<String> indices,
+        String localClusterAlias,
+        boolean requiresIndexScoping,
+        DocumentAllowList documentAllowlist
+    ) {
+        BoolQueryBuilder dlsQueryBuilder = QueryBuilders.boolQuery().minimumShouldMatch(1);
 
         int queryCount = 0;
-
-        Set<String> indices = resolved.local().names(clusterService.state());
 
         for (String index : indices) {
             String prefixedIndex;
@@ -865,14 +970,7 @@ public class DlsFilterLevelActionHandler {
 
         }
 
-        if (queryCount == 0) {
-            // Return false to indicate that no query manipulation is necessary
-            return false;
-        } else {
-            this.filterLevelQueryBuilder = dlsQueryBuilder;
-            this.documentAllowlist = documentAllowlist;
-            return true;
-        }
+        return queryCount == 0 ? null : dlsQueryBuilder;
     }
 
 }

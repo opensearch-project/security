@@ -50,6 +50,7 @@ public class DlsVisibleSubsetStatisticsTests {
     private static final String INDEX_DFS = "dls_stats_dfs";
     private static final String INDEX_ROLES = "dls_stats_roles";
     private static final String LOOKUP_INDEX = "dls_stats_lookup";
+    private static final String ALIAS = "dls_stats_alias";
     private static final String HIDDEN_TERM = "infarction";
     private static final String SAMPLE_ONLY_TERM = "zzqxkjpwvbm";
 
@@ -68,7 +69,16 @@ public class DlsVisibleSubsetStatisticsTests {
         new TestSecurityConfig.Role("read_cardiology_by_lookup").clusterPermissions("cluster_composite_ops_ro")
             .indexPermissions("read")
             .dls(QueryBuilders.termsLookupQuery("dept", new TermsLookup(LOOKUP_INDEX, "allowed", "depts")))
-            .on(INDEX)
+            .on(INDEX, INDEX_DFS)
+    );
+
+    /** Reads cardiology in {@link #INDEX} and every document in {@link #INDEX_DFS}. */
+    static final TestSecurityConfig.User ALIAS_READER = new TestSecurityConfig.User("alias_reader").roles(
+        new TestSecurityConfig.Role("read_cardiology_in_index").clusterPermissions("cluster_composite_ops_ro")
+            .indexPermissions("read")
+            .dls("{\"term\":{\"dept\":\"cardiology\"}}")
+            .on(INDEX),
+        new TestSecurityConfig.Role("read_dfs_index").clusterPermissions("cluster_composite_ops_ro").indexPermissions("read").on(INDEX_DFS)
     );
 
     /** Reads cardiology only. */
@@ -85,7 +95,7 @@ public class DlsVisibleSubsetStatisticsTests {
         .anonymousAuth(false)
         .nodeSettings(Map.of("plugins.security.restapi.roles_enabled", "[\"" + ALL_ACCESS.getName() + "\"]"))
         .authc(AUTHC_HTTPBASIC_INTERNAL)
-        .users(ADMIN, CARDIOLOGY_READER, TWO_ROLE_READER, LOOKUP_READER)
+        .users(ADMIN, CARDIOLOGY_READER, TWO_ROLE_READER, LOOKUP_READER, ALIAS_READER)
         .build();
 
     @BeforeClass
@@ -107,6 +117,7 @@ public class DlsVisibleSubsetStatisticsTests {
                 .setSource("dept", "cardiology", "region", "y", "content", "twin note")
                 .setRefreshPolicy(IMMEDIATE)
                 .get();
+            client.admin().indices().prepareAliases().addAlias(new String[] { INDEX, INDEX_DFS }, ALIAS).get();
         }
     }
 
@@ -148,14 +159,45 @@ public class DlsVisibleSubsetStatisticsTests {
     }
 
     @Test
-    public void settingOnDropsRelevanceWhereTheRestrictionCannotBeHandedToCore() {
-        assertThat(
-            "control: today a terms-lookup rule scores with real BM25",
-            sampleScore(LOOKUP_READER, INDEX, HIDDEN_TERM, false),
-            not(closeTo(1.0, 0.0001))
-        );
+    public void settingOnScopesStatisticsForFilterLevelDls() {
+        for (boolean dfs : new boolean[] { false, true }) {
+            String index = dfs ? INDEX_DFS : INDEX;
+            assertThat(
+                "control: without the setting, filter-level DLS scores with whole-shard statistics",
+                sampleScore(LOOKUP_READER, index, HIDDEN_TERM, dfs),
+                not(closeTo(sampleScore(LOOKUP_READER, index, SAMPLE_ONLY_TERM, dfs), 0.0001))
+            );
+        }
         setVisibleSubsetStatistics(true);
-        assertThat(sampleScore(LOOKUP_READER, INDEX, HIDDEN_TERM, false), closeTo(1.0, 0.0001));
+        for (boolean dfs : new boolean[] { false, true }) {
+            String index = dfs ? INDEX_DFS : INDEX;
+            double score = sampleScore(LOOKUP_READER, index, HIDDEN_TERM, dfs);
+            assertThat("expected BM25, not a constant-score fallback", score, not(closeTo(1.0, 0.0001)));
+            assertThat(score, closeTo(sampleScore(LOOKUP_READER, index, SAMPLE_ONLY_TERM, dfs), 0.0001));
+        }
+    }
+
+    @Test
+    public void settingOnScopesStatisticsWhenSearchingSeveralIndices() {
+        setVisibleSubsetStatistics(true);
+        String indices = INDEX + "," + INDEX_ROLES;
+        assertThat(bm25SampleScore(indices, HIDDEN_TERM, false), closeTo(bm25SampleScore(indices, SAMPLE_ONLY_TERM, false), 0.0001));
+    }
+
+    @Test
+    public void settingOnKeepsTheDocumentsOfAnAliasOverIndicesWithDifferentRules() {
+        // 21 cardiology documents in INDEX and all 221 documents in INDEX_DFS.
+        assertThat(aliasHits(), equalTo("242"));
+        setVisibleSubsetStatistics(true);
+        assertThat(aliasHits(), equalTo("242"));
+    }
+
+    private static String aliasHits() {
+        try (TestRestClient client = cluster.getRestClient(ALIAS_READER)) {
+            TestRestClient.HttpResponse response = client.postJson(ALIAS + "/_search", "{\"query\":{\"match_all\":{}}}");
+            response.assertStatusCode(200);
+            return response.getTextFromJsonBody("/hits/total/value");
+        }
     }
 
     /** Score of the single readable sample that holds {@code term}, searching as {@code user}. */
