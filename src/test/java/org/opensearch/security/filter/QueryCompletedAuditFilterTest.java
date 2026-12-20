@@ -9,6 +9,7 @@ package org.opensearch.security.filter;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Test;
@@ -45,6 +46,7 @@ import org.opensearch.wlm.WorkloadGroupTask;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -105,6 +107,7 @@ public class QueryCompletedAuditFilterTest {
         final AtomicReference<AuditMessage> captured = new AtomicReference<>();
 
         Fixture(boolean auditEnabled) {
+            when(auditLog.isQueryCompletedAuditEnabled(any(), any())).thenReturn(auditEnabled);
             when(auditLog.isQueryCompletedAuditEnabled(any(), any(), any(), any())).thenReturn(auditEnabled);
             doAnswer(inv -> {
                 captured.set(inv.getArgument(0));
@@ -514,6 +517,59 @@ public class QueryCompletedAuditFilterTest {
     @Test
     public void resourceTrackingOff_omitsTaskResourceStats() {
         AuditMessage r = run(new Fixture(true), new TestPplTask(false, 0L, 0L), true, null, 200, null);
+        assertNull(taskStats(r));
+    }
+
+    /** Counts its reflected-accessor calls so a test can prove reflection was skipped. */
+    static final class CountingPplRequest extends ActionRequest {
+        final AtomicInteger getRequestCalls = new AtomicInteger();
+        final AtomicInteger getPathCalls = new AtomicInteger();
+
+        public String getRequest() {
+            getRequestCalls.incrementAndGet();
+            return "source=t | head 1";
+        }
+
+        public String getPath() {
+            getPathCalls.incrementAndGet();
+            return "/_plugins/_ppl";
+        }
+
+        @Override
+        public ActionRequestValidationException validate() {
+            return null;
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void categoryOff_proceedsWithOriginalListenerAndSkipsReflection() {
+        Fixture f = new Fixture(false);
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(f.tc);
+        QueryCompletedAuditFilter filter = new QueryCompletedAuditFilter(f.auditLog, mockClusterService(), threadPool);
+
+        ActionListener<ActionResponse> downstream = mock(ActionListener.class);
+        AtomicReference<ActionListener<ActionResponse>> proceeded = new AtomicReference<>();
+        ActionFilterChain<CountingPplRequest, ActionResponse> chain = mock(ActionFilterChain.class);
+        doAnswer(inv -> {
+            proceeded.set(inv.getArgument(3));
+            return null;
+        }).when(chain).proceed(any(), any(), any(), any());
+
+        CountingPplRequest request = new CountingPplRequest();
+        filter.apply(mock(Task.class), QueryCompletedAuditFilter.PPL_ACTION, request, null, downstream, chain);
+
+        assertSame(downstream, proceeded.get());
+        assertEquals(0, request.getRequestCalls.get());
+        assertEquals(0, request.getPathCalls.get());
+        verify(f.auditLog, never()).logQueryCompleted(any());
+    }
+
+    @Test
+    public void success_withNullTask_writesRecordWithoutTaskStats() {
+        AuditMessage r = run(new Fixture(true), null, true, null, 200, null);
+        assertNotNull(r);
         assertNull(taskStats(r));
     }
 }

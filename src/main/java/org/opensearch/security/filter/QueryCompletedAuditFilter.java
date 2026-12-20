@@ -94,10 +94,16 @@ public class QueryCompletedAuditFilter implements ActionFilter {
             return;
         }
 
-        final long startNanos = System.nanoTime();
         final ThreadContext tc = threadPool.getThreadContext();
         final User user = tc.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
         final String userName = user == null ? null : user.getName();
+        // Cheap enable check before reflection and wrapping; ignore_requests (needs the path) is re-checked at record time.
+        if (!auditLog.isQueryCompletedAuditEnabled(userName, Origin.REST)) {
+            chain.proceed(task, action, request, listener);
+            return;
+        }
+
+        final long startNanos = System.nanoTime();
         final String workloadGroupId = tc.getHeader(WorkloadGroupTask.WORKLOAD_GROUP_ID_HEADER);
         final String queryText = reflectString(request, PPL_REQUEST_QUERY_ACCESSOR);
         final String path = reflectString(request, PPL_REQUEST_PATH_ACCESSOR);
@@ -179,7 +185,7 @@ public class QueryCompletedAuditFilter implements ActionFilter {
     // later, so a lookahead scope's usage can land after this. A non-empty resourceStats map means tracking
     // was active for the task, so the field is omitted (never zero-filled) when tracking is off.
     private void addTaskResourceStats(AuditMessage msg, Task task) {
-        if (task.supportsResourceTracking() && !task.getResourceStats().isEmpty()) {
+        if (task != null && task.supportsResourceTracking() && !task.getResourceStats().isEmpty()) {
             TaskResourceUsage usage = task.getTotalResourceStats();
             msg.addTaskResourceStats(usage.getCpuTimeInNanos(), usage.getMemoryInBytes());
         }

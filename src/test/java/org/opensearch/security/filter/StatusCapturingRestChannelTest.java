@@ -153,4 +153,20 @@ public class StatusCapturingRestChannelTest {
         assertNull(tc.getTransient(ROW_T));
         assertNull(tc.getTransient(COL_T));
     }
+
+    @Test
+    public void captureThrows_responseStillDelivered() {
+        // Force the capture path to throw; the delegate must still send (finally).
+        ThreadContext tc = new ThreadContext(Settings.EMPTY);
+        RestChannel delegate = mock(RestChannel.class);
+        RestResponse response = mock(RestResponse.class);
+        when(response.status()).thenThrow(new RuntimeException("capture boom"));
+        try {
+            StatusCapturingRestChannel.wrap(delegate, tc).sendResponse(response);
+        } catch (RuntimeException afterDelivery) {
+            // The finally delivers first; a capture throw propagating afterwards is acceptable.
+        }
+
+        verify(delegate).sendResponse(response);
+    }
 }

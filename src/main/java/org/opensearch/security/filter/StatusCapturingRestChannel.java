@@ -54,16 +54,20 @@ public final class StatusCapturingRestChannel implements RestChannel {
 
     @Override
     public void sendResponse(RestResponse response) {
-        if (response != null && threadContext.getTransient(QueryCompletedAuditFilter.RESPONSE_STATUS_TRANSIENT) == null) {
-            RestStatus status = response.status();
-            if (status != null) {
-                threadContext.putTransient(QueryCompletedAuditFilter.RESPONSE_STATUS_TRANSIENT, status.getStatus());
-                // Read the counts before delegating: the body bytes are held by the response here, so
-                // this never reads buffers a later send might release.
-                captureResultSet(status, response);
+        // Capture must never stop the client response, so the delegate send is in a finally.
+        try {
+            if (response != null && threadContext.getTransient(QueryCompletedAuditFilter.RESPONSE_STATUS_TRANSIENT) == null) {
+                RestStatus status = response.status();
+                if (status != null) {
+                    threadContext.putTransient(QueryCompletedAuditFilter.RESPONSE_STATUS_TRANSIENT, status.getStatus());
+                    // Read the counts before delegating: the body bytes are held by the response here, so
+                    // this never reads buffers a later send might release.
+                    captureResultSet(status, response);
+                }
             }
+        } finally {
+            delegate.sendResponse(response);
         }
-        delegate.sendResponse(response);
     }
 
     private void captureResultSet(RestStatus status, RestResponse response) {
