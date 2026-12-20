@@ -144,6 +144,7 @@ public final class AuditMessage {
     public static final String REQUEST_FAILURE_DETAILS = "audit_request_failure_details";
     public static final String QUERY_WLM = "audit_wlm";
     public static final String RESULT_SET = "audit_result_set";
+    public static final String TASK_RESOURCE_STATS = "audit_task_resource_stats";
 
     public static final String COMPLIANCE_OPERATION = "audit_compliance_operation";
     public static final String COMPLIANCE_DOC_VERSION = "audit_compliance_doc_version";
@@ -574,6 +575,14 @@ public final class AuditMessage {
         resultSet.put("row_count", rowCount);
         resultSet.put("column_count", columnCount);
         auditInfo.put(RESULT_SET, resultSet);
+    }
+
+    // Field names match core's TaskResourceUsage (cpu_time_in_nanos / memory_in_bytes).
+    public void addTaskResourceStats(long cpuTimeInNanos, long memoryInBytes) {
+        Map<String, Object> stats = new HashMap<>(2);
+        stats.put("cpu_time_in_nanos", cpuTimeInNanos);
+        stats.put("memory_in_bytes", memoryInBytes);
+        auditInfo.put(TASK_RESOURCE_STATS, stats);
     }
 
     void addRestRequestInfo(final SecurityRequest request, final AuditConfig.Filter filter) {

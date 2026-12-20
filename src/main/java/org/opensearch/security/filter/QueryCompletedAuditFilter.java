@@ -25,6 +25,7 @@ import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.action.ActionResponse;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.tasks.TaskCancelledException;
+import org.opensearch.core.tasks.resourcetracker.TaskResourceUsage;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.auditlog.AuditLog.Origin;
 import org.opensearch.security.auditlog.impl.AuditCategory;
@@ -160,6 +161,7 @@ public class QueryCompletedAuditFilter implements ActionFilter {
                 msg.addQueryFailureDetails(c.type, c.source, c.message);
             }
             addWlm(msg, workloadGroupId);
+            addTaskResourceStats(msg, task);
             auditLog.logQueryCompleted(msg);
         } catch (Exception recordingError) {
             // An audit-write failure must never affect the user's response.
@@ -170,6 +172,16 @@ public class QueryCompletedAuditFilter implements ActionFilter {
     private void addWlm(AuditMessage msg, String workloadGroupId) {
         if (workloadGroupId != null) {
             msg.addQueryWlm(workloadGroupId, null, null, null, null, null);
+        }
+    }
+
+    // Read after unregister: final for the task's own thread, though a worker thread may close its scope
+    // later, so a lookahead scope's usage can land after this. A non-empty resourceStats map means tracking
+    // was active for the task, so the field is omitted (never zero-filled) when tracking is off.
+    private void addTaskResourceStats(AuditMessage msg, Task task) {
+        if (task.supportsResourceTracking() && !task.getResourceStats().isEmpty()) {
+            TaskResourceUsage usage = task.getTotalResourceStats();
+            msg.addTaskResourceStats(usage.getCpuTimeInNanos(), usage.getMemoryInBytes());
         }
     }
 

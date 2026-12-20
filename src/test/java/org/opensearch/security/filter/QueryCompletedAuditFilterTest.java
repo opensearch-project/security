@@ -26,6 +26,9 @@ import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.action.ActionResponse;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
 import org.opensearch.core.tasks.TaskCancelledException;
+import org.opensearch.core.tasks.TaskId;
+import org.opensearch.core.tasks.resourcetracker.TaskResourceUsage;
+import org.opensearch.core.tasks.resourcetracker.ThreadResourceInfo;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.auditlog.AuditTestUtils;
 import org.opensearch.security.auditlog.impl.AuditLogImpl;
@@ -446,5 +449,71 @@ public class QueryCompletedAuditFilterTest {
     public void successWithoutResultTransients_omitsAuditResultSet() {
         AuditMessage r = run(new Fixture(true), mock(Task.class), true, null, 200, null);
         assertNull(resultSet(r));
+    }
+
+    // A non-empty resourceStats map models resource tracking being active for the task.
+    static final class TestPplTask extends CancellableTask {
+        private final boolean tracking;
+        private final long cpu;
+        private final long mem;
+
+        TestPplTask(boolean tracking, long cpu, long mem) {
+            super(1, "transport", QueryCompletedAuditFilter.PPL_ACTION, "PPL", TaskId.EMPTY_TASK_ID, Map.of());
+            this.tracking = tracking;
+            this.cpu = cpu;
+            this.mem = mem;
+        }
+
+        @Override
+        public boolean supportsResourceTracking() {
+            return true;
+        }
+
+        @Override
+        public Map<Long, List<ThreadResourceInfo>> getResourceStats() {
+            return tracking ? Map.of(1L, List.<ThreadResourceInfo>of()) : Map.of();
+        }
+
+        @Override
+        public TaskResourceUsage getTotalResourceStats() {
+            return new TaskResourceUsage(cpu, mem);
+        }
+
+        @Override
+        public boolean shouldCancelChildrenOnCancellation() {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> taskStats(AuditMessage m) {
+        return (Map<String, Object>) m.getAsMap().get("audit_task_resource_stats");
+    }
+
+    @Test
+    public void success_withResourceTracking_recordsTaskResourceStats() {
+        AuditMessage r = run(new Fixture(true), new TestPplTask(true, 1234567L, 89012L), true, null, 200, null);
+        assertEquals(Long.valueOf(1234567L), taskStats(r).get("cpu_time_in_nanos"));
+        assertEquals(Long.valueOf(89012L), taskStats(r).get("memory_in_bytes"));
+    }
+
+    @Test
+    public void failure_withResourceTracking_recordsTaskResourceStats() {
+        AuditMessage r = run(
+            new Fixture(true),
+            new TestPplTask(true, 42L, 99L),
+            false,
+            new WrappedQueryException(new IllegalArgumentException("boom")),
+            500,
+            null
+        );
+        assertEquals(Long.valueOf(42L), taskStats(r).get("cpu_time_in_nanos"));
+        assertEquals(Long.valueOf(99L), taskStats(r).get("memory_in_bytes"));
+    }
+
+    @Test
+    public void resourceTrackingOff_omitsTaskResourceStats() {
+        AuditMessage r = run(new Fixture(true), new TestPplTask(false, 0L, 0L), true, null, 200, null);
+        assertNull(taskStats(r));
     }
 }
