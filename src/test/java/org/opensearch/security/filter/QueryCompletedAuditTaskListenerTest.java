@@ -148,6 +148,7 @@ public class QueryCompletedAuditTaskListenerTest {
         final AtomicReference<AuditMessage> captured = new AtomicReference<>();
 
         Fixture(boolean auditEnabled) {
+            when(auditLog.isQueryCompletedAuditEnabled(any(), any())).thenReturn(auditEnabled);
             when(auditLog.isQueryCompletedAuditEnabled(any(), any(), any(), any())).thenReturn(auditEnabled);
             doAnswer(inv -> {
                 captured.set(inv.getArgument(0));
@@ -539,5 +540,95 @@ public class QueryCompletedAuditTaskListenerTest {
     @Test
     public void ignoreRequestsActionMatchesWhenPathUnknown_writesNoRecord() {
         assertEquals(0, recordsWithIgnoreRequests(List.of(QueryCompletedAuditTaskListener.PPL_ACTION), null));
+    }
+
+    // --- F1: onTaskCompleted gates on the 2-arg audit-enabled check before reflecting or parking ---
+
+    /** 2-arg gate off at completion parks nothing, so no record is written even though the 4-arg gate is on. */
+    @Test
+    public void completionGateOff_parksNothingAndWritesNoRecord() {
+        Fixture f = new Fixture(true); // 4-arg gate (writeRecord) on
+        when(f.auditLog.isQueryCompletedAuditEnabled(any(), any())).thenReturn(false); // 2-arg (completion) gate off
+        QueryCompletedAuditTaskListener l = listener(f);
+        Task task = new TestPplTask(QUERY);
+        l.onTaskCompleted(task, new TaskOutcome(true, null));
+        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
+        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_PATH_TRANSIENT, PATH);
+        l.onTaskResponseDelivered(task);
+        verify(f.auditLog, never()).logQueryCompleted(any());
+    }
+
+    // --- F6 coverage ---
+
+    /** Drives the listener against a real AuditLogImpl with the given ignore_users and user, returns record count. */
+    private static int recordsWithIgnoreUsers(List<String> ignoreUsers, String userName) {
+        Settings settings = Settings.builder()
+            .put("plugins.security.audit.type", TestAuditlogImpl.class.getName())
+            .putList(ConfigConstants.SECURITY_AUDIT_CONFIG_DISABLED_CATEGORIES, "NONE")
+            .putList(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_IGNORE_USERS, ignoreUsers)
+            .build();
+        AuditLogImpl auditLog = (AuditLogImpl) AuditTestUtils.createAuditLog(
+            settings,
+            null,
+            null,
+            AbstractSecurityUnitTest.MOCK_POOL,
+            null,
+            mockClusterService()
+        );
+        TestAuditlogImpl.clear();
+
+        ThreadContext tc = new ThreadContext(Settings.EMPTY);
+        tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User(userName));
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(tc);
+
+        QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(auditLog, mockClusterService(), threadPool);
+        Task task = new TestPplTask(QUERY);
+        listener.onTaskCompleted(task, new TaskOutcome(true, null));
+        tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
+        tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_PATH_TRANSIENT, PATH);
+        listener.onTaskResponseDelivered(task);
+        return TestAuditlogImpl.messages.size();
+    }
+
+    /** F6(a): a PPL user in ignore_users gets no QUERY_COMPLETED record. */
+    @Test
+    public void ignoreUsersMatchingUser_writesNoRecord() {
+        assertEquals(0, recordsWithIgnoreUsers(List.of("pplUser"), "pplUser"));
+    }
+
+    @Test
+    public void ignoreUsersNonMatchingUser_writesOneRecord() {
+        assertEquals(1, recordsWithIgnoreUsers(List.of("ignoredUser"), "pplUser"));
+    }
+
+    /** F6(b): when the query-text accessor is absent (a plain Task mock), audit_request_body is omitted. */
+    @Test
+    public void queryTextAccessorAbsent_omitsRequestBody() {
+        AuditMessage r = run(new Fixture(true), pplTask(), true, null, 200, null);
+        assertNotNull(r);
+        assertNull(r.getAsMap().get(AuditMessage.REQUEST_BODY));
+    }
+
+    private static Task pplTaskWithId(long id) {
+        Task task = mock(Task.class);
+        when(task.getAction()).thenReturn(QueryCompletedAuditTaskListener.PPL_ACTION);
+        when(task.getId()).thenReturn(id);
+        return task;
+    }
+
+    /** F6(c): the parked map is bounded; once MAX_PARKED_TASKS newer entries arrive, the eldest is evicted. */
+    @Test
+    public void parkedMapEvictsEldestWhenDeliveriesNeverFire() {
+        Fixture f = new Fixture(true);
+        QueryCompletedAuditTaskListener l = listener(f);
+        Task eldest = pplTaskWithId(1L);
+        l.onTaskCompleted(eldest, new TaskOutcome(true, null));
+        for (int i = 0; i < QueryCompletedAuditTaskListener.MAX_PARKED_TASKS; i++) {
+            l.onTaskCompleted(pplTaskWithId(1000L + i), new TaskOutcome(true, null));
+        }
+        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
+        l.onTaskResponseDelivered(eldest); // the eldest entry was evicted -> nothing to write
+        verify(f.auditLog, never()).logQueryCompleted(any());
     }
 }

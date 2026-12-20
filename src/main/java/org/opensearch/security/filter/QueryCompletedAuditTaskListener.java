@@ -95,6 +95,10 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
             final ThreadContext tc = threadPool.getThreadContext();
             final User user = tc.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
             final String userName = user == null ? null : user.getName();
+            // ignore_requests needs the REST path, known only at delivery, so writeRecord checks it.
+            if (!auditLog.isQueryCompletedAuditEnabled(userName, Origin.REST)) {
+                return;
+            }
             final String workloadGroupId = tc.getHeader(WorkloadGroupTask.WORKLOAD_GROUP_ID_HEADER);
             final String queryText = reflectString(task, PPL_TASK_QUERY_TEXT_ACCESSOR);
             final boolean success = outcome == null || outcome.isSuccess();
