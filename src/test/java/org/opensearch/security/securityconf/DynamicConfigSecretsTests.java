@@ -9,6 +9,7 @@
 package org.opensearch.security.securityconf;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.Test;
@@ -17,6 +18,7 @@ import org.opensearch.common.settings.MockSecureSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.settings.SettingsException;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.security.securityconf.impl.v7.ConfigV7;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -73,11 +75,11 @@ public class DynamicConfigSecretsTests {
     }
 
     @Test
-    public void testMissingReferenceFailsValidation() {
+    public void testMissingReferenceFailsResolution() {
         try (DynamicConfigSecrets secrets = new DynamicConfigSecrets(Settings.EMPTY)) {
             SettingsException exception = assertThrows(
                 SettingsException.class,
-                () -> secrets.validate(Settings.builder().put("password", "${keystore:ldap.password}").build())
+                () -> secrets.resolve(Settings.builder().put("password", "${keystore:ldap.password}").build())
             );
 
             assertThat(
@@ -90,11 +92,41 @@ public class DynamicConfigSecretsTests {
     }
 
     @Test
+    public void testReloadChecksEnabledAuthorizersAndHttpAuthenticatorsBeforeRebuilding() {
+        var config = new ConfigV7();
+        config.dynamic = new ConfigV7.Dynamic();
+        var authz = new ConfigV7.AuthzDomain();
+        authz.authorization_backend.config = Map.of("password", "${keystore:ldap.password}");
+        config.dynamic.authz.getDomains().put("ldap", authz);
+        var authc = new ConfigV7.AuthcDomain();
+        authc.http_authenticator.type = "jwt";
+        authc.http_authenticator.config = Map.of("signing_key", List.of("first", "${keystore:jwt.key}"));
+        config.dynamic.authc.getDomains().put("jwt", authc);
+
+        try (var secrets = new DynamicConfigSecrets(Settings.EMPTY)) {
+            var rebuilds = new AtomicInteger();
+            assertThrows(
+                SettingsException.class,
+                () -> secrets.reload(secureSettings("jwt.key", "key"), config, rebuilds::incrementAndGet)
+            );
+            assertThrows(
+                SettingsException.class,
+                () -> secrets.reload(secureSettings("ldap.password", "password"), config, rebuilds::incrementAndGet)
+            );
+            assertThat(rebuilds.get(), is(0));
+
+            authz.http_enabled = false;
+            secrets.reload(secureSettings("jwt.key", "key"), config, rebuilds::incrementAndGet);
+            assertThat(rebuilds.get(), is(1));
+        }
+    }
+
+    @Test
     public void testReloadRollsBackWhenRebuildFails() {
         try (DynamicConfigSecrets secrets = new DynamicConfigSecrets(secureSettings("ldap.password", "old-secret"))) {
             AtomicInteger rebuildCount = new AtomicInteger();
 
-            assertThrows(IllegalStateException.class, () -> secrets.reload(secureSettings("ldap.password", "new-secret"), () -> {
+            assertThrows(IllegalStateException.class, () -> secrets.reload(secureSettings("ldap.password", "new-secret"), null, () -> {
                 if (rebuildCount.incrementAndGet() == 1) {
                     assertResolvedPassword(secrets, "new-secret");
                     throw new IllegalStateException("rebuild failed");
@@ -110,7 +142,7 @@ public class DynamicConfigSecretsTests {
     @Test
     public void testReloadReplacesSecrets() {
         try (DynamicConfigSecrets secrets = new DynamicConfigSecrets(secureSettings("ldap.password", "old-secret"))) {
-            secrets.reload(secureSettings("ldap.password", "new-secret"), () -> assertResolvedPassword(secrets, "new-secret"));
+            secrets.reload(secureSettings("ldap.password", "new-secret"), null, () -> assertResolvedPassword(secrets, "new-secret"));
 
             assertResolvedPassword(secrets, "new-secret");
         }

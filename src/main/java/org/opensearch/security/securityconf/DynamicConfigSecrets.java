@@ -20,7 +20,9 @@ import org.opensearch.common.settings.SecureSetting;
 import org.opensearch.common.settings.Setting;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.settings.SettingsException;
+import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.core.common.settings.SecureString;
+import org.opensearch.security.securityconf.impl.v7.ConfigV7;
 
 public final class DynamicConfigSecrets implements AutoCloseable {
 
@@ -55,12 +57,24 @@ public final class DynamicConfigSecrets implements AutoCloseable {
         return resolved.build();
     }
 
-    public synchronized void validate(Settings settings) {
-        settings.keySet().forEach(key -> settings.getAsList(key).forEach(this::resolve));
+    /** No active configuration to rebuild during startup. */
+    public void reload(Settings settings) {
+        reload(settings, null, () -> {});
     }
 
-    public synchronized void reload(Settings settings, Runnable rebuild) {
+    synchronized void reload(Settings settings, ConfigV7 config, Runnable rebuild) {
         Map<String, char[]> replacement = load(settings);
+        try {
+            // Normal config updates isolate failures to a single domain. An explicit reload must
+            // reject incomplete replacements before publishing secrets or rebuilding any model.
+            if (config != null) {
+                validateReferences(config, replacement);
+            }
+        } catch (RuntimeException | Error e) {
+            clear(replacement);
+            throw e;
+        }
+
         Map<String, char[]> previous = secrets;
         secrets = replacement;
         try {
@@ -78,18 +92,44 @@ public final class DynamicConfigSecrets implements AutoCloseable {
         }
     }
 
+    private static void validateReferences(ConfigV7 config, Map<String, char[]> replacement) {
+        for (var domain : config.dynamic.authz.getDomains().values()) {
+            if (domain.http_enabled) {
+                validate(domain.authorization_backend.configAsJson(), replacement);
+            }
+        }
+        for (var domain : config.dynamic.authc.getDomains().values()) {
+            if (domain.http_enabled) {
+                validate(domain.authentication_backend.configAsJson(), replacement);
+                if (domain.http_authenticator.type != null) {
+                    validate(domain.http_authenticator.configAsJson(), replacement);
+                }
+            }
+        }
+    }
+
+    private static void validate(String json, Map<String, char[]> replacement) {
+        Settings settings = Settings.builder().loadFromSource(json, XContentType.JSON).build();
+        settings.keySet().forEach(key -> settings.getAsList(key).forEach(value -> lookup(value, replacement)));
+    }
+
     private String resolve(String value) {
+        char[] secret = lookup(value, secrets);
+        // Clearing our char[] copies cannot erase immutable strings retained by backends.
+        return secret == null ? value : new String(secret);
+    }
+
+    private static char[] lookup(String value, Map<String, char[]> secrets) {
         Matcher matcher = REFERENCE_PATTERN.matcher(value);
         if (!matcher.matches()) {
-            return value;
+            return null;
         }
-
         String alias = matcher.group(1);
         char[] secret = secrets.get(alias);
         if (secret == null) {
             throw new SettingsException("Keystore setting [" + SETTING_PREFIX + alias + "] referenced by dynamic configuration is missing");
         }
-        return new String(secret);
+        return secret;
     }
 
     private static Map<String, char[]> load(Settings settings) {

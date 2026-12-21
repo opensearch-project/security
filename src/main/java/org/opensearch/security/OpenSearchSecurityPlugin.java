@@ -2747,12 +2747,12 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
     @Override
     public void reload(Settings settings) {
-        dynamicConfigSecrets.reload(settings, () -> {
-            DynamicConfigFactory currentDynamicConfigFactory = dcf;
-            if (currentDynamicConfigFactory != null && currentDynamicConfigFactory.isInitialized()) {
-                currentDynamicConfigFactory.reloadFromCurrentConfiguration();
-            }
-        });
+        DynamicConfigFactory factory = dcf;
+        if (factory == null) {
+            dynamicConfigSecrets.reload(settings);
+        } else {
+            factory.reloadSecrets(settings);
+        }
     }
 
     @Override

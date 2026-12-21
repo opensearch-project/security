@@ -241,8 +241,6 @@ public class DynamicConfigModelV7 extends DynamicConfigModel {
 
     private void buildAAA() {
 
-        validateSecretReferences();
-
         final SortedSet<AuthDomain> restAuthDomains0 = new TreeSet<>();
         final Set<AuthorizationBackend> restAuthorizers0 = new HashSet<>();
         final List<Destroyable> destroyableComponents0 = new LinkedList<>();
@@ -433,24 +431,6 @@ public class DynamicConfigModelV7 extends DynamicConfigModel {
     private Settings dynamicSettings(String configJson) {
         Settings dynamicSettings = Settings.builder().loadFromSource(configJson, XContentType.JSON).build();
         return Settings.builder().put(opensearchSettings).put(dynamicConfigSecrets.resolve(dynamicSettings)).build();
-    }
-
-    private void validateSecretReferences() {
-        config.dynamic.authz.getDomains()
-            .values()
-            .stream()
-            .filter(domain -> domain.http_enabled)
-            .forEach(domain -> dynamicConfigSecrets.validate(loadSettings(domain.authorization_backend.configAsJson())));
-        config.dynamic.authc.getDomains().values().stream().filter(domain -> domain.http_enabled).forEach(domain -> {
-            dynamicConfigSecrets.validate(loadSettings(domain.authentication_backend.configAsJson()));
-            if (domain.http_authenticator.type != null) {
-                dynamicConfigSecrets.validate(loadSettings(domain.http_authenticator.configAsJson()));
-            }
-        });
-    }
-
-    private Settings loadSettings(String configJson) {
-        return Settings.builder().loadFromSource(configJson, XContentType.JSON).build();
     }
 
     private void destroyDestroyables(List<Destroyable> destroyableComponents) {

@@ -82,6 +82,9 @@ config:
         ###### more information about XFF https://en.wikipedia.org/wiki/X-Forwarded-For
         ###### and here https://tools.ietf.org/html/rfc7239
         ###### and https://tomcat.apache.org/tomcat-8.0-doc/config/valve.html#Remote_IP_Valve
+    # Only authc backend and HTTP authenticator configs and authz backend configs resolve
+    # ${keystore:alias} references. POST /_nodes/reload_secure_settings reloads these secrets
+    # but does not reload the on-behalf-of (OBO) keystore keys.
     authc:
       kerberos_auth_domain:
         http_enabled: false

@@ -359,8 +359,17 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
         return initialized.get();
     }
 
-    public void reloadFromCurrentConfiguration() {
-        onChange(ConfigurationMap.EMPTY);
+    public void reloadSecrets(Settings settings) {
+        // Config updates hold the repository monitor while resolving secrets. Take the same
+        // locks in the same order and validate the same configuration that onChange will read.
+        synchronized (cr) {
+            if (isInitialized()) {
+                ConfigV7 current = getConfigV7(cr.getConfiguration(CType.CONFIG));
+                dynamicConfigSecrets.reload(settings, current, () -> onChange(ConfigurationMap.EMPTY));
+            } else {
+                dynamicConfigSecrets.reload(settings);
+            }
+        }
     }
 
     public void registerDCFListener(Object listener) {

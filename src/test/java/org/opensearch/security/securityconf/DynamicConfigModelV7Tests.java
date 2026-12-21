@@ -17,7 +17,6 @@ import org.junit.Test;
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.common.settings.MockSecureSettings;
 import org.opensearch.common.settings.Settings;
-import org.opensearch.common.settings.SettingsException;
 import org.opensearch.security.action.apitokens.ApiTokenRepository;
 import org.opensearch.security.auth.AuthenticationBackend;
 import org.opensearch.security.auth.AuthenticationContext;
@@ -30,7 +29,6 @@ import org.opensearch.security.user.User;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
-import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 
 public class DynamicConfigModelV7Tests {
@@ -57,27 +55,6 @@ public class DynamicConfigModelV7Tests {
 
         assertThat(CapturingAuthenticationBackend.SETTINGS.get().get("bind_dn"), is("cn=admin,dc=example,dc=com"));
         assertThat(CapturingAuthenticationBackend.SETTINGS.get().get("password"), is("secret"));
-    }
-
-    @Test
-    public void testRejectsMissingAuthenticationBackendSecret() {
-        ConfigV7 config = configWithPassword("${keystore:ldap.password}");
-
-        try (DynamicConfigSecrets secrets = new DynamicConfigSecrets(Settings.EMPTY)) {
-            assertThrows(
-                SettingsException.class,
-                () -> new DynamicConfigModelV7(
-                    config,
-                    Settings.EMPTY,
-                    null,
-                    mock(InternalAuthenticationBackend.class),
-                    mock(ClusterInfoHolder.class),
-                    mock(ApiTokenRepository.class),
-                    OnBehalfOfKeys.NONE,
-                    secrets
-                )
-            );
-        }
     }
 
     private static ConfigV7 configWithPassword(String password) {
