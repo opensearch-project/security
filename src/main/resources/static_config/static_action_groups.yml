@@ -222,6 +222,24 @@ cluster_manage_pipelines:
   - "cluster:admin/ingest/pipeline/*"
   type: "cluster"
   description: "Manage pipelines"
+async_search:
+  reserved: true
+  hidden: false
+  static: true
+  allowed_actions:
+  - "cluster:admin/opendistro/asynchronous_search/submit"
+  - "cluster:admin/opendistro/asynchronous_search/get"
+  - "cluster:admin/opendistro/asynchronous_search/delete"
+  type: "cluster"
+  description: "Submit, retrieve and delete asynchronous searches. Search access to target indices is granted separately."
+async_search_monitor:
+  reserved: true
+  hidden: false
+  static: true
+  allowed_actions:
+  - "cluster:admin/opendistro/asynchronous_search/stats"
+  type: "cluster"
+  description: "View asynchronous search statistics"
 manage_data_streams:
   reserved: true
   hidden: false
