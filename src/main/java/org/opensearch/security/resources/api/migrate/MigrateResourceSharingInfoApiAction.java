@@ -55,6 +55,7 @@ import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.resources.ResourceSharingIndexHandler;
+import org.opensearch.security.resources.ResourceVersion;
 import org.opensearch.security.resources.sharing.CreatedBy;
 import org.opensearch.security.resources.sharing.Recipient;
 import org.opensearch.security.resources.sharing.Recipients;
@@ -238,7 +239,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 .source(
                     new SearchSourceBuilder().query(QueryBuilders.matchAllQuery())
                         .size(1_000)                 // batch size per scroll “page”
-                        .seqNoAndPrimaryTerm(true)   // source-doc seq_no is the monotonic guard for workspace reconcile
+                        .seqNoAndPrimaryTerm(true)   // guards the workspace reconcile and the all_shared_principals write
                 );
 
             // 2) execute first search
@@ -298,7 +299,17 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                         }
                     }
 
-                    results.add(new SourceDoc(id, username, backendRoles, type, parentId, workspaces, hit.getSeqNo()));
+                    results.add(
+                        new SourceDoc(
+                            id,
+                            username,
+                            backendRoles,
+                            type,
+                            parentId,
+                            workspaces,
+                            new ResourceVersion(hit.getSeqNo(), hit.getPrimaryTerm())
+                        )
+                    );
                 }
                 // 4) fetch next batch
                 SearchScrollRequest scrollRequest = new SearchScrollRequest(scrollId).scroll(scroll);
@@ -402,7 +413,19 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
 
                 // 5) index the new record
                 final Set<String> docWorkspaces = doc.workspaces;
-                final long docSeqNo = doc.seqNo;
+                final long docSeqNo = doc.version.seqNo();
+                ActionListener<Boolean> existingRecordReconciled = ActionListener.wrap(changed -> {
+                    if (Boolean.TRUE.equals(changed)) {
+                        backfilledExisting.getAndIncrement();
+                    } else {
+                        skippedExisting.getAndIncrement();
+                    }
+                    migrationStatsLatch.countDown();
+                }, e -> {
+                    LOGGER.warn("Failed to reconcile the existing record [{}]: {}", resourceId, e.getMessage());
+                    failureCount.getAndIncrement();
+                    migrationStatsLatch.countDown();
+                });
                 ActionListener<ResourceSharing> listener = ActionListener.wrap(entry -> {
                     if (entry != null) {
                         LOGGER.debug(
@@ -414,26 +437,32 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                         migratedCount.getAndIncrement();
                         migrationStatsLatch.countDown();
                     } else {
-                        // Record already exists: reconcile its workspaces to exactly match the source doc (adds and
-                        // removals), bringing pre-existing records up to date. The source doc's seq_no is the monotonic
-                        // guard, so a concurrent live update is never overwritten by this migration.
+                        // Record already exists: reconcile its workspaces, then its parent, to match the source doc. They
+                        // run one after the other so that they do not conflict on the record. The source doc's seq_no
+                        // guards the workspaces, and the parent is read again from the document, so a concurrent live
+                        // update is never overwritten by this migration.
                         sharingIndexHandler.reconcileWorkspaces(
                             sourceInfo.sourceIndex,
                             resourceId,
                             docWorkspaces,
                             docSeqNo,
-                            ActionListener.wrap(changed -> {
-                                if (Boolean.TRUE.equals(changed)) {
-                                    backfilledExisting.getAndIncrement();
-                                } else {
-                                    skippedExisting.getAndIncrement();
+                            ActionListener.wrap(workspacesChanged -> {
+                                if (provider.parentType() == null) {
+                                    existingRecordReconciled.onResponse(workspacesChanged);
+                                    return;
                                 }
-                                migrationStatsLatch.countDown();
-                            }, e -> {
-                                LOGGER.warn("Failed to reconcile workspaces for existing record [{}]: {}", resourceId, e.getMessage());
-                                failureCount.getAndIncrement();
-                                migrationStatsLatch.countDown();
-                            })
+                                sharingIndexHandler.reconcileParent(
+                                    sourceInfo.sourceIndex,
+                                    resourceId,
+                                    provider.parentIdField(),
+                                    provider.parentType(),
+                                    doc.parentId,
+                                    ActionListener.wrap(
+                                        parentChanged -> existingRecordReconciled.onResponse(workspacesChanged || parentChanged),
+                                        existingRecordReconciled::onFailure
+                                    )
+                                );
+                            }, existingRecordReconciled::onFailure)
                         );
                     }
                 }, e -> {
@@ -456,7 +485,8 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 }
                 ResourceSharing sharingInfo = sharingBuilder.build();
 
-                sharingIndexHandler.indexResourceSharing(sourceInfo.sourceIndex, sharingInfo, listener);
+                // The scroll read this version before the record is written, so the field write can start from it
+                sharingIndexHandler.indexResourceSharing(sourceInfo.sourceIndex, sharingInfo, doc.version, listener);
             } catch (Exception e) {
                 LOGGER.warn("Failed indexing sharing info for [{}]: {}", resourceId, e.getMessage());
                 failureCount.getAndIncrement();
@@ -470,6 +500,13 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while waiting for migration to finish", ie);
+        }
+        // Record writes force no refresh; one refresh at the end makes the records searchable when migrate answers
+        try {
+            sharingIndexHandler.refreshSharingIndex(sourceInfo.sourceIndex);
+        } catch (Exception e) {
+            // The records are written and a rerun skips them, so report the migration and leave the refresh to the schedule
+            LOGGER.warn("Failed to refresh the sharing index of {} after migration", sourceInfo.sourceIndex, e);
         }
 
         String summary = String.format(
@@ -630,7 +667,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     }
 
     record SourceDoc(String resourceId, String username, List<String> backendRoles, String type, String parentId, Set<String> workspaces,
-        long seqNo) {
+        ResourceVersion version) {
     }
 
     record ValidationResultArg(String sourceIndex, String defaultOwnerName, Map<String, String> typeToDefaultAccessLevel, List<

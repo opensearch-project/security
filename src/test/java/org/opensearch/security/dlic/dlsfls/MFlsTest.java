@@ -11,6 +11,9 @@
 
 package org.opensearch.security.dlic.dlsfls;
 
+import java.util.Collection;
+
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.apache.http.HttpStatus;
 import org.junit.Assert;
 import org.junit.Test;
@@ -18,6 +21,7 @@ import org.junit.Test;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.WriteRequest.RefreshPolicy;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
 
@@ -25,6 +29,15 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 
 public class MFlsTest extends AbstractDlsFlsTest {
+
+    @ParametersFactory
+    public static Collection<Object[]> params() {
+        return evaluatorsUnderTest();
+    }
+
+    public MFlsTest(PrivilegeEvaluationMode evaluatorUnderTest) {
+        super(evaluatorUnderTest);
+    }
 
     protected void populateData(Client tc) {
 

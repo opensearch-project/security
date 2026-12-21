@@ -10,12 +10,14 @@ package org.opensearch.security.resources;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -35,6 +37,8 @@ import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.StepListener;
 import org.opensearch.action.admin.indices.create.CreateIndexRequest;
 import org.opensearch.action.admin.indices.exists.indices.IndicesExistsRequest;
+import org.opensearch.action.admin.indices.refresh.RefreshRequest;
+import org.opensearch.action.admin.indices.refresh.RefreshResponse;
 import org.opensearch.action.delete.DeleteRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
@@ -46,6 +50,7 @@ import org.opensearch.action.search.ClearScrollRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchScrollRequest;
+import org.opensearch.action.support.IndicesOptions;
 import org.opensearch.action.support.WriteRequest;
 import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.common.inject.Inject;
@@ -55,6 +60,7 @@ import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentHelper;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.common.xcontent.support.XContentMapValues;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
 import org.opensearch.core.rest.RestStatus;
@@ -68,7 +74,6 @@ import org.opensearch.index.query.AbstractQueryBuilder;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.MatchAllQueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
-import org.opensearch.index.seqno.SequenceNumbers;
 import org.opensearch.search.Scroll;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.builder.SearchSourceBuilder;
@@ -83,8 +88,6 @@ import org.opensearch.transport.client.Client;
 
 import static org.opensearch.common.xcontent.XContentFactory.jsonBuilder;
 import static org.opensearch.core.xcontent.DeprecationHandler.THROW_UNSUPPORTED_OPERATION;
-import static org.opensearch.index.seqno.SequenceNumbers.UNASSIGNED_PRIMARY_TERM;
-import static org.opensearch.index.seqno.SequenceNumbers.UNASSIGNED_SEQ_NO;
 
 /**
  * This class handles the creation and management of the resource sharing index.
@@ -96,6 +99,9 @@ public class ResourceSharingIndexHandler {
 
     // Monotonic guard: seq_no of the source-document write last reconciled onto the sharing record's workspaces.
     private static final String WORKSPACES_SEQ_NO_FIELD = "workspaces_seq_no";
+
+    /** The resource-document field that holds the principals a resource is visible to. */
+    public static final String ALL_SHARED_PRINCIPALS_FIELD = "all_shared_principals";
     // Attempts for a write guarded by optimistic concurrency that lost to a concurrent write: the share/patch record
     // write and the all_shared_principals write.
     private static final int SHARING_UPDATE_MAX_ATTEMPTS = 5;
@@ -127,6 +133,13 @@ public class ResourceSharingIndexHandler {
         "its sharing record was unchanged, and repeating the request or the next update to the resource re-applies it";
 
     public final static Map<String, Object> INDEX_SETTINGS = Map.of("index.number_of_shards", 1, "index.hidden", "true");
+
+    // Sharing record writes force no refresh: access checks read a record by realtime GET, so they see it at once. Only
+    // the admin listing searches the sharing index, and it sees a record once that index is refreshed.
+    private static final WriteRequest.RefreshPolicy RECORD_WRITE_REFRESH = WriteRequest.RefreshPolicy.NONE;
+    // The all_shared_principals write forces a refresh, so search and list reflect a create, share, revoke or update as
+    // soon as the request that made it returns.
+    private static final WriteRequest.RefreshPolicy VISIBILITY_WRITE_REFRESH = WriteRequest.RefreshPolicy.IMMEDIATE;
 
     /**
      * Creates the sharing index with {@link #INDEX_SETTINGS} if it does not exist yet. The first sharing record written
@@ -169,6 +182,28 @@ public class ResourceSharingIndexHandler {
     }
 
     /**
+     * Makes the sharing records of a resource index searchable now, for a bulk writer that answers once at the end.
+     *
+     * @param resourceIndex the resource index whose sharing index is refreshed; a missing sharing index is not an error
+     */
+    public void refreshSharingIndex(String resourceIndex) {
+        String sharingIndex = getSharingIndex(resourceIndex);
+        RefreshRequest refresh = new RefreshRequest(sharingIndex).indicesOptions(IndicesOptions.lenientExpandOpen());
+        try (ThreadContext.StoredContext ignored = this.threadPool.getThreadContext().stashContext()) {
+            RefreshResponse response = client.admin().indices().refresh(refresh).actionGet();
+            if (response.getFailedShards() > 0) {
+                LOGGER.warn(
+                    "Refresh of {} failed on {} of {} shards: {}",
+                    sharingIndex,
+                    response.getFailedShards(),
+                    response.getTotalShards(),
+                    Arrays.toString(response.getShardFailures())
+                );
+            }
+        }
+    }
+
+    /**
      * Sets a sharing record's {@code workspaces} to exactly the given set (adds and removals), keeping the write path
      * in step with the read path. Used by live associate/dissociate and by migration.
      * <p>
@@ -204,58 +239,86 @@ public class ResourceSharingIndexHandler {
         try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
             client.get(new GetRequest(resourceSharingIndex).id(resourceId), ActionListener.wrap(getResponse -> {
                 ctx.restore();
-                if (!getResponse.isExists()) {
-                    scheduleReconcileRetry(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt, listener);
+                VersionedResourceSharing sharingRecord;
+                try {
+                    ResourceSharing record = parseSharingRecord(getResponse);
+                    sharingRecord = record == null
+                        ? null
+                        : new VersionedResourceSharing(record, getResponse.getSeqNo(), getResponse.getPrimaryTerm());
+                } catch (Exception e) {
+                    listener.onFailure(e);
                     return;
                 }
-
-                Map<String, Object> source = getResponse.getSourceAsMap();
-                long storedSeqNo = source.get(WORKSPACES_SEQ_NO_FIELD) instanceof Number n
-                    ? n.longValue()
-                    : SequenceNumbers.UNASSIGNED_SEQ_NO;
-                // Monotonic guard: an older source operation must never overwrite state written by a newer one.
-                if (sourceSeqNo <= storedSeqNo) {
-                    listener.onResponse(false);
-                    return;
-                }
-
-                Set<String> current = workspacesFromSource(source);
-                boolean contentChanged = !current.equals(target);
-                try (ThreadContext.StoredContext ctx2 = this.threadPool.getThreadContext().stashContext()) {
-                    Map<String, Object> doc = new HashMap<>();
-                    doc.put("workspaces", new ArrayList<>(target));
-                    doc.put(WORKSPACES_SEQ_NO_FIELD, sourceSeqNo);
-                    // WAIT_UNTIL (not IMMEDIATE): write-path reads are realtime GET/mget, so a forced refresh per
-                    // reconcile is unnecessary; wait for the next scheduled refresh instead.
-                    UpdateRequest ur = client.prepareUpdate(resourceSharingIndex, resourceId)
-                        .setRefreshPolicy(WriteRequest.RefreshPolicy.WAIT_UNTIL)
-                        .setDoc(doc)
-                        .setIfSeqNo(getResponse.getSeqNo())
-                        .setIfPrimaryTerm(getResponse.getPrimaryTerm())
-                        .request();
-                    client.update(ur, ActionListener.wrap(updateResponse -> {
-                        ctx2.restore();
-                        listener.onResponse(contentChanged);
-                    }, e -> {
-                        ctx2.restore();
-                        // A concurrent reconcile won the compare-and-set; re-read and re-evaluate the guard.
-                        if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException
-                            && attempt < WORKSPACE_RECONCILE_MAX_ATTEMPTS) {
-                            reconcileWorkspacesAttempt(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt + 1, listener);
-                        } else {
-                            listener.onFailure(e);
-                        }
-                    }));
-                }
+                reconcileFromRecord(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt, sharingRecord, listener);
             }, e -> {
                 ctx.restore();
-                if (isIndexMissing(e)) {
-                    // The sharing index is created with the first record, so it can be missing for the same reason
-                    scheduleReconcileRetry(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt, listener);
-                    return;
-                }
-                listener.onFailure(e);
+                reconcileReadFailed(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt, e, listener);
             }));
+        }
+    }
+
+    /** Applies one reconcile attempt to a sharing record that has been read, or retries if there is none yet. */
+    private void reconcileFromRecord(
+        String resourceSharingIndex,
+        String resourceId,
+        Set<String> target,
+        long sourceSeqNo,
+        int attempt,
+        VersionedResourceSharing sharingRecord,
+        ActionListener<Boolean> listener
+    ) {
+        if (sharingRecord == null) {
+            scheduleReconcileRetry(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt, listener);
+            return;
+        }
+        ResourceSharing record = sharingRecord.sharing();
+        // Monotonic guard: an older source operation must never overwrite state written by a newer one.
+        if (sourceSeqNo <= record.getWorkspacesSeqNo()) {
+            listener.onResponse(false);
+            return;
+        }
+
+        boolean contentChanged = !record.getWorkspaces().equals(target);
+        try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
+            Map<String, Object> doc = new HashMap<>();
+            doc.put("workspaces", new ArrayList<>(target));
+            doc.put(WORKSPACES_SEQ_NO_FIELD, sourceSeqNo);
+            UpdateRequest ur = client.prepareUpdate(resourceSharingIndex, resourceId)
+                .setRefreshPolicy(RECORD_WRITE_REFRESH)
+                .setDoc(doc)
+                .setIfSeqNo(sharingRecord.seqNo())
+                .setIfPrimaryTerm(sharingRecord.primaryTerm())
+                .request();
+            client.update(ur, ActionListener.wrap(updateResponse -> {
+                ctx.restore();
+                listener.onResponse(contentChanged);
+            }, e -> {
+                ctx.restore();
+                // A concurrent reconcile won the compare-and-set; re-read and re-evaluate the guard.
+                if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException
+                    && attempt < WORKSPACE_RECONCILE_MAX_ATTEMPTS) {
+                    reconcileWorkspacesAttempt(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt + 1, listener);
+                } else {
+                    listener.onFailure(e);
+                }
+            }));
+        }
+    }
+
+    private void reconcileReadFailed(
+        String resourceSharingIndex,
+        String resourceId,
+        Set<String> target,
+        long sourceSeqNo,
+        int attempt,
+        Exception e,
+        ActionListener<Boolean> listener
+    ) {
+        if (isIndexMissing(e)) {
+            // The sharing index is created with the first record, so it can be missing for the same reason
+            scheduleReconcileRetry(resourceSharingIndex, resourceId, target, sourceSeqNo, attempt, listener);
+        } else {
+            listener.onFailure(e);
         }
     }
 
@@ -290,21 +353,6 @@ public class ResourceSharingIndexHandler {
         }
     }
 
-    private static Set<String> workspacesFromSource(Map<String, Object> source) {
-        Object v = source == null ? null : source.get("workspaces");
-        Set<String> result = new HashSet<>();
-        if (v instanceof Collection<?> c) {
-            for (Object o : c) {
-                if (o != null) {
-                    result.add(o.toString());
-                }
-            }
-        } else if (v instanceof String s && !s.isEmpty()) {
-            result.add(s);
-        }
-        return result;
-    }
-
     /**
      * Brings the resource's {@code all_shared_principals} in step with its sharing record.
      * <p>
@@ -313,26 +361,31 @@ public class ResourceSharingIndexHandler {
      *
      * @param resourceId    the resource to update
      * @param resourceIndex the index that holds the resource
+     * @param version       resource document version to start from, or {@link ResourceVersion#UNKNOWN} to read it
      * @param listener      {@code true} once written, {@code false} if there is no sharing record
      */
-    private void syncResourceVisibility(String resourceId, String resourceIndex, ActionListener<Boolean> listener) {
-        syncResourceVisibilityAttempt(resourceId, resourceIndex, UNASSIGNED_SEQ_NO, UNASSIGNED_PRIMARY_TERM, 1, listener);
+    private void syncResourceVisibility(
+        String resourceId,
+        String resourceIndex,
+        ResourceVersion version,
+        ActionListener<Boolean> listener
+    ) {
+        syncResourceVisibilityAttempt(resourceId, resourceIndex, version, 1, listener);
     }
 
     /**
-     * One sync attempt. A known {@code seqNo} skips the version read; {@code UNASSIGNED_SEQ_NO} reads it.
+     * One sync attempt. A known version skips the version read.
      */
     private void syncResourceVisibilityAttempt(
         String resourceId,
         String resourceIndex,
-        long seqNo,
-        long primaryTerm,
+        ResourceVersion version,
         int attempt,
         ActionListener<Boolean> listener
     ) {
         try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
-            if (seqNo != UNASSIGNED_SEQ_NO) {
-                writeVisibilityFromRecord(resourceId, resourceIndex, seqNo, primaryTerm, attempt, ctx, listener);
+            if (version.isKnown()) {
+                writeVisibilityFromRecord(resourceId, resourceIndex, version, attempt, ctx, listener);
                 return;
             }
             ActionListener<Boolean> restoring = ActionListener.runBefore(listener, ctx::restore);
@@ -346,8 +399,7 @@ public class ResourceSharingIndexHandler {
                 writeVisibilityFromRecord(
                     resourceId,
                     resourceIndex,
-                    resource.getSeqNo(),
-                    resource.getPrimaryTerm(),
+                    new ResourceVersion(resource.getSeqNo(), resource.getPrimaryTerm()),
                     attempt,
                     ctx,
                     listener
@@ -362,8 +414,7 @@ public class ResourceSharingIndexHandler {
     private void writeVisibilityFromRecord(
         String resourceId,
         String resourceIndex,
-        long seqNo,
-        long primaryTerm,
+        ResourceVersion version,
         int attempt,
         ThreadContext.StoredContext ctx,
         ActionListener<Boolean> listener
@@ -374,26 +425,61 @@ public class ResourceSharingIndexHandler {
                 restoring.onResponse(false);
                 return;
             }
-            UpdateRequest ur = client.prepareUpdate(resourceIndex, resourceId)
-                .setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE)
-                .setDoc(Map.of("all_shared_principals", sharingInfo.getAllPrincipals()))
-                .setIfSeqNo(seqNo)
-                .setIfPrimaryTerm(primaryTerm)
-                .request();
-            client.update(ur, ActionListener.wrap(updated -> restoring.onResponse(true), e -> {
-                Throwable cause = ExceptionsHelper.unwrapCause(e);
-                if (cause instanceof VersionConflictEngineException && attempt < SHARING_UPDATE_MAX_ATTEMPTS) {
-                    ctx.restore();
-                    retryVisibilitySync(resourceId, resourceIndex, attempt, listener);
-                    return;
-                }
-                if (cause instanceof DocumentMissingException) {
-                    restoring.onFailure(resourceMissing(resourceId, resourceIndex));
-                    return;
-                }
-                restoring.onFailure(e);
-            }));
+            writeVisibility(resourceId, resourceIndex, sharingInfo, version, attempt, ctx, listener);
         }, restoring::onFailure));
+    }
+
+    /**
+     * Writes the field from a record just created, at the resource version its create produced, without reading either.
+     * <p>
+     * Only safe when that version was taken before the record was written. A later change to the record comes with a field
+     * write that moves the version on, so this attempt conflicts and the retry reads both; if that field write was a NOOP,
+     * this write lands, and the restore it triggers reads the record and writes the field again.
+     */
+    private void syncFromCreatedRecord(
+        String resourceId,
+        String resourceIndex,
+        ResourceSharing createdRecord,
+        ResourceVersion version,
+        ActionListener<Boolean> listener
+    ) {
+        try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
+            writeVisibility(resourceId, resourceIndex, createdRecord, version, 1, ctx, listener);
+        }
+    }
+
+    /**
+     * Writes the principals {@code sharingInfo} allows, guarded by {@code version}; a conflict retries with fresh reads.
+     */
+    private void writeVisibility(
+        String resourceId,
+        String resourceIndex,
+        ResourceSharing sharingInfo,
+        ResourceVersion version,
+        int attempt,
+        ThreadContext.StoredContext ctx,
+        ActionListener<Boolean> listener
+    ) {
+        ActionListener<Boolean> restoring = ActionListener.runBefore(listener, ctx::restore);
+        UpdateRequest ur = client.prepareUpdate(resourceIndex, resourceId)
+            .setRefreshPolicy(VISIBILITY_WRITE_REFRESH)
+            .setDoc(Map.of(ALL_SHARED_PRINCIPALS_FIELD, sharingInfo.getAllPrincipals()))
+            .setIfSeqNo(version.seqNo())
+            .setIfPrimaryTerm(version.primaryTerm())
+            .request();
+        client.update(ur, ActionListener.wrap(updated -> restoring.onResponse(true), e -> {
+            Throwable cause = ExceptionsHelper.unwrapCause(e);
+            if (cause instanceof VersionConflictEngineException && attempt < SHARING_UPDATE_MAX_ATTEMPTS) {
+                ctx.restore();
+                retryVisibilitySync(resourceId, resourceIndex, attempt, listener);
+                return;
+            }
+            if (cause instanceof DocumentMissingException) {
+                restoring.onFailure(resourceMissing(resourceId, resourceIndex));
+                return;
+            }
+            restoring.onFailure(e);
+        }));
     }
 
     private void retryVisibilitySync(String resourceId, String resourceIndex, int attempt, ActionListener<Boolean> listener) {
@@ -404,14 +490,7 @@ public class ResourceSharingIndexHandler {
             threadPool.schedule(new AbstractRunnable() {
                 @Override
                 protected void doRun() {
-                    syncResourceVisibilityAttempt(
-                        resourceId,
-                        resourceIndex,
-                        UNASSIGNED_SEQ_NO,
-                        UNASSIGNED_PRIMARY_TERM,
-                        attempt + 1,
-                        listener
-                    );
+                    syncResourceVisibilityAttempt(resourceId, resourceIndex, ResourceVersion.UNKNOWN, attempt + 1, listener);
                 }
 
                 @Override
@@ -454,40 +533,305 @@ public class ResourceSharingIndexHandler {
 
     /**
      * Restores {@code all_shared_principals} after a write to the resource document, which may have replaced it.
+     * Starting from the version that write produced saves a read; a later write makes that attempt conflict, and the
+     * retry reads the version again.
      *
      * @param resourceId    the resource that was written
      * @param resourceIndex the index that holds the resource
-     * @param listener      completes once the field matches the record, or immediately if there is no record
-     */
-    public void fetchAndUpdateResourceVisibility(String resourceId, String resourceIndex, ActionListener<Void> listener) {
-        syncResourceVisibility(resourceId, resourceIndex, restoreListener(resourceId, resourceIndex, listener));
-    }
-
-    /**
-     * Restores {@code all_shared_principals} after a write to the resource document, starting from the version that write
-     * produced. A later write makes the first attempt conflict, and the retry reads the version again.
-     *
-     * @param resourceId    the resource that was written
-     * @param resourceIndex the index that holds the resource
-     * @param seqNo         sequence number of the write, or {@code UNASSIGNED_SEQ_NO} to read it
-     * @param primaryTerm   primary term of the write
+     * @param version       the version the write produced, or {@link ResourceVersion#UNKNOWN} to read it
      * @param listener      completes once the field matches the record, or immediately if there is no record
      */
     public void fetchAndUpdateResourceVisibility(
         String resourceId,
         String resourceIndex,
-        long seqNo,
-        long primaryTerm,
+        ResourceVersion version,
         ActionListener<Void> listener
     ) {
-        syncResourceVisibilityAttempt(
-            resourceId,
-            resourceIndex,
-            seqNo,
-            primaryTerm,
-            1,
-            restoreListener(resourceId, resourceIndex, listener)
+        syncResourceVisibility(resourceId, resourceIndex, version, restoreListener(resourceId, resourceIndex, listener));
+    }
+
+    /**
+     * A write to a resource document, with the values that its sharing record follows.
+     *
+     * @param resourceIndex      the index that holds the resource
+     * @param resourceId         the resource that was written
+     * @param version            the version the write produced
+     * @param documentPrincipals the {@code all_shared_principals} the written document holds
+     * @param workspaces         the workspaces the written document holds, or {@code null} to leave the record's alone
+     * @param parentIdField      the document field that holds the parent id, or {@code null} for a type with no parent
+     * @param parentType         the type of the parent
+     * @param parentId           the parent id the written document holds
+     */
+    public record ResourceUpdate(String resourceIndex, String resourceId, ResourceVersion version, Set<String> documentPrincipals, Set<
+        String> workspaces, String parentIdField, String parentType, String parentId) {
+    }
+
+    /**
+     * Reads the sharing record once after a resource update. From that read it independently copies workspace
+     * membership and the parent from the resource document into the record, and restores allowed principals from the
+     * record onto the document. The principals are written only when the document does not already hold the ones the
+     * record allows.
+     *
+     * @param update             the resource write
+     * @param visibilityListener completes once the principals match the record, or at once if there is no record
+     * @param workspacesListener as for {@link #reconcileWorkspaces}; not called when the update holds no workspaces
+     * @param parentListener     as for {@link #reconcileParent}; not called for a type with no parent
+     */
+    public void syncAfterResourceUpdate(
+        ResourceUpdate update,
+        ActionListener<Void> visibilityListener,
+        ActionListener<Boolean> workspacesListener,
+        ActionListener<Boolean> parentListener
+    ) {
+        String resourceIndex = update.resourceIndex();
+        String resourceId = update.resourceId();
+        StepListener<VersionedResourceSharing> sharingRecordRead = new StepListener<>();
+
+        if (update.parentIdField() != null) {
+            ParentTarget target = new ParentTarget(
+                resourceIndex,
+                resourceId,
+                update.parentIdField(),
+                update.parentType(),
+                update.parentId()
+            );
+            ActionListener<Boolean> parentCompletion = ActionListener.notifyOnce(parentListener);
+            sharingRecordRead.whenComplete(
+                sharingRecord -> reconcileParentFromRecord(target, 1, false, sharingRecord, parentCompletion),
+                parentCompletion::onFailure
+            );
+        }
+
+        // Copy workspace membership from the resource document into the sharing record.
+        if (update.workspaces() != null) {
+            ActionListener<Boolean> workspaceCompletion = ActionListener.notifyOnce(workspacesListener);
+            sharingRecordRead.whenComplete(
+                sharingRecord -> reconcileFromRecord(
+                    getSharingIndex(resourceIndex),
+                    resourceId,
+                    update.workspaces(),
+                    update.version().seqNo(),
+                    1,
+                    sharingRecord,
+                    workspaceCompletion
+                ),
+                workspaceCompletion::onFailure
+            );
+        }
+
+        // Restore allowed principals independently, even if workspace reconciliation fails.
+        ActionListener<Boolean> visibilityCompletion = restoreListener(resourceId, resourceIndex, visibilityListener);
+        sharingRecordRead.whenComplete(
+            sharingRecord -> restorePrincipalsIfNeeded(
+                resourceIndex,
+                resourceId,
+                update.version(),
+                update.documentPrincipals(),
+                sharingRecord,
+                visibilityCompletion
+            ),
+            visibilityCompletion::onFailure
         );
+
+        // Register both operations before starting the shared read, which restores the caller's context before notification.
+        fetchSharingInfoWithVersion(resourceIndex, resourceId, sharingRecordRead);
+    }
+
+    /**
+     * Sets a sharing record's {@code parent_id} to the parent that the resource document holds now.
+     * Each write is guarded by the record's version and followed by a fresh read of the record and the document, so two
+     * moves that race end on the newer document's parent.
+     *
+     * @param resourceIndex the index that holds the resource
+     * @param resourceId    the resource that was written
+     * @param parentIdField the document field that holds the parent id
+     * @param parentType    the type of the parent, written with the parent id
+     * @param parentId      the parent id the written document holds; an empty id is no parent
+     * @param listener      {@code true} if the record's parent changed, else {@code false}
+     */
+    public void reconcileParent(
+        String resourceIndex,
+        String resourceId,
+        String parentIdField,
+        String parentType,
+        String parentId,
+        ActionListener<Boolean> listener
+    ) {
+        reconcileParentAttempt(
+            new ParentTarget(resourceIndex, resourceId, parentIdField, parentType, parentId),
+            1,
+            false,
+            ActionListener.notifyOnce(listener)
+        );
+    }
+
+    /**
+     * The parent that a resource document holds after a write.
+     *
+     * @param parentIdField the document field that holds the parent id
+     * @param parentType    the type of the parent, written with the parent id
+     * @param parentId      the parent id the written document holds; an empty id is no parent
+     */
+    private record ParentTarget(String resourceIndex, String resourceId, String parentIdField, String parentType, String parentId) {
+        ParentTarget {
+            parentId = StringUtils.defaultIfEmpty(parentId, null);
+        }
+    }
+
+    private void reconcileParentAttempt(ParentTarget target, int attempt, boolean written, ActionListener<Boolean> listener) {
+        fetchSharingInfoWithVersion(
+            target.resourceIndex(),
+            target.resourceId(),
+            ActionListener.wrap(
+                sharingRecord -> reconcileParentFromRecord(target, attempt, written, sharingRecord, listener),
+                listener::onFailure
+            )
+        );
+    }
+
+    /**
+     * Applies one parent reconcile attempt to a sharing record that has been read.
+     * <p>
+     * A reconcile that changes nothing cannot fail the version check of a slower write, so each write is re-checked by
+     * another attempt.
+     *
+     * @param written whether this reconcile has written the record; such an attempt always reads the document
+     */
+    private void reconcileParentFromRecord(
+        ParentTarget target,
+        int attempt,
+        boolean written,
+        VersionedResourceSharing sharingRecord,
+        ActionListener<Boolean> listener
+    ) {
+        if (sharingRecord == null) {
+            scheduleParentReconcileRetry(target, attempt, written, listener);
+            return;
+        }
+        String recordParentId = StringUtils.defaultIfEmpty(sharingRecord.sharing().getParentId(), null);
+        // Most updates do not move the resource, so the common case costs no read beyond the shared record read
+        if (!written && Objects.equals(recordParentId, target.parentId())) {
+            listener.onResponse(false);
+            return;
+        }
+        try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
+            ActionListener<Boolean> restoring = ActionListener.runBefore(listener, ctx::restore);
+            GetRequest documentRead = new GetRequest(target.resourceIndex()).id(target.resourceId())
+                .fetchSourceContext(new FetchSourceContext(true, new String[] { target.parentIdField() }, null));
+            client.get(documentRead, ActionListener.wrap(document -> {
+                if (!document.isExists()) {
+                    restoring.onResponse(written);
+                    return;
+                }
+                Object current = XContentMapValues.extractValue(target.parentIdField(), document.getSourceAsMap());
+                String currentParentId = current == null ? null : StringUtils.defaultIfEmpty(current.toString(), null);
+                if (Objects.equals(recordParentId, currentParentId)) {
+                    restoring.onResponse(written);
+                    return;
+                }
+                Map<String, Object> doc = new HashMap<>();
+                // Written together, as migrate writes them: a parent check needs both, and a record with no parent has neither
+                doc.put("parent_id", currentParentId);
+                doc.put("parent_type", currentParentId == null ? null : target.parentType());
+                UpdateRequest update = client.prepareUpdate(getSharingIndex(target.resourceIndex()), target.resourceId())
+                    .setRefreshPolicy(RECORD_WRITE_REFRESH)
+                    .setDoc(doc)
+                    .setIfSeqNo(sharingRecord.seqNo())
+                    .setIfPrimaryTerm(sharingRecord.primaryTerm())
+                    .request();
+                client.update(update, ActionListener.wrap(updated -> {
+                    if (attempt < WORKSPACE_RECONCILE_MAX_ATTEMPTS) {
+                        ctx.restore();
+                        reconcileParentAttempt(target, attempt + 1, true, listener);
+                    } else {
+                        restoring.onResponse(true);
+                    }
+                }, e -> {
+                    if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException
+                        && attempt < WORKSPACE_RECONCILE_MAX_ATTEMPTS) {
+                        ctx.restore();
+                        reconcileParentAttempt(target, attempt + 1, written, listener);
+                    } else {
+                        restoring.onFailure(e);
+                    }
+                }));
+            }, restoring::onFailure));
+        }
+    }
+
+    private void scheduleParentReconcileRetry(ParentTarget target, int attempt, boolean written, ActionListener<Boolean> listener) {
+        if (attempt < WORKSPACE_RECONCILE_MAX_ATTEMPTS) {
+            try {
+                threadPool.schedule(new AbstractRunnable() {
+                    @Override
+                    protected void doRun() {
+                        reconcileParentAttempt(target, attempt + 1, written, listener);
+                    }
+
+                    @Override
+                    public void onFailure(Exception e) {
+                        listener.onFailure(e);
+                    }
+
+                    @Override
+                    public void onRejection(Exception e) {
+                        listener.onFailure(e);
+                    }
+                }, CONFLICT_RETRY_DELAY, ThreadPool.Names.GENERIC);
+            } catch (Exception e) {
+                listener.onFailure(e);
+            }
+        } else {
+            LOGGER.warn(
+                "Sharing record [{}] still missing after {} attempts; parent left unreconciled. Re-run "
+                    + "POST _plugins/_security/api/resources/migrate to create it.",
+                target.resourceId(),
+                attempt
+            );
+            listener.onResponse(written);
+        }
+    }
+
+    /** Restores the principals allowed by the sharing record only when the resource document's set differs. */
+    private void restorePrincipalsIfNeeded(
+        String resourceIndex,
+        String resourceId,
+        ResourceVersion resourceVersion,
+        Set<String> documentPrincipals,
+        VersionedResourceSharing sharingRecord,
+        ActionListener<Boolean> listener
+    ) {
+        if (sharingRecord == null) {
+            listener.onResponse(false);
+            return;
+        }
+
+        ResourceSharing sharing = sharingRecord.sharing();
+        Set<String> allowedPrincipals = new HashSet<>(sharing.getAllPrincipals());
+        if (documentPrincipals.equals(allowedPrincipals)) {
+            listener.onResponse(true);
+            return;
+        }
+
+        try (ThreadContext.StoredContext ctx = threadPool.getThreadContext().stashContext()) {
+            writeVisibility(resourceId, resourceIndex, sharing, resourceVersion, 1, ctx, listener);
+        }
+    }
+
+    /** The sharing record a read returned, or {@code null} if there is none. */
+    private static ResourceSharing parseSharingRecord(GetResponse getResponse) throws IOException {
+        if (!getResponse.isExists()) {
+            return null;
+        }
+        try (
+            XContentParser parser = XContentType.JSON.xContent()
+                .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, getResponse.getSourceAsString())
+        ) {
+            parser.nextToken();
+            ResourceSharing resourceSharing = ResourceSharing.fromXContent(parser);
+            resourceSharing.setResourceId(getResponse.getId());
+            return resourceSharing;
+        }
     }
 
     private static ActionListener<Boolean> restoreListener(String resourceId, String resourceIndex, ActionListener<Void> listener) {
@@ -524,13 +868,33 @@ public class ResourceSharingIndexHandler {
      */
     public void indexResourceSharing(String resourceIndex, ResourceSharing sharingInfo, ActionListener<ResourceSharing> callerListener)
         throws IOException {
+        indexResourceSharing(resourceIndex, sharingInfo, ResourceVersion.UNKNOWN, callerListener);
+    }
+
+    /**
+     * Same as {@link #indexResourceSharing(String, ResourceSharing, ActionListener)}, but the field write starts from a
+     * resource document version the caller already holds instead of reading it.
+     *
+     * @param resourceIndex  the index that holds the resource
+     * @param sharingInfo    the record to create
+     * @param version        the version the resource document's write produced, or {@link ResourceVersion#UNKNOWN} to read it
+     * @param callerListener the record once created, {@code null} if one already existed (the field is then rewritten from it),
+     *                       or the failure
+     * @throws IOException if the record cannot be serialized
+     */
+    public void indexResourceSharing(
+        String resourceIndex,
+        ResourceSharing sharingInfo,
+        ResourceVersion version,
+        ActionListener<ResourceSharing> callerListener
+    ) throws IOException {
         final ActionListener<ResourceSharing> listener = ActionListener.notifyOnce(callerListener);
         String resourceId = sharingInfo.getResourceId();
         // TODO: Once stashContext is replaced with switchContext this call will have to be modified
         String resourceSharingIndex = getSharingIndex(resourceIndex);
         try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
             IndexRequest ir = client.prepareIndex(resourceSharingIndex)
-                .setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE)
+                .setRefreshPolicy(RECORD_WRITE_REFRESH)
                 .setSource(sharingInfo.toXContent(jsonBuilder(), ToXContent.EMPTY_PARAMS))
                 .setOpType(DocWriteRequest.OpType.CREATE) // only create if an entry doesn't exist
                 .setId(resourceId)
@@ -539,7 +903,7 @@ public class ResourceSharingIndexHandler {
             ActionListener<IndexResponse> irListener = ActionListener.wrap(idxResponse -> {
                 ctx.restore();
                 LOGGER.info("Successfully created {} entry for resource {} in index {}.", resourceSharingIndex, resourceId, resourceIndex);
-                syncThenRespond(resourceIndex, sharingInfo, false, listener);
+                syncThenRespond(resourceIndex, sharingInfo, version, false, listener);
             }, (e) -> {
                 if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
                     // The record stands; rewrite the field from it, so a repeated create or migrate repairs a field that is out of step
@@ -548,6 +912,7 @@ public class ResourceSharingIndexHandler {
                     syncResourceVisibility(
                         resourceId,
                         resourceIndex,
+                        version,
                         ActionListener.wrap(written -> listener.onResponse(null), syncError -> {
                             LOGGER.error(
                                 "Failed to update principals field in [{}] for resource [{}]",
@@ -695,7 +1060,7 @@ public class ResourceSharingIndexHandler {
 
             // We match any doc whose "principals" contains at least one of the entities
             // e.g., "user:alice", "role:admin", "backend:ops"
-            BoolQueryBuilder boolQuery = QueryBuilders.boolQuery().filter(QueryBuilders.termsQuery("all_shared_principals", entities));
+            BoolQueryBuilder boolQuery = QueryBuilders.boolQuery().filter(QueryBuilders.termsQuery(ALL_SHARED_PRINCIPALS_FIELD, entities));
 
             executeIdCollectingSearchRequest(scroll, searchRequest, boolQuery, ActionListener.wrap(resourceIds -> {
                 ctx.restore();
@@ -877,14 +1242,8 @@ public class ResourceSharingIndexHandler {
                     if (item == null || item.isFailed()) continue;
                     final GetResponse gr = item.getResponse();
                     if (gr == null || !gr.isExists()) continue;
-                    try (
-                        XContentParser parser = XContentType.JSON.xContent()
-                            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, gr.getSourceAsString())
-                    ) {
-                        parser.nextToken();
-                        ResourceSharing rs = ResourceSharing.fromXContent(parser);
-                        rs.setResourceId(gr.getId());
-                        records.put(gr.getId(), rs);
+                    try {
+                        records.put(gr.getId(), parseSharingRecord(gr));
                     } catch (Exception ex) {
                         LOGGER.warn("Failed to parse resource-sharing doc id={} from {}", gr.getId(), resourceSharingIndex, ex);
                     }
@@ -924,23 +1283,14 @@ public class ResourceSharingIndexHandler {
                         listener.onResponse(null);
                         return;
                     }
-                    try (
-                        XContentParser parser = XContentType.JSON.xContent()
-                            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, getResponse.getSourceAsString())
-                    ) {
-                        parser.nextToken();
-                        ResourceSharing resourceSharing = ResourceSharing.fromXContent(parser);
-                        resourceSharing.setResourceId(getResponse.getId());
-
-                        LOGGER.debug(
-                            "Successfully fetched document from {} matching resource_id: {} and source_idx: {}",
-                            resourceSharingIndex,
-                            resourceId,
-                            resourceIndex
-                        );
-
-                        listener.onResponse(resourceSharing);
-                    }
+                    ResourceSharing resourceSharing = parseSharingRecord(getResponse);
+                    LOGGER.debug(
+                        "Successfully fetched document from {} matching resource_id: {} and source_idx: {}",
+                        resourceSharingIndex,
+                        resourceId,
+                        resourceIndex
+                    );
+                    listener.onResponse(resourceSharing);
                 } catch (Exception e) {
                     String failureResponse = "Failed to parse document matching resource_id: "
                         + resourceId
@@ -1048,7 +1398,7 @@ public class ResourceSharingIndexHandler {
         try (ThreadContext.StoredContext ctx = threadPool.getThreadContext().stashContext()) {
             IndexRequest ir = client.prepareIndex(resourceSharingIndex)
                 .setId(resourceId)
-                .setRefreshPolicy(WriteRequest.RefreshPolicy.IMMEDIATE)
+                .setRefreshPolicy(RECORD_WRITE_REFRESH)
                 .setSource(sharingInfo.toXContent(jsonBuilder(), ToXContent.EMPTY_PARAMS))
                 .setOpType(DocWriteRequest.OpType.INDEX)
                 .setIfSeqNo(seqNo)
@@ -1058,7 +1408,7 @@ public class ResourceSharingIndexHandler {
             client.index(ir, ActionListener.wrap(idxResponse -> {
                 ctx.restore();
                 LOGGER.info("Successfully updated {} entry for resource {} in index {}.", resourceSharingIndex, resourceId, resourceIndex);
-                syncThenRespond(resourceIndex, sharingInfo, true, listener);
+                syncThenRespond(resourceIndex, sharingInfo, ResourceVersion.UNKNOWN, true, listener);
             }, e -> {
                 ctx.restore();
                 // A concurrent write (e.g. a workspace reconcile) changed the record; re-fetch and re-apply.
@@ -1089,13 +1439,8 @@ public class ResourceSharingIndexHandler {
                     listener.onResponse(null);
                     return;
                 }
-                try (
-                    XContentParser parser = XContentType.JSON.xContent()
-                        .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, getResponse.getSourceAsString())
-                ) {
-                    parser.nextToken();
-                    ResourceSharing resourceSharing = ResourceSharing.fromXContent(parser);
-                    resourceSharing.setResourceId(getResponse.getId());
+                try {
+                    ResourceSharing resourceSharing = parseSharingRecord(getResponse);
                     listener.onResponse(
                         new VersionedResourceSharing(resourceSharing, getResponse.getSeqNo(), getResponse.getPrimaryTerm())
                     );
@@ -1623,17 +1968,19 @@ public class ResourceSharingIndexHandler {
      *
      * @param resourceIndex the index that holds the resource
      * @param sharingInfo   the record just written
+     * @param version       resource document version to start from, or {@link ResourceVersion#UNKNOWN} to read it
      * @param retryable     whether repeating the request rewrites the field; a create cannot be repeated
      * @param listener      the caller to answer
      */
     private void syncThenRespond(
         String resourceIndex,
         ResourceSharing sharingInfo,
+        ResourceVersion version,
         boolean retryable,
         ActionListener<ResourceSharing> listener
     ) {
         String resourceId = sharingInfo.getResourceId();
-        syncResourceVisibility(resourceId, resourceIndex, ActionListener.wrap(written -> {
+        ActionListener<Boolean> respond = ActionListener.wrap(written -> {
             if (written) {
                 listener.onResponse(sharingInfo);
             } else {
@@ -1642,7 +1989,13 @@ public class ResourceSharingIndexHandler {
         }, e -> {
             LOGGER.error("Failed to update principals field in [{}] for resource [{}]", resourceIndex, resourceId, e);
             listener.onFailure(visibilityFailure(resourceId, retryable ? RETRY_REPAIRS : NEXT_WRITE_REPAIRS, e));
-        }));
+        });
+        if (version.isKnown()) {
+            // The version predates the record write, so the record in hand cannot be older than what that version guards
+            syncFromCreatedRecord(resourceId, resourceIndex, sharingInfo, version, respond);
+        } else {
+            syncResourceVisibility(resourceId, resourceIndex, ResourceVersion.UNKNOWN, respond);
+        }
     }
 
 }

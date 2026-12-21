@@ -58,6 +58,7 @@ import org.opensearch.action.admin.indices.get.GetIndexRequest;
 import org.opensearch.action.admin.indices.mapping.get.GetFieldMappingsRequest;
 import org.opensearch.action.admin.indices.mapping.put.AutoPutMappingAction;
 import org.opensearch.action.admin.indices.mapping.put.PutMappingAction;
+import org.opensearch.action.admin.indices.settings.describe.IndicesDescribeSettingsAction;
 import org.opensearch.action.bulk.BulkAction;
 import org.opensearch.action.bulk.BulkItemRequest;
 import org.opensearch.action.bulk.BulkRequest;
@@ -81,7 +82,6 @@ import org.opensearch.cluster.metadata.Metadata;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.common.Strings;
-import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.index.reindex.ReindexAction;
 import org.opensearch.script.mustache.RenderSearchTemplateAction;
 import org.opensearch.security.auditlog.AuditLog;
@@ -129,6 +129,20 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
     );
 
     private static final WildcardMatcher ACTION_MATCHER = WildcardMatcher.from("indices:data/read/*search*");
+
+    /**
+     * indices:* actions that are evaluated as cluster permissions although they live in the indices: namespace: the
+     * request either names no index or spans indices as one request. Exact action names only; prefixes are checked
+     * in {@link #isClusterPerm(String)}.
+     */
+    private static final Set<String> CLUSTER_LEVEL_INDICES_ACTIONS = ImmutableSet.of(
+        BulkAction.NAME,
+        MultiGetAction.NAME,
+        MultiTermVectorsAction.NAME,
+        ReindexAction.NAME,
+        RenderSearchTemplateAction.NAME,
+        IndicesDescribeSettingsAction.NAME
+    );
 
     private static final IndicesOptions ALLOW_EMPTY = IndicesOptions.fromOptions(true, true, false, false);
 
@@ -274,6 +288,11 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
     }
 
     @Override
+    public ImmutableSet<String> resolveMappedRoles(User user) {
+        return roleMapper.mapForRequest(user, threadContext);
+    }
+
+    @Override
     public PrivilegesEvaluationContext createContext(User user, String action) {
         return createContext(user, action, null, null, null);
     }
@@ -286,19 +305,14 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
         ActionRequestMetadata<?, ?> actionRequestMetadata,
         Task task
     ) {
-        TransportAddress caller = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_REMOTE_ADDRESS);
-
+        ImmutableSet<String> mappedRoles = resolveMappedRoles(user);
         ActionPrivileges actionPrivileges;
-        ImmutableSet<String> mappedRoles;
 
         if (user.isPluginUser()) {
-            mappedRoles = ImmutableSet.of();
             actionPrivileges = this.pluginIdToActionPrivileges.getOrDefault(user.getName(), ActionPrivileges.EMPTY);
         } else if (user.isApiTokenRequest()) {
-            mappedRoles = ImmutableSet.of();
             actionPrivileges = this.tokenIdToActionPrivileges.getOrDefault(user.getName(), ActionPrivileges.EMPTY);
         } else {
-            mappedRoles = this.roleMapper.map(user, caller);
             actionPrivileges = this.actionPrivileges.get();
         }
         return new PrivilegesEvaluationContext(
@@ -625,12 +639,8 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
             || action0.startsWith("indices:admin/template/")
             || action0.startsWith("indices:admin/index_template/")
             || action0.startsWith(SearchScrollAction.NAME)
-            || (action0.equals(BulkAction.NAME))
-            || (action0.equals(MultiGetAction.NAME))
-            || (action0.startsWith(MultiSearchAction.NAME))
-            || (action0.equals(MultiTermVectorsAction.NAME))
-            || (action0.equals(ReindexAction.NAME))
-            || (action0.equals(RenderSearchTemplateAction.NAME))
+            || action0.startsWith(MultiSearchAction.NAME)
+            || CLUSTER_LEVEL_INDICES_ACTIONS.contains(action0)
             || !action0.startsWith("indices:"));
     }
 

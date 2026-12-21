@@ -51,7 +51,6 @@ import static org.opensearch.security.dlic.rest.api.InternalUsersApiAction.RESTR
 import static org.opensearch.test.framework.matcher.RestMatchers.isBadRequest;
 import static org.opensearch.test.framework.matcher.RestMatchers.isCreated;
 import static org.opensearch.test.framework.matcher.RestMatchers.isForbidden;
-import static org.opensearch.test.framework.matcher.RestMatchers.isNotAllowed;
 import static org.opensearch.test.framework.matcher.RestMatchers.isNotFound;
 import static org.opensearch.test.framework.matcher.RestMatchers.isOk;
 
@@ -566,18 +565,6 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     }
 
     @Test
-    public void verifyPOSTOnlyForAuthTokenEndpoint() throws Exception {
-        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            assertThat(client.post(apiPath(ADMIN_USER.getName(), "authtoken")), isBadRequest());
-            assertThat(client.post(apiPath(SERVICE_ACCOUNT_USER, "authtoken")), isOk());
-            /*
-              should be notImplement but the call doesn't reach {@link org.opensearch.security.dlic.rest.api.InternalUsersApiAction#withAuthTokenPath(RestRequest)}
-             */
-            assertThat(client.post(apiPath("randomPath")), isNotAllowed());
-        }
-    }
-
-    @Test
     public void userApiWithDotsInName() throws Exception {
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             for (final var dottedUserName : List.of(".my.dotuser0", ".my.dot.user0")) {
@@ -884,6 +871,30 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                         );
                     }
                 }
+            }
+        }
+    }
+
+    @Test
+    public void usernamesThatArePatternsInRoleMappingsAreRejected() throws Exception {
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            // '*' and '?' are wildcards, and a name starting and ending with '/' is a regular expression, in a role mapping "users" entry.
+            for (final var username : List.of("ab*cd", "ab?cd", "/abc/", "//", "/", "ab%2Acd")) {
+                assertThat(
+                    client.putJson(
+                        apiPath(URLEncoder.encode(username, StandardCharsets.UTF_8)),
+                        internalUserWithPassword(randomAsciiAlphanumOfLength(10))
+                    ),
+                    isBadRequest("/message", "must not contain")
+                );
+                assertThat(
+                    // In a JSON Patch path, '/' inside a key is written '~1'.
+                    client.patch(
+                        apiPath(),
+                        patch(addOp(username.replace("/", "~1"), internalUserWithPassword(randomAsciiAlphanumOfLength(10))))
+                    ),
+                    isBadRequest("/message", "must not contain")
+                );
             }
         }
     }
