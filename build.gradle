@@ -539,7 +539,7 @@ configurations {
             force "org.apache.httpcomponents:httpcore:4.4.16"
             force "com.google.errorprone:error_prone_annotations:${versions.error_prone_annotations}"
             force "org.checkerframework:checker-qual:3.55.1"
-            force "ch.qos.logback:logback-classic:1.6.7"
+            force "ch.qos.logback:logback-classic:1.6.8"
             force "commons-io:commons-io:2.22.0"
             force "com.carrotsearch.randomizedtesting:randomizedtesting-runner:2.9.2"
             force "org.hamcrest:hamcrest:2.2"
@@ -745,7 +745,7 @@ dependencies {
     compileOnly "org.bouncycastle:bcpkix-fips:${versions.bouncycastle_pkix}"
     compileOnly "org.bouncycastle:bcutil-fips:${versions.bouncycastle_util}"
     implementation 'org.ldaptive:ldaptive:1.2.3'
-    implementation 'com.nimbusds:nimbus-jose-jwt:10.10'
+    implementation 'com.nimbusds:nimbus-jose-jwt:10.11.1'
     implementation 'com.rfksystems:blake2b:2.0.0'
     implementation "com.password4j:password4j:${versions.password4j}"
     implementation "com.github.seancfoley:ipaddress:5.6.2"
