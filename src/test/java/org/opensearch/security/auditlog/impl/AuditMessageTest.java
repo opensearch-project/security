@@ -47,6 +47,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.opensearch.security.auditlog.impl.AuditMessage.SPLIT_MESSAGE_IDENTIFIER;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -812,5 +813,14 @@ public class AuditMessageTest {
     public void testAddQueryWlmAllNullWritesNothing() {
         message.addQueryWlm(null, null, null, null, null, null);
         assertNull(message.getAsMap().get(AuditMessage.QUERY_WLM));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testAddQueryFailureDetailsWhitespaceOnlyMessageHasNoMessageKey() {
+        message.addQueryFailureDetails("error", "engine", "   ");
+        Map<String, Object> details = (Map<String, Object>) message.getAsMap().get(AuditMessage.REQUEST_FAILURE_DETAILS);
+        assertThat(details.get("type"), is("error"));
+        assertFalse(details.containsKey("message"));
     }
 }

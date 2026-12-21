@@ -530,9 +530,11 @@ public final class AuditMessage {
         if (source != null) {
             details.put("source", source);
         }
-        if (message != null && !message.isEmpty()) {
+        if (message != null) {
             String collapsed = message.replaceAll("\\s+", " ").trim();
-            details.put("message", truncate(collapsed, MAX_FAILURE_MESSAGE_LENGTH));
+            if (!collapsed.isEmpty()) {
+                details.put("message", truncate(collapsed, MAX_FAILURE_MESSAGE_LENGTH));
+            }
         }
         auditInfo.put(REQUEST_FAILURE_DETAILS, details);
     }
