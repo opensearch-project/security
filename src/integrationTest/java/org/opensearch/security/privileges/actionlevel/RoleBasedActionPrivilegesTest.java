@@ -10,6 +10,7 @@
  */
 package org.opensearch.security.privileges.actionlevel;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -97,8 +98,7 @@ public class RoleBasedActionPrivilegesTest {
     public static class ClusterPrivileges {
         @Test
         public void asyncSearchSeparatesOperationsMonitoringAndIndexAccess() throws Exception {
-            var groups = DefaultObjectMapper.yamlMapper()
-                .readTree(getClass().getResourceAsStream("/static_config/static_action_groups.yml"));
+            var groups = DefaultObjectMapper.yamlMapper().readTree(Path.of("../../../config/action_groups.yml").toFile());
             var actionGroups = new FlattenedActionGroups(SecurityDynamicConfiguration.fromNode(groups, CType.ACTIONGROUPS, 2, 0, 0));
             var roles = SecurityDynamicConfiguration.fromYaml("""
                 analyst:
