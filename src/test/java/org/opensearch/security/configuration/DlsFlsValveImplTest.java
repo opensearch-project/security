@@ -57,8 +57,7 @@ import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
 import org.opensearch.security.privileges.dlsfls.FieldMasking;
 import org.opensearch.security.privileges.dlsfls.FieldPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
-import org.opensearch.security.resources.ResourcePluginInfo;
-import org.opensearch.security.setting.OpensearchDynamicSetting;
+import org.opensearch.security.resources.ResourceSharingReadRestrictions;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
@@ -171,9 +170,6 @@ public class DlsFlsValveImplTest {
         when(baseContext.config()).thenReturn(config);
 
         ClusterService clusterService = mock(ClusterService.class);
-        @SuppressWarnings("unchecked")
-        OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting = mock(OpensearchDynamicSetting.class);
-        when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(false);
         DlsFlsValveImpl valve = new DlsFlsValveImpl(
             Settings.EMPTY,
             mock(Client.class),
@@ -182,8 +178,7 @@ public class DlsFlsValveImplTest {
             threadPool,
             baseContext,
             mock(AdminDNs.class),
-            mock(ResourcePluginInfo.class),
-            resourceSharingEnabledSetting
+            mock(ResourceSharingReadRestrictions.class)
         );
 
         boolean result = valve.invoke(context, mock(ActionListener.class));
@@ -558,9 +553,6 @@ public class DlsFlsValveImplTest {
         when(clusterState.nodes()).thenReturn(nodes);
         ClusterService clusterService = mock(ClusterService.class);
         when(clusterService.state()).thenReturn(clusterState);
-        @SuppressWarnings("unchecked")
-        OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting = mock(OpensearchDynamicSetting.class);
-        when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(false);
         Client nodeClient = mock(Client.class);
         @SuppressWarnings("unchecked")
         ActionListener<Object> listener = mock(ActionListener.class);
@@ -582,8 +574,7 @@ public class DlsFlsValveImplTest {
             threadPool,
             baseContext,
             mock(AdminDNs.class),
-            mock(ResourcePluginInfo.class),
-            resourceSharingEnabledSetting
+            mock(ResourceSharingReadRestrictions.class)
         );
 
         boolean result = valve.invoke(context, listener);
@@ -644,8 +635,6 @@ public class DlsFlsValveImplTest {
         when(searchContext.getQueryShardContext()).thenReturn(queryShardContext);
 
         ClusterService clusterService = mock(ClusterService.class);
-        @SuppressWarnings("unchecked")
-        OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting = mock(OpensearchDynamicSetting.class);
         DlsFlsValveImpl valve = new DlsFlsValveImpl(
             Settings.EMPTY,
             mock(Client.class),
@@ -654,8 +643,7 @@ public class DlsFlsValveImplTest {
             threadPool,
             baseContext,
             mock(AdminDNs.class),
-            mock(ResourcePluginInfo.class),
-            resourceSharingEnabledSetting
+            mock(ResourceSharingReadRestrictions.class)
         );
 
         valve.handleSearchContext(searchContext, threadPool);

@@ -215,6 +215,7 @@ import org.opensearch.security.resources.ResourceAccessLevelHelper;
 import org.opensearch.security.resources.ResourceIndexListener;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.resources.ResourceSharingIndexHandler;
+import org.opensearch.security.resources.ResourceSharingReadRestrictions;
 import org.opensearch.security.resources.api.list.AccessibleResourcesRestAction;
 import org.opensearch.security.resources.api.list.ResourceTypesRestAction;
 import org.opensearch.security.resources.api.share.ShareAction;
@@ -1682,7 +1683,14 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         this.privilegesConfiguration = privilegesConfiguration;
 
         dlsFlsBaseContext = new DlsFlsBaseContext(privilegesConfiguration, threadPool.getThreadContext(), adminDns);
-        readAccessPolicyProvider = new ReadAccessPolicyProviderImpl(dlsFlsBaseContext);
+        ResourceSharingReadRestrictions resourceSharingReadRestrictions = new ResourceSharingReadRestrictions(
+            threadPool.getThreadContext(),
+            adminDns,
+            resourcePluginInfo,
+            resourceSharingEnabledSetting,
+            xContentRegistry
+        );
+        readAccessPolicyProvider = new ReadAccessPolicyProviderImpl(dlsFlsBaseContext, resourceSharingReadRestrictions);
 
         if (sslConfig.isSslOnlyMode()) {
             dlsFlsValve = new DlsFlsRequestValve.NoopDlsFlsRequestValve();
@@ -1695,8 +1703,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 threadPool,
                 dlsFlsBaseContext,
                 adminDns,
-                resourcePluginInfo,
-                resourceSharingEnabledSetting
+                resourceSharingReadRestrictions
             );
         }
 

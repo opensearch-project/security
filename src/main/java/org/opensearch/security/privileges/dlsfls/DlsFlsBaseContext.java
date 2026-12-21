@@ -38,8 +38,10 @@ public class DlsFlsBaseContext {
     }
 
     /**
-     * Returns the PrivilegesEvaluationContext for the current thread. Returns null if the current thread is not
-     * associated with a user. This indicates a system action. In these cases, no privilege evaluation should be performed.
+     * Returns the PrivilegesEvaluationContext for the current thread. Returns null if the DLS, FLS and field masking rules
+     * of roles do not apply to the current request. This is the case for internal and plugin requests, for admins and for
+     * API token requests. Note that internal and plugin requests can be restricted by resource sharing instead, see
+     * {@link org.opensearch.security.resources.ResourceSharingReadRestrictions}.
      */
     public PrivilegesEvaluationContext getPrivilegesEvaluationContext() {
         if (threadContext.getTransient("tmp_dls_fls_ctx") != null) {

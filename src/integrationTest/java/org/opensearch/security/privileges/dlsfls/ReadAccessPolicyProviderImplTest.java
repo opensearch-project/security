@@ -13,6 +13,7 @@ package org.opensearch.security.privileges.dlsfls;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import com.google.common.collect.ImmutableMap;
@@ -31,6 +32,7 @@ import org.opensearch.index.security.FieldValueTransformation;
 import org.opensearch.index.security.IndexReadAccessPolicy;
 import org.opensearch.security.privileges.CompiledRoles;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
+import org.opensearch.security.resources.ResourceSharingReadRestrictions;
 import org.opensearch.security.securityconf.FlattenedActionGroups;
 import org.opensearch.security.util.MockPrivilegeEvaluationContextBuilder;
 import org.opensearch.test.framework.TestSecurityConfig;
@@ -57,6 +59,7 @@ import static org.mockito.Mockito.when;
     ReadAccessPolicyProviderImplTest.DocumentLevel.class,
     ReadAccessPolicyProviderImplTest.FieldLevel.class,
     ReadAccessPolicyProviderImplTest.FieldValueTransformations.class,
+    ReadAccessPolicyProviderImplTest.ResourceSharing.class,
     ReadAccessPolicyProviderImplTest.DocumentLevelPolicy.class })
 public class ReadAccessPolicyProviderImplTest {
 
@@ -65,7 +68,7 @@ public class ReadAccessPolicyProviderImplTest {
     public static class DocumentLevel {
         @Test
         public void unrestrictedWithoutUserContext() {
-            ReadAccessPolicyProviderImpl provider = new ReadAccessPolicyProviderImpl(mock(DlsFlsBaseContext.class));
+            ReadAccessPolicyProviderImpl provider = provider(mock(DlsFlsBaseContext.class));
 
             assertThat(
                 provider.getDocumentLevelReadAccessPolicy(List.of("logs-a")),
@@ -160,7 +163,7 @@ public class ReadAccessPolicyProviderImplTest {
     public static class FieldLevel {
         @Test
         public void unrestrictedWithoutUserContext() {
-            ReadAccessPolicyProviderImpl provider = new ReadAccessPolicyProviderImpl(mock(DlsFlsBaseContext.class));
+            ReadAccessPolicyProviderImpl provider = provider(mock(DlsFlsBaseContext.class));
 
             assertThat(provider.getFieldLevelReadAccessPolicy("logs-a"), sameInstance(IndexReadAccessPolicy.FieldLevel.unrestricted()));
             assertFalse(provider.hasAnyFieldLevelAccessPolicyRestrictions());
@@ -267,9 +270,7 @@ public class ReadAccessPolicyProviderImplTest {
                 ctx("fls_role"),
                 new TestSecurityConfig.Role("fls_role").indexPermissions("*").fls("~secret").on("logs-*")
             );
-            IndexReadAccessPolicy.FieldLevel policy = new ReadAccessPolicyProviderImpl(baseContext).getFieldLevelReadAccessPolicy(
-                List.of("logs-a")
-            );
+            IndexReadAccessPolicy.FieldLevel policy = provider(baseContext).getFieldLevelReadAccessPolicy(List.of("logs-a"));
 
             when(baseContext.getPrivilegesEvaluationContext()).thenReturn(null);
 
@@ -291,7 +292,7 @@ public class ReadAccessPolicyProviderImplTest {
     public static class FieldValueTransformations {
         @Test
         public void unrestrictedWithoutUserContext() {
-            ReadAccessPolicyProviderImpl provider = new ReadAccessPolicyProviderImpl(mock(DlsFlsBaseContext.class));
+            ReadAccessPolicyProviderImpl provider = provider(mock(DlsFlsBaseContext.class));
 
             IndexReadAccessPolicy.FieldValueTransformations policy = provider.getFieldValueTransformationPolicy(List.of("logs-a"));
 
@@ -325,7 +326,7 @@ public class ReadAccessPolicyProviderImplTest {
                 new TestSecurityConfig.Role("fm_role").indexPermissions("*").maskedFields("secret::SHA-256").on("logs-*"),
                 new TestSecurityConfig.Role("non_fm_role").indexPermissions("*").on("public")
             );
-            ReadAccessPolicyProviderImpl provider = new ReadAccessPolicyProviderImpl(baseContext);
+            ReadAccessPolicyProviderImpl provider = provider(baseContext);
 
             IndexReadAccessPolicy.FieldValueTransformations policy = provider.getFieldValueTransformationPolicy(
                 List.of("logs-a", "logs-b", "public")
@@ -405,6 +406,60 @@ public class ReadAccessPolicyProviderImplTest {
     }
 
     /**
+     * Tests on internal and plugin requests, which are restricted by resource sharing.
+     */
+    public static class ResourceSharing {
+        @Test
+        public void usesRestrictionsOfResourceSharing() {
+            QueryBuilder sharedResources = QueryBuilders.termsQuery("all_shared_principals", "user:alice");
+            ResourceSharingReadRestrictions resourceSharingReadRestrictions = mock(ResourceSharingReadRestrictions.class);
+            when(resourceSharingReadRestrictions.getRestrictions(List.of("resources", "logs-a"))).thenReturn(
+                Optional.of(
+                    new IndexToRuleMap<>(
+                        ImmutableMap.of(
+                            "resources",
+                            new DlsRestriction(
+                                List.of(new DocumentPrivileges.RenderedDlsQuery(sharedResources, sharedResources.toString()))
+                            ),
+                            "logs-a",
+                            DlsRestriction.NONE
+                        )
+                    )
+                )
+            );
+            when(resourceSharingReadRestrictions.hasAnyRestrictions()).thenReturn(true);
+            ReadAccessPolicyProviderImpl provider = new ReadAccessPolicyProviderImpl(
+                mock(DlsFlsBaseContext.class),
+                resourceSharingReadRestrictions
+            );
+
+            IndexReadAccessPolicy.DocumentLevel policy = provider.getDocumentLevelReadAccessPolicy(List.of("resources", "logs-a"));
+
+            assertTrue(policy.hasRestrictions());
+            assertThat(policy.ruleForIndex("resources").query(), sameInstance(sharedResources));
+            assertFalse(policy.ruleForIndex("logs-a").hasRestrictions());
+            assertTrue(provider.hasAnyDocumentLevelAccessPolicyRestrictions());
+        }
+
+        @Test
+        public void unrestrictedIfResourceSharingRestrictsNoIndex() {
+            ResourceSharingReadRestrictions resourceSharingReadRestrictions = mock(ResourceSharingReadRestrictions.class);
+            when(resourceSharingReadRestrictions.getRestrictions(List.of("logs-a"))).thenReturn(
+                Optional.of(new IndexToRuleMap<>(ImmutableMap.of("logs-a", DlsRestriction.NONE)))
+            );
+            ReadAccessPolicyProviderImpl provider = new ReadAccessPolicyProviderImpl(
+                mock(DlsFlsBaseContext.class),
+                resourceSharingReadRestrictions
+            );
+
+            assertThat(
+                provider.getDocumentLevelReadAccessPolicy(List.of("logs-a")),
+                sameInstance(IndexReadAccessPolicy.DocumentLevel.unrestricted())
+            );
+        }
+    }
+
+    /**
      * Unit tests on the inner class ReadAccessPolicyProviderImpl.DocumentLevelPolicy
      */
     public static class DocumentLevelPolicy {
@@ -440,7 +495,11 @@ public class ReadAccessPolicyProviderImplTest {
     }
 
     static ReadAccessPolicyProviderImpl provider(PrivilegesEvaluationContext context, TestSecurityConfig.Role... roles) {
-        return new ReadAccessPolicyProviderImpl(baseContext(context, roles));
+        return provider(baseContext(context, roles));
+    }
+
+    static ReadAccessPolicyProviderImpl provider(DlsFlsBaseContext baseContext) {
+        return new ReadAccessPolicyProviderImpl(baseContext, mock(ResourceSharingReadRestrictions.class));
     }
 
     static DlsFlsBaseContext baseContext(PrivilegesEvaluationContext context, TestSecurityConfig.Role... roles) {

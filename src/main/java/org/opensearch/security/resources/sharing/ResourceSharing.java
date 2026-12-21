@@ -519,7 +519,7 @@ public class ResourceSharing implements ToXContentFragment, NamedWriteable {
         }
 
         // Workspace membership is not a principal: DLS filters the resource's own `workspaces` field instead
-        // (see ResourceSharingDlsUtils). This list stays usernames/roles only.
+        // (see ResourceSharingReadRestrictions). This list stays usernames/roles only.
 
         // Add shared recipients
         if (shareWith != null) {

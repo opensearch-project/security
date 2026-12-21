@@ -17,6 +17,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.StreamSupport;
@@ -84,13 +85,10 @@ import org.opensearch.security.privileges.dlsfls.DlsFlsProcessedConfig;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
 import org.opensearch.security.privileges.dlsfls.FieldMasking;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
-import org.opensearch.security.resources.ResourcePluginInfo;
-import org.opensearch.security.resources.ResourceSharingDlsUtils;
-import org.opensearch.security.setting.OpensearchDynamicSetting;
+import org.opensearch.security.resources.ResourceSharingReadRestrictions;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.support.HeaderHelper;
 import org.opensearch.security.support.SecuritySettings;
-import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 import org.opensearch.security.util.ParentChildrenQueryDetector;
 import org.opensearch.threadpool.ThreadPool;
@@ -113,8 +111,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
     private final FieldMasking.Config fieldMaskingConfig;
     private final Settings settings;
     private final AdminDNs adminDNs;
-    private final OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting;
-    private final ResourcePluginInfo resourcePluginInfo;
+    private final ResourceSharingReadRestrictions resourceSharingReadRestrictions;
     private volatile boolean dlsWriteBlockedEnabled;
 
     public DlsFlsValveImpl(
@@ -125,8 +122,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         ThreadPool threadPool,
         DlsFlsBaseContext dlsFlsBaseContext,
         AdminDNs adminDNs,
-        ResourcePluginInfo resourcePluginInfo,
-        OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting
+        ResourceSharingReadRestrictions resourceSharingReadRestrictions
     ) {
         super();
         this.nodeClient = nodeClient;
@@ -138,7 +134,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         this.dlsFlsBaseContext = dlsFlsBaseContext;
         this.settings = settings;
         this.adminDNs = adminDNs;
-        this.resourcePluginInfo = resourcePluginInfo;
+        this.resourceSharingReadRestrictions = resourceSharingReadRestrictions;
 
         clusterService.addListener(event -> {
             DlsFlsProcessedConfig config = this.dlsFlsBaseContext.config();
@@ -167,7 +163,6 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
             clusterService.getClusterSettings()
                 .addSettingsUpdateConsumer(SecuritySettings.ALLOW_NOW_IN_DLS, dlsFlsBaseContext::setAllowNowInDlsQuery);
         }
-        this.resourceSharingEnabledSetting = resourceSharingEnabledSetting;
     }
 
     /**
@@ -188,30 +183,27 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         OptionallyResolvedIndices resolved = context.getResolvedIndices();
         ActionRequest request = context.getRequest();
         if (HeaderHelper.isInternalOrPluginRequest(threadContext)) {
-            if (resourceSharingEnabledSetting.getDynamicSettingValue()
-                && request instanceof SearchRequest
-                && resolved instanceof ResolvedIndices resolvedIndices) {
-                Set<String> protectedIndices = resourcePluginInfo.getResourceIndicesForProtectedTypes();
-                WildcardMatcher resourceIndicesMatcher = WildcardMatcher.from(protectedIndices);
+            if (request instanceof SearchRequest
+                && resolved instanceof ResolvedIndices resolvedIndices
+                && resourceSharingReadRestrictions.hasAnyRestrictions()) {
                 Set<String> resolvedIndexNames = resolvedIndices.local().namesOfIndices(context.clusterState());
-                if (resourceIndicesMatcher.matchAll(resolvedIndexNames)) {
-                    IndexToRuleMap<DlsRestriction> sharedResourceMap = ResourceSharingDlsUtils.resourceRestrictions(
-                        namedXContentRegistry,
-                        resolvedIndexNames,
-                        user,
-                        resourcePluginInfo
+                // Searches which also include other indices are not restricted here
+                if (resourceSharingReadRestrictions.areAllResourceIndices(resolvedIndexNames)) {
+                    Optional<IndexToRuleMap<DlsRestriction>> sharedResourceMap = resourceSharingReadRestrictions.getRestrictions(
+                        resolvedIndexNames
                     );
-
-                    return DlsFilterLevelActionHandler.handle(
-                        context,
-                        sharedResourceMap,
-                        listener,
-                        nodeClient,
-                        clusterService,
-                        OpenSearchSecurityPlugin.GuiceHolder.getIndicesService(),
-                        threadContext,
-                        DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
-                    );
+                    if (sharedResourceMap.isPresent()) {
+                        return DlsFilterLevelActionHandler.handle(
+                            context,
+                            sharedResourceMap.get(),
+                            listener,
+                            nodeClient,
+                            clusterService,
+                            OpenSearchSecurityPlugin.GuiceHolder.getIndicesService(),
+                            threadContext,
+                            DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+                        );
+                    }
                 }
             }
             return true;

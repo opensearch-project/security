@@ -15,6 +15,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
@@ -29,6 +30,7 @@ import org.opensearch.index.security.IndexReadAccessPolicy;
 import org.opensearch.index.security.ReadAccessPolicyProvider;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.PrivilegesEvaluationException;
+import org.opensearch.security.resources.ResourceSharingReadRestrictions;
 
 /**
  * Security plugin implementation of ReadAccessPolicyProvider.
@@ -36,18 +38,31 @@ import org.opensearch.security.privileges.PrivilegesEvaluationException;
  * <p>ReadAccessPolicyProvider defines important API contracts which must be fulfilled by this class. Check the comments
  * in ReadAccessPolicyProvider.
  *
- *
+ * <p>The document-level policy of internal and plugin requests consists of the restrictions of resource sharing, see
+ * {@link ResourceSharingReadRestrictions}. The policies of all other requests consist of the DLS, FLS and field masking
+ * rules of the roles of the user.
  */
 public final class ReadAccessPolicyProviderImpl implements ReadAccessPolicyProvider {
 
     private final DlsFlsBaseContext baseContext;
+    private final ResourceSharingReadRestrictions resourceSharingReadRestrictions;
 
-    public ReadAccessPolicyProviderImpl(DlsFlsBaseContext baseContext) {
+    public ReadAccessPolicyProviderImpl(DlsFlsBaseContext baseContext, ResourceSharingReadRestrictions resourceSharingReadRestrictions) {
         this.baseContext = baseContext;
+        this.resourceSharingReadRestrictions = resourceSharingReadRestrictions;
     }
 
     @Override
     public IndexReadAccessPolicy.DocumentLevel getDocumentLevelReadAccessPolicy(List<String> concreteIndices) {
+        Optional<IndexToRuleMap<DlsRestriction>> resourceSharingRestrictions = resourceSharingReadRestrictions.getRestrictions(
+            concreteIndices
+        );
+        if (resourceSharingRestrictions.isPresent()) {
+            return resourceSharingRestrictions.get().isUnrestricted()
+                ? IndexReadAccessPolicy.DocumentLevel.unrestricted()
+                : new DocumentLevelPolicy(resourceSharingRestrictions.get().getIndexMap());
+        }
+
         PrivilegesEvaluationContext privilegesContext = baseContext.getPrivilegesEvaluationContext();
         if (privilegesContext == null) {
             return IndexReadAccessPolicy.DocumentLevel.unrestricted();
@@ -72,6 +87,9 @@ public final class ReadAccessPolicyProviderImpl implements ReadAccessPolicyProvi
 
     @Override
     public boolean hasAnyDocumentLevelAccessPolicyRestrictions() {
+        if (resourceSharingReadRestrictions.hasAnyRestrictions()) {
+            return true;
+        }
         PrivilegesEvaluationContext privilegesContext = baseContext.getPrivilegesEvaluationContext();
         if (privilegesContext == null) {
             return false;
