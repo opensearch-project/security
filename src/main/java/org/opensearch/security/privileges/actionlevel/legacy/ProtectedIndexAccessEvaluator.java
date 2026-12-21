@@ -62,6 +62,8 @@ public class ProtectedIndexAccessEvaluator {
         indexDeniedActionPatterns.add("indices:admin/freeze*");
         indexDeniedActionPatterns.add("indices:admin/settings/update*");
         indexDeniedActionPatterns.add("indices:admin/aliases");
+        indexDeniedActionPatterns.add("indices:admin/block/add*");
+        indexDeniedActionPatterns.add("indices:admin/resize*");
         indexDeniedActionPatterns.add("indices:admin/close*");
         indexDeniedActionPatterns.add("cluster:admin/snapshot/restore*");
         this.deniedActionMatcher = WildcardMatcher.from(indexDeniedActionPatterns);
