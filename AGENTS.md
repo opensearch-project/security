@@ -133,6 +133,16 @@ opensearch_version = System.getProperty("opensearch.version", "3.8.0-SNAPSHOT")
   `org.gradle.test.worker` property (or the legacy `forkno` property). Do not
   override either property with a shared value when using parallel test forks.
 
+### FIPS Tests
+
+- When a test behaves differently in FIPS mode, do not branch on `FipsMode.isEnabled()` in the test class. Add a variant that
+  extends it and overrides only the difference: `<Base>FipsTests` for unit tests, `<Base>FipsIT` for integration tests, where
+  `<Base>` is the class name without its `Test`, `Tests`, `IT` or `IntegrationTest` suffix. In FIPS mode the variant runs
+  instead of the base class; otherwise it is not compiled. Shared test framework code may branch. See `gradle/fips.gradle`.
+- If a whole class cannot work in FIPS mode, for example because it tests BCrypt, give the variant `@Ignore` with the reason.
+- Set `OPENSEARCH_FIPS_MODE=true` to run tests in FIPS mode, see
+  [Running tests in FIPS mode](docs/DEVELOPER_GUIDE.md#running-tests-in-fips-mode).
+
 ## Code Style and Static Analysis
 
 ### Formatting (Spotless + Eclipse JDT)
