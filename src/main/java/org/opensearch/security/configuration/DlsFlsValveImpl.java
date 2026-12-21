@@ -50,6 +50,7 @@ import org.opensearch.common.util.FeatureFlags;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
+import org.opensearch.core.common.io.stream.NamedWriteableRegistry;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.MediaTypeRegistry;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
@@ -120,15 +121,18 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
     private final OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting;
     private final ResourcePluginInfo resourcePluginInfo;
     private volatile boolean dlsWriteBlockedEnabled;
+    private final NamedWriteableRegistry namedWriteableRegistry;
     private final boolean coreVisibleSubsetStatistics;
     private final AtomicBoolean coreFeatureWarned = new AtomicBoolean();
-    private volatile boolean visibleSubsetStatisticsEnabled;
+    private final AtomicBoolean modeNoted = new AtomicBoolean();
+    private volatile DlsFilterLevelActionHandler.VisibleSubsetStatistics visibleSubsetStatistics;
 
     public DlsFlsValveImpl(
         Settings settings,
         Client nodeClient,
         ClusterService clusterService,
         NamedXContentRegistry namedXContentRegistry,
+        NamedWriteableRegistry namedWriteableRegistry,
         ThreadPool threadPool,
         DlsFlsBaseContext dlsFlsBaseContext,
         AdminDNs adminDNs,
@@ -141,6 +145,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         this.threadContext = threadPool.getThreadContext();
         this.mode = Mode.get(settings);
         this.namedXContentRegistry = namedXContentRegistry;
+        this.namedWriteableRegistry = namedWriteableRegistry;
         this.fieldMaskingConfig = FieldMasking.Config.fromSettings(settings);
         this.dlsFlsBaseContext = dlsFlsBaseContext;
         this.settings = settings;
@@ -461,7 +466,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                             ? DlsFilterLevelActionHandler.QueryHandling.HYBRID_FILTER_LEVEL
                             : DlsFilterLevelActionHandler.QueryHandling.HYBRID_WITH_READER_DLS)
                         : DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL,
-                    visibleSubsetStatisticsEnabled
+                    visibleSubsetStatistics,
+                    namedWriteableRegistry
                 );
             } else {
                 return true;
@@ -486,8 +492,9 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
     }
 
     /**
-     * Applies the visible subset statistics setting. Without the core feature, core cannot read the marker that declares
-     * the subset, so the setting has no effect and a warning is logged once.
+     * Applies the visible subset statistics setting. The setting has no effect without the core feature, because core
+     * cannot read the marker that declares the subset, and in the {@code lucene_level} DLS mode, because only
+     * filter-level DLS declares the subset. Each case is logged once.
      */
     private void setVisibleSubsetStatistics(boolean enabled) {
         if (enabled && !coreVisibleSubsetStatistics && coreFeatureWarned.compareAndSet(false, true)) {
@@ -497,7 +504,23 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 VISIBLE_SUBSET_STATISTICS_FEATURE_FLAG
             );
         }
-        visibleSubsetStatisticsEnabled = enabled && coreVisibleSubsetStatistics;
+        if (enabled && mode != Mode.FILTER_LEVEL && modeNoted.compareAndSet(false, true)) {
+            if (mode == Mode.LUCENE_LEVEL) {
+                log.warn("{} has no effect in lucene_level mode", SecuritySettings.DLS_VISIBLE_SUBSET_STATISTICS.getKey());
+            } else {
+                log.info(
+                    "{} applies in adaptive mode only to searches with terms lookup DLS rules, which use filter-level DLS",
+                    SecuritySettings.DLS_VISIBLE_SUBSET_STATISTICS.getKey()
+                );
+            }
+        }
+        if (!enabled) {
+            visibleSubsetStatistics = DlsFilterLevelActionHandler.VisibleSubsetStatistics.OFF;
+        } else if (coreVisibleSubsetStatistics) {
+            visibleSubsetStatistics = DlsFilterLevelActionHandler.VisibleSubsetStatistics.ON;
+        } else {
+            visibleSubsetStatistics = DlsFilterLevelActionHandler.VisibleSubsetStatistics.CORE_FEATURE_OFF;
+        }
     }
 
     static boolean isLocalOnlyRequest(OptionallyResolvedIndices resolved) {

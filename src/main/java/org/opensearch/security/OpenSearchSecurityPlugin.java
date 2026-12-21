@@ -1675,6 +1675,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 localClient,
                 clusterService,
                 xContentRegistry,
+                namedWriteableRegistry,
                 threadPool,
                 dlsFlsBaseContext,
                 adminDns,

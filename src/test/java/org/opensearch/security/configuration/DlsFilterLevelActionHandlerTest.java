@@ -11,6 +11,7 @@
 
 package org.opensearch.security.configuration;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -22,6 +23,7 @@ import com.google.common.collect.Maps;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.lucene.search.BooleanClause;
+import org.junit.Assume;
 import org.junit.Test;
 
 import org.opensearch.OpenSearchSecurityException;
@@ -31,6 +33,7 @@ import org.opensearch.action.OriginalIndices;
 import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.MultiGetRequest;
+import org.opensearch.action.search.SearchContextId;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.IndicesOptions;
@@ -44,16 +47,21 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.common.io.stream.NamedWriteableRegistry;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.indices.TermsLookup;
+import org.opensearch.search.SearchModule;
+import org.opensearch.search.builder.PointInTimeBuilder;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.internal.AliasFilter;
 import org.opensearch.search.internal.VisibleSubsetQueryBuilder;
 import org.opensearch.search.suggest.SuggestBuilder;
 import org.opensearch.search.suggest.term.TermSuggestionBuilder;
+import org.opensearch.security.configuration.DlsFilterLevelActionHandler.VisibleSubsetStatistics;
 import org.opensearch.security.privileges.DocumentAllowList;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
@@ -1568,6 +1576,68 @@ public class DlsFilterLevelActionHandlerTest {
         assertThat(hasVisibleSubset(searchedQuery(hybrid, null, true)), is(false));
     }
 
+    @Test
+    public void addsNoVisibleSubsetWithoutTheCoreFeature() {
+        QueryBuilder query = searchedQuery(
+            SearchSourceBuilder.searchSource().query(QueryBuilders.matchQuery("body", "blue")),
+            null,
+            ResolvedIndices.of("index"),
+            null,
+            VisibleSubsetStatistics.CORE_FEATURE_OFF
+        );
+        assertThat(query, is(createDlsQuery().must(QueryBuilders.matchQuery("body", "blue"))));
+    }
+
+    @Test
+    public void declaresTheVisibleSubsetOfAPointInTimeWithoutAFilteredStatsAlias() {
+        String id = pointInTimeId(new AliasFilter(QueryBuilders.termQuery("tenant", "allowed"), "view"));
+        assertThat(hasVisibleSubset(pointInTimeSearchedQuery(id)), is(true));
+    }
+
+    @Test
+    public void addsNoVisibleSubsetToAPointInTimeOfAFilteredStatsAlias() {
+        Assume.assumeTrue("this core has no filtered_stats alias scoring mode", FILTERED_STATS_ALIASES);
+        AliasFilter.ScoringMode filteredStats = AliasFilter.ScoringMode.fromString(DlsFilterLevelActionHandler.FILTERED_STATS_SCORING_MODE);
+        String id = pointInTimeId(new AliasFilter(QueryBuilders.termQuery("tenant", "allowed"), filteredStats, "view"));
+        assertThat(hasVisibleSubset(pointInTimeSearchedQuery(id)), is(false));
+        assertThat(
+            "a filtered_stats alias without a filter declares no subset",
+            hasVisibleSubset(pointInTimeSearchedQuery(pointInTimeId(new AliasFilter(null, filteredStats, "view")))),
+            is(true)
+        );
+    }
+
+    @Test
+    public void addsNoVisibleSubsetToAPointInTimeWithAnIdThatCannotBeRead() {
+        assertThat(hasVisibleSubset(pointInTimeSearchedQuery("not-a-point-in-time-id")), is(false));
+    }
+
+    /** Whether this core has the filtered_stats alias scoring mode. */
+    private static final boolean FILTERED_STATS_ALIASES = Arrays.stream(AliasFilter.ScoringMode.values())
+        .anyMatch(mode -> DlsFilterLevelActionHandler.FILTERED_STATS_SCORING_MODE.equals(mode.value()));
+
+    private static final NamedWriteableRegistry NAMED_WRITEABLE_REGISTRY = new NamedWriteableRegistry(
+        new SearchModule(Settings.EMPTY, List.of()).getNamedWriteables()
+    );
+
+    /** A point-in-time id whose only index has {@code aliasFilter}. */
+    private static String pointInTimeId(AliasFilter aliasFilter) {
+        return SearchContextId.encode(List.of(), Map.of("index-uuid", aliasFilter), Version.CURRENT);
+    }
+
+    /** The query the handler dispatches for a local search of the point in time {@code id}. */
+    private static QueryBuilder pointInTimeSearchedQuery(String id) {
+        return searchedQuery(
+            SearchSourceBuilder.searchSource()
+                .query(QueryBuilders.matchQuery("body", "blue"))
+                .pointInTimeBuilder(new PointInTimeBuilder(id)),
+            null,
+            ResolvedIndices.of("index"),
+            null,
+            VisibleSubsetStatistics.ON
+        );
+    }
+
     private static boolean hasVisibleSubset(QueryBuilder query) {
         return QueryBuilderTraverser.exists(query, q -> q instanceof VisibleSubsetQueryBuilder);
     }
@@ -1603,6 +1673,23 @@ public class DlsFilterLevelActionHandlerTest {
         String localClusterAlias,
         boolean visibleSubsetStatistics
     ) {
+        return searchedQuery(
+            SearchSourceBuilder.searchSource().query(query),
+            alias,
+            resolved,
+            localClusterAlias,
+            visibleSubsetStatistics ? VisibleSubsetStatistics.ON : VisibleSubsetStatistics.OFF
+        );
+    }
+
+    /** As {@link #searchedQuery(QueryBuilder, AliasMetadata, ResolvedIndices, String, boolean)}, for a search of {@code source}. */
+    private static QueryBuilder searchedQuery(
+        SearchSourceBuilder source,
+        AliasMetadata alias,
+        ResolvedIndices resolved,
+        String localClusterAlias,
+        VisibleSubsetStatistics visibleSubsetStatistics
+    ) {
         IndexMetadata.Builder indexBuilder = IndexMetadata.builder("index")
             .settings(Settings.builder().put(IndexMetadata.SETTING_VERSION_CREATED, Version.CURRENT))
             .numberOfShards(1)
@@ -1624,7 +1711,7 @@ public class DlsFilterLevelActionHandlerTest {
         }
         ClusterService clusterService = mock(ClusterService.class);
         when(clusterService.state()).thenReturn(state);
-        SearchRequest request = spy(new SearchRequest("index").source(SearchSourceBuilder.searchSource().query(query)));
+        SearchRequest request = spy(new SearchRequest("index").source(source));
         doReturn(localClusterAlias).when(request).getLocalClusterAlias();
         DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
         when(rule.getQueryBuilder()).thenReturn(QueryBuilders.termQuery("tenant", "allowed"));
@@ -1650,7 +1737,8 @@ public class DlsFilterLevelActionHandlerTest {
             null,
             new ThreadContext(Settings.EMPTY),
             DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL,
-            visibleSubsetStatistics
+            visibleSubsetStatistics,
+            NAMED_WRITEABLE_REGISTRY
         );
         assertThat(result, is(false));
         return searched.get();

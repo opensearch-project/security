@@ -9,6 +9,7 @@
 */
 package org.opensearch.security;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +18,7 @@ import org.junit.After;
 import org.junit.Assume;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
+import org.junit.Rule;
 import org.junit.Test;
 
 import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest;
@@ -24,11 +26,13 @@ import org.opensearch.action.bulk.BulkRequestBuilder;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.indices.TermsLookup;
+import org.opensearch.search.internal.AliasFilter;
 import org.opensearch.security.configuration.DlsFlsValveImpl;
 import org.opensearch.test.framework.TestSecurityConfig;
 import org.opensearch.test.framework.cluster.ClusterManager;
 import org.opensearch.test.framework.cluster.LocalCluster;
 import org.opensearch.test.framework.cluster.TestRestClient;
+import org.opensearch.test.framework.log.LogsRule;
 import org.opensearch.transport.client.Client;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -103,8 +107,15 @@ public class DlsVisibleSubsetStatisticsTests {
         READ_REGION_X
     );
 
+    /** Whether this core has the {@code filtered_stats} alias scoring mode. */
+    private static final boolean FILTERED_STATS_ALIASES = Arrays.stream(AliasFilter.ScoringMode.values())
+        .anyMatch(mode -> "filtered_stats".equals(mode.value()));
+
     @ClassRule
     public static final LocalCluster cluster = cluster("filter_level", true);
+
+    @Rule
+    public LogsRule logsRule = new LogsRule("org.opensearch.security.configuration.DlsFilterLevelActionHandler");
 
     /** A single-node cluster with the given DLS mode and core feature flag, and the users of this class. */
     static LocalCluster cluster(String dlsMode, boolean coreFeature) {
@@ -267,37 +278,109 @@ public class DlsVisibleSubsetStatisticsTests {
     }
 
     @Test
-    public void settingOnKeepsWholeShardStatisticsOnlyThroughAFilteredStatsAlias() {
+    public void settingOnKeepsTheStatisticsOfAFilteredStatsAliasWiderThanTheDlsRule() {
+        Assume.assumeTrue("this core has no filtered_stats alias scoring mode", FILTERED_STATS_ALIASES);
         String index = "dls_stats_aliased";
-        String alias = "dls_stats_filtered_alias";
-        try (Client client = cluster.getInternalNodeClient()) {
-            createIndex(client, index, 1, true, true);
-            try {
-                client.admin()
-                    .indices()
-                    .prepareAliases()
-                    .addAliasAction(
-                        IndicesAliasesRequest.AliasActions.add()
-                            .index(index)
-                            .alias(alias)
-                            .filter(QueryBuilders.termQuery("dept", "cardiology"))
-                            .scoringMode("filtered_stats")
-                    )
-                    .get();
-            } catch (IllegalArgumentException e) {
-                Assume.assumeNoException("this core has no filtered_stats alias scoring mode", e);
-            }
-        }
+        String alias = "dls_stats_wide_alias";
+        createIndexWithWideFilteredStatsAlias(index, alias);
         double off = bm25SampleScore(cluster, alias, HIDDEN_TERM, false);
+        double indexOff = scoreIn(search(cluster, CARDIOLOGY_READER, alias + "," + INDEX, matchQuery(HIDDEN_TERM)), INDEX);
         setVisibleSubsetStatistics(cluster, true);
-        // The alias declares its own subset, so DLS adds none: the search succeeds and scores as with the setting off.
+        // DLS declares no subset through the alias: the statistics cover the alias filter, which admits hidden documents.
         assertThat(bm25SampleScore(cluster, alias, HIDDEN_TERM, false), equalTo(off));
+        assertThat(off, not(closeTo(physicalScore(cluster, INDEX_PHYSICAL, HIDDEN_TERM, false), 0.0001)));
         assertThat(hits(search(cluster, CARDIOLOGY_READER, alias, "{\"query\":{\"match_all\":{}}}")), equalTo(21));
+        logsRule.assertThatContain("the search reaches an index through a filtered_stats alias");
+        // All shards of a search share its query, so the other indices of a search through the alias keep whole-shard statistics.
+        assertThat(scoreIn(search(cluster, CARDIOLOGY_READER, alias + "," + INDEX, matchQuery(HIDDEN_TERM)), INDEX), equalTo(indexOff));
         // A search that names the index has no alias filter, so DLS declares the subset.
         assertThat(
             bm25SampleScore(cluster, index, HIDDEN_TERM, false),
             closeTo(bm25SampleScore(cluster, index, SAMPLE_ONLY_TERM, false), 0.0001)
         );
+    }
+
+    @Test
+    public void settingOnSearchesAPointInTimeOfAFilteredStatsAlias() {
+        Assume.assumeTrue("this core has no filtered_stats alias scoring mode", FILTERED_STATS_ALIASES);
+        String index = "dls_stats_pit_aliased";
+        String alias = "dls_stats_pit_alias";
+        createIndexWithWideFilteredStatsAlias(index, alias);
+        String pointInTime = createPointInTime(alias);
+        Map<String, Double> off = scoresById(searchPointInTime(CARDIOLOGY_READER, pointInTime, matchQuery(HIDDEN_TERM)));
+        assertThat(off.size(), equalTo(1));
+        setVisibleSubsetStatistics(cluster, true);
+        // Core declares the alias filter stored in the point in time, so DLS declares no second subset.
+        assertThat(scoresById(searchPointInTime(CARDIOLOGY_READER, pointInTime, matchQuery(HIDDEN_TERM))), equalTo(off));
+        logsRule.assertThatContain("the point in time is on a filtered_stats alias");
+    }
+
+    @Test
+    public void settingOnScopesStatisticsOfAPointInTimeOfAnIndex() {
+        String pointInTime = createPointInTime(INDEX);
+        assertThat(
+            "control: without the setting, statistics cover the whole shard",
+            pointInTimeSampleScore(pointInTime, HIDDEN_TERM),
+            not(closeTo(pointInTimeSampleScore(pointInTime, SAMPLE_ONLY_TERM), 0.0001))
+        );
+        setVisibleSubsetStatistics(cluster, true);
+        assertThat(
+            pointInTimeSampleScore(pointInTime, HIDDEN_TERM),
+            closeTo(pointInTimeSampleScore(pointInTime, SAMPLE_ONLY_TERM), 0.0001)
+        );
+    }
+
+    /**
+     * Creates {@code index} with the hidden and readable documents, and {@code alias} on it with the {@code filtered_stats}
+     * scoring mode and a filter that admits the hidden documents as well as the readable ones.
+     */
+    private static void createIndexWithWideFilteredStatsAlias(String index, String alias) {
+        try (Client client = cluster.getInternalNodeClient()) {
+            createIndex(client, index, 1, true, true);
+            client.admin()
+                .indices()
+                .prepareAliases()
+                .addAliasAction(
+                    IndicesAliasesRequest.AliasActions.add()
+                        .index(index)
+                        .alias(alias)
+                        .filter(QueryBuilders.termsQuery("dept", "cardiology", "oncology"))
+                        .scoringMode("filtered_stats")
+                )
+                .get();
+        }
+    }
+
+    /** Creates a point in time of {@code target} as admin and returns its id. */
+    private static String createPointInTime(String target) {
+        try (TestRestClient client = cluster.getRestClient(ADMIN)) {
+            TestRestClient.HttpResponse response = client.post(target + "/_search/point_in_time?keep_alive=1m");
+            response.assertStatusCode(200);
+            return response.getTextFromJsonBody("/pit_id");
+        }
+    }
+
+    /** Searches the point in time {@code id} as {@code user}; {@code body} is a search body without a point in time. */
+    private static TestRestClient.HttpResponse searchPointInTime(TestSecurityConfig.User user, String id, String body) {
+        return post(cluster, user, "_search", "{\"pit\":{\"id\":\"" + id + "\"}," + body.substring(1));
+    }
+
+    /** As {@link #bm25SampleScore}, for a search of the point in time {@code id}. */
+    private static double pointInTimeSampleScore(String id, String term) {
+        return assertBm25(topScore(searchPointInTime(CARDIOLOGY_READER, id, matchQuery(term)), 1));
+    }
+
+    /** Score of the only hit from {@code index}. */
+    private static double scoreIn(TestRestClient.HttpResponse response, String index) {
+        Double score = null;
+        for (int i = 0; i < hits(response); i++) {
+            if (index.equals(response.getTextFromJsonBody("/hits/hits/" + i + "/_index"))) {
+                assertThat("one hit from " + index, score, equalTo(null));
+                score = response.getDoubleFromJsonBody("/hits/hits/" + i + "/_score");
+            }
+        }
+        assertThat("a hit from " + index, score, not(equalTo(null)));
+        return score;
     }
 
     static String matchQuery(String term) {
@@ -307,7 +390,11 @@ public class DlsVisibleSubsetStatisticsTests {
     /** Runs a search as {@code user}; {@code target} is the index and any URL parameters. */
     static TestRestClient.HttpResponse search(LocalCluster cluster, TestSecurityConfig.User user, String target, String body) {
         int params = target.indexOf('?') < 0 ? target.length() : target.indexOf('?');
-        String path = target.substring(0, params) + "/_search" + target.substring(params);
+        return post(cluster, user, target.substring(0, params) + "/_search" + target.substring(params), body);
+    }
+
+    /** Posts a search to {@code path} as {@code user} and checks that every shard succeeds. */
+    private static TestRestClient.HttpResponse post(LocalCluster cluster, TestSecurityConfig.User user, String path, String body) {
         try (TestRestClient client = cluster.getRestClient(user)) {
             TestRestClient.HttpResponse response = client.postJson(path, body);
             response.assertStatusCode(200);
@@ -339,7 +426,11 @@ public class DlsVisibleSubsetStatisticsTests {
 
     /** As {@link #sampleScore} for {@link #CARDIOLOGY_READER}, whose score must be BM25 rather than a constant score. */
     static double bm25SampleScore(LocalCluster cluster, String index, String term, boolean dfs) {
-        double score = sampleScore(cluster, CARDIOLOGY_READER, index, term, dfs);
+        return assertBm25(sampleScore(cluster, CARDIOLOGY_READER, index, term, dfs));
+    }
+
+    /** Checks that {@code score} is a BM25 score rather than a constant score, and returns it. */
+    private static double assertBm25(double score) {
         assertThat("expected BM25, not a constant score", score, not(closeTo(1.0, 0.0001)));
         return score;
     }
