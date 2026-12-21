@@ -166,6 +166,7 @@ import org.opensearch.security.auditlog.impl.AuditCategory;
 import org.opensearch.security.auditlog.impl.AuditLogImpl;
 import org.opensearch.security.auth.BackendRegistry;
 import org.opensearch.security.auth.RolesInjector;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.authtoken.jwt.LegacyRolesClaimFormat;
 import org.opensearch.security.authtoken.jwt.OnBehalfOfKeys;
 import org.opensearch.security.compliance.ComplianceIndexingOperationListener;
@@ -1683,7 +1684,9 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         userService = new UserService(cs, cr, passwordHasher, settings, localClient);
 
         final XFFResolver xffResolver = new XFFResolver(threadPool);
-        backendRegistry = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, cih);
+        final PasswordVerificationThrottle passwordVerificationThrottle = new PasswordVerificationThrottle(settings);
+        passwordVerificationThrottle.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
+        backendRegistry = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, cih, passwordVerificationThrottle);
         backendRegistry.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
         cr.subscribeOnChange(configMap -> { backendRegistry.invalidateCache(); });
 
@@ -1803,6 +1806,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             threadPool,
             cih,
             passwordHasher,
+            passwordVerificationThrottle,
             apiTokenRepository,
             oboKeystoreKeys
         );
@@ -2546,6 +2550,10 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             settings.add(Setting.boolSetting(ConfigConstants.SECURITY_DISABLED, false, Property.NodeScope, Property.Filtered));
 
             settings.add(SecuritySettings.CACHE_TTL_SETTING);
+            settings.add(SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING);
+            settings.add(SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING);
+            settings.add(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING);
+            settings.add(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING);
 
             // Security
             settings.add(

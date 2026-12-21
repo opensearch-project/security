@@ -31,6 +31,7 @@ import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Map.Entry;
+import java.util.Objects;
 import java.util.Optional;
 
 import com.google.common.collect.ImmutableMap;
@@ -41,6 +42,7 @@ import org.opensearch.security.auth.AuthenticationBackend;
 import org.opensearch.security.auth.AuthenticationContext;
 import org.opensearch.security.auth.AuthorizationBackend;
 import org.opensearch.security.auth.ImpersonationBackend;
+import org.opensearch.security.auth.InvalidCredentialsException;
 import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.securityconf.InternalUsersModel;
 import org.opensearch.security.user.AuthCredentials;
@@ -51,10 +53,12 @@ import org.greenrobot.eventbus.Subscribe;
 public class InternalAuthenticationBackend implements AuthenticationBackend, ImpersonationBackend, AuthorizationBackend {
 
     private final PasswordHasher passwordHasher;
-    private InternalUsersModel internalUsersModel;
+    private final PasswordVerificationThrottle passwordVerificationThrottle;
+    private volatile InternalUsersModel internalUsersModel;
 
-    public InternalAuthenticationBackend(PasswordHasher passwordHasher) {
+    public InternalAuthenticationBackend(PasswordHasher passwordHasher, PasswordVerificationThrottle passwordVerificationThrottle) {
         this.passwordHasher = passwordHasher;
+        this.passwordVerificationThrottle = Objects.requireNonNull(passwordVerificationThrottle);
     }
 
     @Override
@@ -97,8 +101,13 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
 
     @Override
     public User authenticate(AuthenticationContext context) {
-        AuthCredentials credentials = context.getCredentials();
+        final AuthCredentials credentials = context.getCredentials();
+        // The whole check runs under the throttle, including the dummy hash for an unknown user,
+        // so unknown and known users are limited and remembered alike.
+        return passwordVerificationThrottle.verify(credentials, () -> checkPassword(credentials));
+    }
 
+    private User checkPassword(final AuthCredentials credentials) {
         boolean userExists;
 
         if (internalUsersModel == null) {
@@ -118,7 +127,7 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
         }
 
         if (password == null || password.length == 0) {
-            throw new OpenSearchSecurityException("empty passwords not supported");
+            throw new InvalidCredentialsException("empty passwords not supported");
         }
 
         ByteBuffer wrap = ByteBuffer.wrap(password);
@@ -140,9 +149,9 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
                 return new User(credentials.getUsername(), backendRoles, securityRoles, null, attributeMap, false);
             } else {
                 if (!userExists) {
-                    throw new OpenSearchSecurityException(credentials.getUsername() + " not found");
+                    throw new InvalidCredentialsException(credentials.getUsername() + " not found");
                 }
-                throw new OpenSearchSecurityException("password does not match");
+                throw new InvalidCredentialsException("password does not match");
             }
         } finally {
             Arrays.fill(wrap.array(), (byte) 0);
@@ -175,7 +184,12 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
 
     @Subscribe
     public void onInternalUsersModelChanged(InternalUsersModel ium) {
+        // A changed password takes effect through a new model: forget the checks that failed against the old one.
+        // Swap in the model first, then invalidate. A check reads the throttle's generation before it reads the model,
+        // so a check that still read the old model either sees the generation change when it fails, or its failure
+        // is removed by the clear that follows (see PasswordVerificationThrottle#verify).
         this.internalUsersModel = ium;
+        passwordVerificationThrottle.invalidateAll();
     }
 
     ImmutableMap<String, String> prefixedAttributeMap(ImmutableMap<String, String> attributeMap) {

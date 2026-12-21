@@ -28,6 +28,7 @@ import org.junit.runners.Parameterized;
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.security.auth.internal.InternalAuthenticationBackend;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.hasher.PasswordHasherFactory;
 import org.opensearch.security.securityconf.InternalUsersModel;
@@ -86,7 +87,9 @@ public class InternalAuthBackendTests {
     public void internalAuthBackendTestsSetup() {
         passwordHasher = PasswordHasherFactory.createPasswordHasher(settings);
         storedHash = passwordHasher.hash("$adminpassword!".toCharArray());
-        internalAuthenticationBackend = spy(new InternalAuthenticationBackend(passwordHasher));
+        internalAuthenticationBackend = spy(
+            new InternalAuthenticationBackend(passwordHasher, new PasswordVerificationThrottle(Settings.EMPTY))
+        );
         internalUsersModel = mock(InternalUsersModel.class);
         internalAuthenticationBackend.onInternalUsersModelChanged(internalUsersModel);
     }
