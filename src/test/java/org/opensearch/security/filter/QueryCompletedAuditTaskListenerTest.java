@@ -641,7 +641,7 @@ public class QueryCompletedAuditTaskListenerTest {
         assertEquals(0, recordsWithIgnoreRequests(List.of(QueryCompletedAuditTaskListener.PPL_ACTION), null));
     }
 
-    // --- F1: onTaskCompleted gates on the 2-arg audit-enabled check before reflecting or parking ---
+    // --- onTaskCompleted gates on the 2-arg audit-enabled check before reflecting or parking ---
 
     /** 2-arg gate off at completion parks nothing, so no record is written even though the 4-arg gate is on. */
     @Test
@@ -657,8 +657,6 @@ public class QueryCompletedAuditTaskListenerTest {
         verify(f.auditLog, never()).logQueryCompleted(any());
     }
 
-    // --- F6 coverage ---
-
     private static int recordsWithIgnoreUsers(List<String> ignoreUsers, String userName) {
         AuditLogImpl auditLog = auditLogWithFilter(
             Map.of("enable_query_completed", true, "disabled_categories", List.of(), "ignore_users", ignoreUsers)
@@ -666,7 +664,7 @@ public class QueryCompletedAuditTaskListenerTest {
         return recordsWritten(auditLog, userName, PATH);
     }
 
-    /** F6(a): a PPL user in ignore_users gets no QUERY_COMPLETED record. */
+    /** A PPL user in ignore_users gets no QUERY_COMPLETED record. */
     @Test
     public void ignoreUsersMatchingUser_writesNoRecord() {
         assertEquals(0, recordsWithIgnoreUsers(List.of("pplUser"), "pplUser"));
@@ -677,7 +675,7 @@ public class QueryCompletedAuditTaskListenerTest {
         assertEquals(1, recordsWithIgnoreUsers(List.of("ignoredUser"), "pplUser"));
     }
 
-    /** F6(b): when the query-text accessor is absent and the task has no description (a plain Task mock), audit_request_body is omitted. */
+    /** When the query-text accessor is absent and the task has no description (a plain Task mock), audit_request_body is omitted. */
     @Test
     public void queryTextAccessorAbsent_omitsRequestBody() {
         AuditMessage r = run(new Fixture(true), pplTask(), true, null, 200, null);
@@ -754,7 +752,7 @@ public class QueryCompletedAuditTaskListenerTest {
         return task;
     }
 
-    /** F6(c): the parked map is bounded; once MAX_PARKED_TASKS newer entries arrive, the eldest is evicted. */
+    /** The parked map is bounded; once MAX_PARKED_TASKS newer entries arrive, the eldest is evicted. */
     @Test
     public void parkedMapEvictsEldestWhenDeliveriesNeverFire() {
         Fixture f = new Fixture(true);
