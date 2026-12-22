@@ -42,8 +42,8 @@ import static org.opensearch.test.framework.matcher.RestMatchers.isUnauthorized;
  */
 public class PasswordVerificationThrottlingIntegrationTest extends AbstractApiIntegrationTest {
 
-    private static final String OLD_PASSWORD = "Kq7vRw2xLm4z";
-    private static final String NEW_PASSWORD = "Zt9pXc3nHb6y";
+    private static final String OLD_PASSWORD = "Kq7vRw2xLm4zPd";
+    private static final String NEW_PASSWORD = "Zt9pXc3nHb6yWs";
     private static final String WRONG_PASSWORD = "Wrong-password-1";
     private static final String THROTTLE_LOGGER = PasswordVerificationThrottle.class.getName();
 
