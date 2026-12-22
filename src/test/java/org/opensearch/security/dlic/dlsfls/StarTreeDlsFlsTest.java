@@ -8,6 +8,9 @@
 
 package org.opensearch.security.dlic.dlsfls;
 
+import java.util.Collection;
+
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.apache.http.HttpStatus;
 import org.junit.Assert;
 import org.junit.Test;
@@ -21,6 +24,7 @@ import org.opensearch.action.support.WriteRequest.RefreshPolicy;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.test.DynamicSecurityConfig;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
@@ -33,6 +37,15 @@ import static org.hamcrest.Matchers.is;
  * Tests that star tree queries are disabled when DLS/FLS is applied.
  */
 public class StarTreeDlsFlsTest extends AbstractDlsFlsTest {
+
+    @ParametersFactory
+    public static Collection<Object[]> params() {
+        return evaluatorsUnderTest();
+    }
+
+    public StarTreeDlsFlsTest(PrivilegeEvaluationMode evaluatorUnderTest) {
+        super(evaluatorUnderTest);
+    }
 
     private static final String STARTREE_INDEX_NAME = "startree_sales";
     private static final String REGULAR_INDEX_NAME = "regular_sales";
