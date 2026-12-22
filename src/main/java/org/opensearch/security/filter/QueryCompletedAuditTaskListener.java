@@ -91,7 +91,8 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
 
     @Override
     public void onTaskCompleted(Task task, TaskOutcome outcome) {
-        if (!PPL_ACTION.equals(task.getAction())) {
+        // Null comes from paths that never fire onTaskResponseDelivered, so a parked entry would never be removed.
+        if (outcome == null || !PPL_ACTION.equals(task.getAction())) {
             return;
         }
         try {
@@ -108,8 +109,8 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
             }
             final String workloadGroupId = tc.getHeader(WorkloadGroupTask.WORKLOAD_GROUP_ID_HEADER);
             final String queryText = reflectString(task, PPL_TASK_QUERY_TEXT_ACCESSOR);
-            final boolean success = outcome == null || outcome.isSuccess();
-            final Exception failure = outcome == null ? null : outcome.getFailure();
+            final boolean success = outcome.isSuccess();
+            final Exception failure = outcome.getFailure();
             parked.put(task.getId(), new Parked(success, failure, userName, workloadGroupId, queryText, requestPath, origin));
         } catch (Exception e) {
             // Capturing must never disturb the request path it runs on.

@@ -486,6 +486,18 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     @Test
+    public void nullOutcome_parksNothing() {
+        Fixture f = new Fixture(true);
+        QueryCompletedAuditTaskListener l = listener(f);
+        Task task = new TestPplTask(QUERY);
+        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
+        l.onTaskCompleted(task, null);
+        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
+        l.onTaskResponseDelivered(task);
+        verify(f.auditLog, never()).logQueryCompleted(any());
+    }
+
+    @Test
     public void deliveryClearsParkedEntryEvenWhenWriteFails() {
         Fixture f = new Fixture(true);
         doThrow(new RuntimeException("audit sink down")).when(f.auditLog).logQueryCompleted(any());
