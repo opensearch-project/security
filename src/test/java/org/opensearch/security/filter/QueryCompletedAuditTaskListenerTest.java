@@ -195,7 +195,7 @@ public class QueryCompletedAuditTaskListenerTest {
         if (path != null) {
             f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, path);
         }
-        listener.onTaskCompleted(task, new TaskOutcome(success, failure));
+        listener.onTaskCompleted(task, success ? TaskOutcome.SUCCESS : TaskOutcome.failure(failure));
         if (capturedStatus != null) {
             f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, capturedStatus);
         }
@@ -362,7 +362,7 @@ public class QueryCompletedAuditTaskListenerTest {
 
         Task task = mock(Task.class);
         when(task.getAction()).thenReturn("indices:data/read/search");
-        listener.onTaskCompleted(task, new TaskOutcome(true, null));
+        listener.onTaskCompleted(task, TaskOutcome.SUCCESS);
         listener.onTaskResponseDelivered(task);
 
         verify(f.auditLog, never()).logQueryCompleted(any());
@@ -464,7 +464,7 @@ public class QueryCompletedAuditTaskListenerTest {
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
         f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
-        l.onTaskCompleted(task, new TaskOutcome(true, null));
+        l.onTaskCompleted(task, TaskOutcome.SUCCESS);
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
         l.onTaskResponseDelivered(task);
         l.onTaskResponseDelivered(task);
@@ -479,7 +479,7 @@ public class QueryCompletedAuditTaskListenerTest {
         // A cancel fires onTaskCancelled (no-op here) and later onTaskCompleted; only completion+delivery writes.
         l.onTaskCancelled(task);
         f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
-        l.onTaskCompleted(task, new TaskOutcome(false, new WrappedQueryException(new RuntimeException("boom"))));
+        l.onTaskCompleted(task, TaskOutcome.failure(new WrappedQueryException(new RuntimeException("boom"))));
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 500);
         l.onTaskResponseDelivered(task);
         verify(f.auditLog, times(1)).logQueryCompleted(any());
@@ -504,7 +504,7 @@ public class QueryCompletedAuditTaskListenerTest {
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
         f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
-        l.onTaskCompleted(task, new TaskOutcome(true, null));
+        l.onTaskCompleted(task, TaskOutcome.SUCCESS);
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
         l.onTaskResponseDelivered(task); // write throws, is swallowed; the parked entry is already removed
         l.onTaskResponseDelivered(task); // entry gone -> no second write attempt
@@ -558,7 +558,7 @@ public class QueryCompletedAuditTaskListenerTest {
         if (requestPath != null) {
             tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, requestPath);
         }
-        listener.onTaskCompleted(task, new TaskOutcome(true, null));
+        listener.onTaskCompleted(task, TaskOutcome.SUCCESS);
         tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
         listener.onTaskResponseDelivered(task);
         return TestAuditlogImpl.messages.size();
@@ -651,7 +651,7 @@ public class QueryCompletedAuditTaskListenerTest {
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
         f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
-        l.onTaskCompleted(task, new TaskOutcome(true, null));
+        l.onTaskCompleted(task, TaskOutcome.SUCCESS);
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
         l.onTaskResponseDelivered(task);
         verify(f.auditLog, never()).logQueryCompleted(any());
@@ -698,9 +698,9 @@ public class QueryCompletedAuditTaskListenerTest {
         Fixture f = new Fixture(true);
         QueryCompletedAuditTaskListener l = listener(f);
         Task eldest = pplTaskWithId(1L);
-        l.onTaskCompleted(eldest, new TaskOutcome(true, null));
+        l.onTaskCompleted(eldest, TaskOutcome.SUCCESS);
         for (int i = 0; i < QueryCompletedAuditTaskListener.MAX_PARKED_TASKS; i++) {
-            l.onTaskCompleted(pplTaskWithId(1000L + i), new TaskOutcome(true, null));
+            l.onTaskCompleted(pplTaskWithId(1000L + i), TaskOutcome.SUCCESS);
         }
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
         l.onTaskResponseDelivered(eldest); // the eldest entry was evicted -> nothing to write
@@ -778,7 +778,7 @@ public class QueryCompletedAuditTaskListenerTest {
         when(threadPool.getThreadContext()).thenReturn(tc);
         QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(auditLog, mockClusterService(), threadPool);
         Task task = new TestPplTask(QUERY);
-        listener.onTaskCompleted(task, new TaskOutcome(true, null));
+        listener.onTaskCompleted(task, TaskOutcome.SUCCESS);
         listener.onTaskResponseDelivered(task);
         return TestAuditlogImpl.messages.isEmpty() ? null : TestAuditlogImpl.messages.get(0);
     }
@@ -788,7 +788,7 @@ public class QueryCompletedAuditTaskListenerTest {
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
         f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, path);
-        l.onTaskCompleted(task, new TaskOutcome(true, null));
+        l.onTaskCompleted(task, TaskOutcome.SUCCESS);
         assertFalse(l.isParked(task.getId()));
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
         l.onTaskResponseDelivered(task);
