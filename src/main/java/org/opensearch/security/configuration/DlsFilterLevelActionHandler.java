@@ -38,6 +38,7 @@ import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchScrollAction;
 import org.opensearch.action.support.ContextPreservingActionListener;
+import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.metadata.OptionallyResolvedIndices;
 import org.opensearch.cluster.metadata.ResolvedIndices;
@@ -159,6 +160,7 @@ public class DlsFilterLevelActionHandler {
     private final ActionListener<?> listener;
     private final IndexToRuleMap<DlsRestriction> dlsRestrictionMap;
     private final OptionallyResolvedIndices resolved;
+    private final Set<String> indices;
     private final boolean requiresIndexScoping;
     private final Client nodeClient;
     private final ClusterService clusterService;
@@ -187,9 +189,22 @@ public class DlsFilterLevelActionHandler {
         this.threadContext = threadContext;
         this.queryHandling = queryHandling;
 
-        this.requiresIndexScoping = resolved instanceof ResolvedIndices resolvedIndices
-            ? resolvedIndices.local().names().size() != 1
-            : true;
+        this.indices = indexNames(resolved, context.clusterState());
+        this.requiresIndexScoping = !(resolved instanceof ResolvedIndices) || indices.size() != 1;
+    }
+
+    /**
+     * Returns the names of the concrete indices that the request reads. DLS rules are looked up and applied per index, so
+     * an alias or a data stream is replaced by its member indices.
+     *
+     * @param resolved the indices of the request
+     * @param clusterState the cluster state used to look up aliases and data streams
+     * @return the concrete index names
+     */
+    static Set<String> indexNames(OptionallyResolvedIndices resolved, ClusterState clusterState) {
+        return resolved instanceof ResolvedIndices resolvedIndices
+            ? resolvedIndices.local().namesOfIndices(clusterState)
+            : resolved.local().names(clusterState);
     }
 
     private boolean handle() {
@@ -806,8 +821,6 @@ public class DlsFilterLevelActionHandler {
         DocumentAllowList documentAllowlist = new DocumentAllowList();
 
         int queryCount = 0;
-
-        Set<String> indices = resolved.local().names(clusterService.state());
 
         for (String index : indices) {
             String prefixedIndex;
