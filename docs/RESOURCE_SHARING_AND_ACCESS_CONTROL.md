@@ -625,9 +625,15 @@ A type can be migrated before it is in `protected_types`. A protected type requi
 
 1. Migrate the type while it is not protected.
 2. Add it to `protected_types`.
-3. Run the same migrate call again. It creates records for the resources written between the two calls and skips the records that exist.
+3. Run the same migrate call again.
 
-While a type is not protected, the index listener does not update its records. So a resource that changes between the two calls keeps the record from the first call. Keep that time short.
+While a type is not protected, nothing keeps its records current. So the records that migrate writes for such a type carry a mark, and the response lists the type in `unprotectedTypes`. The call after protection handles the marked records:
+
+- It replaces each marked record from its document, so a change of owner or backend roles since the first call is in the record. The response lists these records in `refreshedRecords`.
+- It deletes each marked record whose resource is gone, so a new resource with the same id does not take the old record. The response lists these records in `removedRecords`.
+- It creates records for the resources written between the two calls.
+
+A share, revoke or patch through the sharing API rewrites a record without its mark, so the next migrate call keeps that record as it is, with the grants of the first call. Until step 3 runs, a marked record does not show changes made to the resource after the first call. A record whose document changes while step 3 runs keeps its mark, and the next migrate call replaces it.
 
 **Request Body**
 

@@ -112,10 +112,12 @@ public class ResourceSharingProtectedResourcesSettingTests {
 
         clusterSettings.applySettings(settings());
         assertTrue(setting.getDynamicSettingValue().isEmpty());
-        assertTrue(info.getResourceIndices().isEmpty());
+        assertTrue(info.getResourceIndicesForProtectedTypes().isEmpty());
+        // The listener is attached to every registered resource index, protected or not
+        assertEquals(Set.of(".shared", ".models"), info.getResourceIndices());
         // Validation must still see providers after the protected-provider map has been cleared.
         assertThrows(IllegalArgumentException.class, () -> clusterSettings.validateUpdate(settings("monitor")));
         clusterSettings.applySettings(settings("monitor", "workflow", "model"));
-        assertEquals(Set.of(".shared", ".models"), info.getResourceIndices());
+        assertEquals(Set.of(".shared", ".models"), info.getResourceIndicesForProtectedTypes());
     }
 }

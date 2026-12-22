@@ -57,8 +57,14 @@ public class ResourcePluginInfo {
 
     private final Set<ResourceSharingExtension> resourceSharingExtensions = new HashSet<>();
 
-    // type <-> resource provider
+    // type <-> resource provider, for every type an extension registers
+    private final Map<String, ResourceProvider> registeredTypeToProvider = new HashMap<>();
+
+    // type <-> resource provider, for the protected types only
     private final Map<String, ResourceProvider> typeToProvider = new HashMap<>();
+
+    // The protected types that typeToProvider was last built from, so a new registration keeps them
+    private List<String> appliedProtectedTypes;
 
     // request type <-> resolver of the resource that governs access to requests of that type. Read on the privilege path,
     // more than once per request, so it is held in a concurrent map rather than behind the registration lock.
@@ -77,10 +83,15 @@ public class ResourcePluginInfo {
     private final Map<String, String> typeToDefaultAccessLevel = new HashMap<>();
 
     // Read without the lock by every index and delete operation, so recomputed on change rather than per call
-    private volatile RegistryView view = new RegistryView(Set.of(), Map.of());
+    private volatile RegistryView view = new RegistryView(Set.of(), Map.of(), Map.of());
 
-    /** The resource indices of the protected types, and the providers of each resource index. */
-    private record RegistryView(Set<String> protectedIndices, Map<String, IndexProviders> providersByIndex) {
+    /**
+     * The resource indices of the protected types, the providers of the protected types on each resource index, and the
+     * providers of every registered type on each resource index.
+     */
+    private record RegistryView(Set<String> protectedIndices, Map<String, IndexProviders> providersByIndex, Map<
+        String,
+        IndexProviders> registeredProvidersByIndex) {
     }
 
     /** The providers on one resource index, and whether two of them read the same type field. */
@@ -112,23 +123,32 @@ public class ResourcePluginInfo {
     }
 
     /**
-     * Recomputes {@link #view}. Must be called with the write lock held, so a reader cannot observe a view that
-     * disagrees with {@link #typeToProvider}.
+     * Rebuilds {@link #typeToProvider} from the registered providers and recomputes {@link #view}. Must be called with
+     * the write lock held, so a reader cannot observe a view that disagrees with {@link #typeToProvider}.
      *
      * @param protectedTypes the types to treat as protected
      */
     private void refreshView(List<String> protectedTypes) {
+        appliedProtectedTypes = protectedTypes;
+        typeToProvider.clear();
         Map<String, List<ResourceProvider>> byIndex = new HashMap<>();
+        Map<String, List<ResourceProvider>> registeredByIndex = new HashMap<>();
         Set<String> protectedIndices = new HashSet<>();
-        for (ResourceProvider provider : typeToProvider.values()) {
-            byIndex.computeIfAbsent(provider.resourceIndexName(), index -> new ArrayList<>()).add(provider);
+        for (ResourceProvider provider : registeredTypeToProvider.values()) {
+            registeredByIndex.computeIfAbsent(provider.resourceIndexName(), index -> new ArrayList<>()).add(provider);
             if (protectedTypes != null && protectedTypes.contains(provider.resourceType())) {
+                typeToProvider.put(provider.resourceType(), provider);
+                byIndex.computeIfAbsent(provider.resourceIndexName(), index -> new ArrayList<>()).add(provider);
                 protectedIndices.add(provider.resourceIndexName());
             }
         }
+        view = new RegistryView(Set.copyOf(protectedIndices), indexProviders(byIndex), indexProviders(registeredByIndex));
+    }
+
+    private static Map<String, IndexProviders> indexProviders(Map<String, List<ResourceProvider>> byIndex) {
         Map<String, IndexProviders> providersByIndex = new HashMap<>();
         byIndex.forEach((index, providers) -> providersByIndex.put(index, IndexProviders.of(providers)));
-        view = new RegistryView(Set.copyOf(protectedIndices), Map.copyOf(providersByIndex));
+        return Map.copyOf(providersByIndex);
     }
 
     public void setResourceSharingExtensions(Set<ResourceSharingExtension> extensions) {
@@ -139,7 +159,7 @@ public class ResourcePluginInfo {
             }
             validateTypeFields(extensions);
             resourceSharingExtensions.clear();
-            typeToProvider.clear();
+            registeredTypeToProvider.clear();
             requestTypeToGatingResolver.clear();
 
             // Providers may share a resource index, but must then agree on the workspaces field: DLS filters a single
@@ -149,7 +169,7 @@ public class ResourcePluginInfo {
             for (ResourceSharingExtension extension : extensions) {
                 for (var rp : extension.getResourceProviders()) {
                     // Enforce resource-type unique-ness
-                    if (typeToProvider.putIfAbsent(rp.resourceType(), rp) != null) {
+                    if (registeredTypeToProvider.putIfAbsent(rp.resourceType(), rp) != null) {
                         throw new OpenSearchSecurityException(
                             String.format(
                                 "Resource type [%s] is already registered. Please provide a different unique-name for the resource declared by %s.",
@@ -176,11 +196,11 @@ public class ResourcePluginInfo {
                     }
                 }
             }
-            registerGatingResolvers(extensions, typeToProvider.keySet());
+            registerGatingResolvers(extensions, registeredTypeToProvider.keySet());
             resourceSharingExtensions.addAll(extensions);
         } finally {
             // Also after a rejected registration, so the lock-free readers see the same providers as the locked ones
-            refreshView(currentProtectedTypes());
+            refreshView(protectedTypesSetting != null ? currentProtectedTypes() : appliedProtectedTypes);
             lock.writeLock().unlock();
         }
     }
@@ -248,21 +268,6 @@ public class ResourcePluginInfo {
         lock.writeLock().lock();
         try {
             validateProtectedTypes(protectedTypes, resourceSharingExtensions);
-            // Rebuild mappings based on the current allowlist
-            typeToProvider.clear();
-
-            if (protectedTypes == null || protectedTypes.isEmpty()) {
-                refreshView(protectedTypes);
-                return;
-            }
-
-            for (ResourceSharingExtension extension : resourceSharingExtensions) {
-                for (var rp : extension.getResourceProviders()) {
-                    final String type = rp.resourceType();
-                    if (!protectedTypes.contains(type)) continue;
-                    typeToProvider.put(rp.resourceType(), rp);
-                }
-            }
             refreshView(protectedTypes);
         } finally {
             lock.writeLock().unlock();
@@ -633,17 +638,22 @@ public class ResourcePluginInfo {
 
     /** The resource types that extensions register, protected or not. */
     public Set<String> registeredTypes() {
-        return registeredProviders().keySet();
+        lock.readLock().lock();
+        try {
+            return Set.copyOf(registeredTypeToProvider.keySet());
+        } finally {
+            lock.readLock().unlock();
+        }
     }
 
     /** The provider of a registered resource type, protected or not, or {@code null}. */
     public ResourceProvider getRegisteredProvider(String resourceType) {
-        return registeredProviders().get(resourceType);
-    }
-
-    /** The resource indices of the registered types, protected or not. */
-    public Set<String> getRegisteredResourceIndices() {
-        return registeredProviders().values().stream().map(ResourceProvider::resourceIndexName).collect(Collectors.toSet());
+        lock.readLock().lock();
+        try {
+            return registeredTypeToProvider.get(resourceType);
+        } finally {
+            lock.readLock().unlock();
+        }
     }
 
     /**
@@ -651,33 +661,18 @@ public class ResourcePluginInfo {
      * uses it so that a type can be migrated before it is protected.
      */
     public ResourceProvider resolveRegisteredProvider(String resourceIndex, Function<String, String> fieldValue) {
-        List<ResourceProvider> providers = registeredProviders().values()
-            .stream()
-            .filter(provider -> provider.resourceIndexName().equals(resourceIndex))
-            .toList();
-        return providers.isEmpty() ? null : resolveAmong(resourceIndex, IndexProviders.of(providers), fieldValue);
+        IndexProviders candidates = view.registeredProvidersByIndex().get(resourceIndex);
+        return candidates == null ? null : resolveAmong(resourceIndex, candidates, fieldValue);
     }
 
-    /** The providers of every registered extension; {@code updateProtectedTypes} filters only the protected view. */
-    private Map<String, ResourceProvider> registeredProviders() {
-        lock.readLock().lock();
-        try {
-            Map<String, ResourceProvider> providers = new HashMap<>();
-            for (ResourceSharingExtension extension : resourceSharingExtensions) {
-                for (ResourceProvider provider : extension.getResourceProviders()) {
-                    providers.put(provider.resourceType(), provider);
-                }
-            }
-            return Map.copyOf(providers);
-        } finally {
-            lock.readLock().unlock();
-        }
-    }
-
+    /**
+     * The resource indices of every registered type, protected or not. The index listener is attached to these, and they
+     * are system indices, so a type that becomes protected later already has the listener on its index.
+     */
     public Set<String> getResourceIndices() {
         lock.readLock().lock();
         try {
-            return typeToProvider.values().stream().map(ResourceProvider::resourceIndexName).collect(Collectors.toSet());
+            return registeredTypeToProvider.values().stream().map(ResourceProvider::resourceIndexName).collect(Collectors.toSet());
         } finally {
             lock.readLock().unlock();
         }

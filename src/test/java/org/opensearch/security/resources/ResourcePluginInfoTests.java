@@ -64,7 +64,7 @@ public class ResourcePluginInfoTests {
         assertNull(resourcePluginInfo.getResourceProvider("b"));
         assertEquals(Set.of("a", "b"), resourcePluginInfo.registeredTypes());
         assertEquals("b", resourcePluginInfo.getRegisteredProvider("b").resourceType());
-        assertEquals(Set.of(".a", ".b"), resourcePluginInfo.getRegisteredResourceIndices());
+        assertEquals(Set.of(".a", ".b"), resourcePluginInfo.getResourceIndices());
         assertEquals("b", resourcePluginInfo.resolveRegisteredProvider(".b", field -> null).resourceType());
         assertNull(resourcePluginInfo.resolveResourceProvider(".b", field -> null));
     }
@@ -171,9 +171,11 @@ public class ResourcePluginInfoTests {
     @Test
     public void testResolutionFollowsTheLatestRegistration() {
         registerExtension(provider("old-type", ".shared-index", "kind"));
+        protectEveryRegisteredType();
         assertEquals("old-type", typeOf(".shared-index", mockIndexOp(new StringField("kind", "old-type", Field.Store.NO))));
 
         registerExtension(provider("new-type", ".shared-index", "kind"));
+        protectEveryRegisteredType();
         assertNull(typeOf(".shared-index", mockIndexOp(new StringField("kind", "old-type", Field.Store.NO))));
         assertEquals("new-type", typeOf(".shared-index", mockIndexOp(new StringField("kind", "new-type", Field.Store.NO))));
     }
@@ -391,10 +393,17 @@ public class ResourcePluginInfoTests {
 
     private void registerAlertingProviders() {
         resourcePluginInfo.setResourceSharingExtensions(Set.of(alertingExtension()));
+        protectEveryRegisteredType();
     }
 
+    private void protectEveryRegisteredType() {
+        resourcePluginInfo.updateProtectedTypes(List.copyOf(resourcePluginInfo.registeredTypes()));
+    }
+
+    /** Registers two providers on one index and protects both, as a cluster that classifies their documents does. */
     private void registerProviders(String type1, String tf1, String type2, String tf2, String indexName) {
         registerExtension(provider(type1, indexName, tf1), provider(type2, indexName, tf2));
+        protectEveryRegisteredType();
     }
 
     private ResourceProvider workspacesProvider(String type, String index, String field) {
@@ -488,6 +497,7 @@ public class ResourcePluginInfoTests {
 
     private void registerProviders(List<String> types, String indexName, String sharedTypeField) {
         registerExtension(types.stream().map(type -> provider(type, indexName, sharedTypeField)).toArray(ResourceProvider[]::new));
+        protectEveryRegisteredType();
     }
 
     /**
@@ -590,6 +600,7 @@ public class ResourcePluginInfoTests {
             public void assignResourceSharingClient(ResourceSharingClient client) {}
         };
         resourcePluginInfo.setResourceSharingExtensions(Set.of(ext));
+        protectEveryRegisteredType();
 
         assertEquals("ws", resourcePluginInfo.workspacesFieldForIndex(".kibana"));
         assertNull(resourcePluginInfo.workspacesFieldForIndex(".other-index"));
