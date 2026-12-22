@@ -202,6 +202,7 @@ public class ConfigConstants {
     public static final String OPENDISTRO_SECURITY_AUDIT_ENABLE_REST = "opendistro_security.audit.enable_rest";
     public static final String OPENDISTRO_SECURITY_AUDIT_ENABLE_TRANSPORT = "opendistro_security.audit.enable_transport";
     public static final String SECURITY_AUDIT_CONFIG_DISABLED_CATEGORIES = "plugins.security.audit.config.disabled_categories";
+    public static final String SECURITY_AUDIT_CONFIG_ENABLE_QUERY_COMPLETED = "plugins.security.audit.config.enable_query_completed";
     public static final String OPENDISTRO_SECURITY_AUDIT_CONFIG_DISABLED_TRANSPORT_CATEGORIES =
         "opendistro_security.audit.config.disabled_transport_categories";
     public static final String OPENDISTRO_SECURITY_AUDIT_CONFIG_DISABLED_REST_CATEGORIES =
@@ -215,9 +216,7 @@ public class ConfigConstants {
         AuditCategory.INDEX_SETTINGS_CHANGED.toString(),
         AuditCategory.RESOURCE_ACCESS_GRANTED.toString(),
         AuditCategory.RESOURCE_ACCESS_DENIED.toString(),
-        AuditCategory.RESOURCE_SHARING_CHANGED.toString(),
-        // Disabled by default like the other high-volume categories above.
-        AuditCategory.QUERY_COMPLETED.toString()
+        AuditCategory.RESOURCE_SHARING_CHANGED.toString()
     );
     public static final String OPENDISTRO_SECURITY_AUDIT_IGNORE_USERS = "opendistro_security.audit.ignore_users";
     public static final String OPENDISTRO_SECURITY_AUDIT_IGNORE_REQUESTS = "opendistro_security.audit.ignore_requests";

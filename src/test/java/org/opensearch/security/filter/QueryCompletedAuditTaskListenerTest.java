@@ -7,6 +7,9 @@
  */
 package org.opensearch.security.filter;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -25,18 +28,26 @@ import org.opensearch.core.tasks.TaskId;
 import org.opensearch.core.tasks.resourcetracker.TaskResourceUsage;
 import org.opensearch.core.tasks.resourcetracker.ThreadResourceInfo;
 import org.opensearch.rest.RestRequest;
+import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.auditlog.AuditTestUtils;
+import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.auditlog.impl.AuditLogImpl;
 import org.opensearch.security.auditlog.impl.AuditMessage;
 import org.opensearch.security.auditlog.integration.TestAuditlogImpl;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.test.AbstractSecurityUnitTest;
+import org.opensearch.security.test.SingleClusterTest;
 import org.opensearch.security.user.User;
 import org.opensearch.tasks.CancellableTask;
 import org.opensearch.tasks.Task;
 import org.opensearch.tasks.TaskOutcome;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.wlm.WorkloadGroupTask;
+
+import tools.jackson.databind.InjectableValues;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -481,28 +492,45 @@ public class QueryCompletedAuditTaskListenerTest {
         verify(f.auditLog, times(1)).logQueryCompleted(any());
     }
 
-    /**
-     * Drives the listener end-to-end against a real {@link AuditLogImpl} (QUERY_COMPLETED enabled) with the
-     * given {@code ignore_requests} patterns, and returns the number of records the audit sink captured.
-     */
-    private static int recordsWithIgnoreRequests(List<String> ignoreRequests, String requestPath) {
-        Settings settings = Settings.builder()
-            .put("plugins.security.audit.type", TestAuditlogImpl.class.getName())
-            .putList(ConfigConstants.SECURITY_AUDIT_CONFIG_DISABLED_CATEGORIES, "NONE")
-            .putList(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_IGNORE_REQUESTS, ignoreRequests)
-            .build();
-        AuditLogImpl auditLog = (AuditLogImpl) AuditTestUtils.createAuditLog(
-            settings,
-            null,
-            null,
-            AbstractSecurityUnitTest.MOCK_POOL,
-            null,
-            mockClusterService()
-        );
-        TestAuditlogImpl.clear();
+    /** A real {@link AuditLogImpl} whose stored audit config is the given {@code audit} filter map. */
+    static AuditLogImpl auditLogWithFilter(Map<String, Object> auditFilter) {
+        return auditLogWithConfig(new AuditConfig(true, AuditConfig.Filter.from(auditFilter), null));
+    }
 
+    /** A real {@link AuditLogImpl} using the shipped config/audit.yml, with enable_query_completed set when non-null. */
+    static AuditLogImpl auditLogFromShippedConfig(Boolean enableQueryCompleted) throws IOException {
+        return auditLogFromShippedConfig(enableQueryCompleted, AbstractSecurityUnitTest.MOCK_POOL);
+    }
+
+    static AuditLogImpl auditLogFromShippedConfig(Boolean enableQueryCompleted, ThreadPool threadPool) throws IOException {
+        final var mapper = DefaultObjectMapper.yamlMapper()
+            .rebuild()
+            .injectableValues(new InjectableValues.Std().addValue(Settings.class, Settings.EMPTY))
+            .build();
+        final String yaml = Files.readString(Path.of(SingleClusterTest.PROJECT_ROOT_RELATIVE_PATH, "config", "audit.yml"));
+        final JsonNode config = mapper.readTree(yaml).required("config");
+        if (enableQueryCompleted != null) {
+            ((ObjectNode) config.required("audit")).put("enable_query_completed", enableQueryCompleted);
+        }
+        return auditLogWithConfig(mapper.treeToValue(config, AuditConfig.class), threadPool);
+    }
+
+    private static AuditLogImpl auditLogWithConfig(AuditConfig config) {
+        return auditLogWithConfig(config, AbstractSecurityUnitTest.MOCK_POOL);
+    }
+
+    private static AuditLogImpl auditLogWithConfig(AuditConfig config, ThreadPool threadPool) {
+        Settings settings = Settings.builder().put("plugins.security.audit.type", TestAuditlogImpl.class.getName()).build();
+        AuditLogImpl auditLog = (AuditLogImpl) AuditTestUtils.createAuditLog(settings, null, null, threadPool, null, mockClusterService());
+        auditLog.setConfig(config);
+        TestAuditlogImpl.clear();
+        return auditLog;
+    }
+
+    /** Drives one successful PPL query through the listener and returns the number of records the sink captured. */
+    private static int recordsWritten(AuditLogImpl auditLog, String userName, String requestPath) {
         ThreadContext tc = new ThreadContext(Settings.EMPTY);
-        tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("pplUser"));
+        tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User(userName));
         ThreadPool threadPool = mock(ThreadPool.class);
         when(threadPool.getThreadContext()).thenReturn(tc);
 
@@ -515,6 +543,58 @@ public class QueryCompletedAuditTaskListenerTest {
         }
         listener.onTaskResponseDelivered(task);
         return TestAuditlogImpl.messages.size();
+    }
+
+    private static int recordsWithIgnoreRequests(List<String> ignoreRequests, String requestPath) {
+        AuditLogImpl auditLog = auditLogWithFilter(
+            Map.of("enable_query_completed", true, "disabled_categories", List.of(), "ignore_requests", ignoreRequests)
+        );
+        return recordsWritten(auditLog, "pplUser", requestPath);
+    }
+
+    @Test
+    public void flagAloneWithNoDisabledCategoriesKey_writesOneRecord() {
+        assertEquals(1, recordsWritten(auditLogWithFilter(Map.of("enable_query_completed", true)), "pplUser", PATH));
+    }
+
+    @Test
+    public void shippedAuditConfig_flagAbsent_writesNoRecord() throws IOException {
+        assertEquals(0, recordsWritten(auditLogFromShippedConfig(null), "pplUser", PATH));
+    }
+
+    @Test
+    public void storedConfigFlag_isNotOverwrittenByNodeDefaultOnReload() {
+        Settings settings = Settings.builder()
+            .put("plugins.security.audit.type", TestAuditlogImpl.class.getName())
+            .put(SecuritySettings.AUDIT_ENABLE_QUERY_COMPLETED.getKey(), false)
+            .build();
+        AuditLogImpl auditLog = (AuditLogImpl) AuditTestUtils.createAuditLog(
+            settings,
+            null,
+            null,
+            AbstractSecurityUnitTest.MOCK_POOL,
+            null,
+            mockClusterService()
+        );
+        AuditConfig stored = new AuditConfig(
+            true,
+            AuditConfig.Filter.from(Map.of("enable_query_completed", true, "disabled_categories", List.of())),
+            null
+        );
+        auditLog.setConfig(stored);
+        auditLog.setConfig(stored);
+        TestAuditlogImpl.clear();
+        assertEquals(1, recordsWritten(auditLog, "pplUser", PATH));
+    }
+
+    @Test
+    public void shippedAuditConfig_flagFalse_writesNoRecord() throws IOException {
+        assertEquals(0, recordsWritten(auditLogFromShippedConfig(false), "pplUser", PATH));
+    }
+
+    @Test
+    public void shippedAuditConfig_flagTrue_writesOneRecord() throws IOException {
+        assertEquals(1, recordsWritten(auditLogFromShippedConfig(true), "pplUser", PATH));
     }
 
     @Test
@@ -560,35 +640,11 @@ public class QueryCompletedAuditTaskListenerTest {
 
     // --- F6 coverage ---
 
-    /** Drives the listener against a real AuditLogImpl with the given ignore_users and user, returns record count. */
     private static int recordsWithIgnoreUsers(List<String> ignoreUsers, String userName) {
-        Settings settings = Settings.builder()
-            .put("plugins.security.audit.type", TestAuditlogImpl.class.getName())
-            .putList(ConfigConstants.SECURITY_AUDIT_CONFIG_DISABLED_CATEGORIES, "NONE")
-            .putList(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_IGNORE_USERS, ignoreUsers)
-            .build();
-        AuditLogImpl auditLog = (AuditLogImpl) AuditTestUtils.createAuditLog(
-            settings,
-            null,
-            null,
-            AbstractSecurityUnitTest.MOCK_POOL,
-            null,
-            mockClusterService()
+        AuditLogImpl auditLog = auditLogWithFilter(
+            Map.of("enable_query_completed", true, "disabled_categories", List.of(), "ignore_users", ignoreUsers)
         );
-        TestAuditlogImpl.clear();
-
-        ThreadContext tc = new ThreadContext(Settings.EMPTY);
-        tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User(userName));
-        ThreadPool threadPool = mock(ThreadPool.class);
-        when(threadPool.getThreadContext()).thenReturn(tc);
-
-        QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(auditLog, mockClusterService(), threadPool);
-        Task task = new TestPplTask(QUERY);
-        listener.onTaskCompleted(task, new TaskOutcome(true, null));
-        tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_PATH_TRANSIENT, PATH);
-        listener.onTaskResponseDelivered(task);
-        return TestAuditlogImpl.messages.size();
+        return recordsWritten(auditLog, userName, PATH);
     }
 
     /** F6(a): a PPL user in ignore_users gets no QUERY_COMPLETED record. */

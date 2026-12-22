@@ -161,6 +161,7 @@ public class AuditLogImpl extends AbstractAuditLog {
         AuditConfig.Filter filter = getFilter();
         if (!enabled
             || filter == null
+            || !filter.isQueryCompletedEnabled()
             || filter.getDisabledCategories().contains(AuditCategory.QUERY_COMPLETED)
             || !filter.isAuditEnabled(user)) {
             return false;

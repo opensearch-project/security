@@ -241,6 +241,14 @@ public class SecuritySettings {
         Setting.Property.Sensitive
     );
 
+    public static final Setting<Boolean> AUDIT_ENABLE_QUERY_COMPLETED = Setting.boolSetting(
+        AUDIT_CONFIG_PREFIX + "enable_query_completed",
+        false,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic,
+        Setting.Property.Sensitive
+    );
+
     public static final Setting<Boolean> AUDIT_ENABLE_TRANSPORT = Setting.boolSetting(
         AUDIT_CONFIG_PREFIX + "enable_transport",
         true,

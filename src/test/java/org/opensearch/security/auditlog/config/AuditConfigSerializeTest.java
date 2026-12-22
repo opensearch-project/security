@@ -77,8 +77,7 @@ public class AuditConfigSerializeTest {
                     "INDEX_SETTINGS_CHANGED",
                     "RESOURCE_ACCESS_GRANTED",
                     "RESOURCE_ACCESS_DENIED",
-                    "RESOURCE_SHARING_CHANGED",
-                    "QUERY_COMPLETED"
+                    "RESOURCE_SHARING_CHANGED"
                 )
             )
             .field("resolve_bulk_requests", false)
@@ -304,8 +303,7 @@ public class AuditConfigSerializeTest {
                     "INDEX_SETTINGS_CHANGED",
                     "RESOURCE_ACCESS_GRANTED",
                     "RESOURCE_ACCESS_DENIED",
-                    "RESOURCE_SHARING_CHANGED",
-                    "QUERY_COMPLETED"
+                    "RESOURCE_SHARING_CHANGED"
                 )
             )
             .field("resolve_bulk_requests", false)

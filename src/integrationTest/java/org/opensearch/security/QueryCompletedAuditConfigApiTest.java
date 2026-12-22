@@ -64,4 +64,17 @@ public class QueryCompletedAuditConfigApiTest {
             assertThat(getResponse.getBody(), containsString(AuditCategory.QUERY_COMPLETED.name()));
         }
     }
+
+    @Test
+    public void enableQueryCompletedCanBeSetAndReadBackViaAuditConfigApi() {
+        try (TestRestClient client = cluster.getRestClient(USER_ADMIN)) {
+            final String patch = "[{\"op\":\"add\",\"path\":\"/config/audit/enable_query_completed\",\"value\":true}]";
+            HttpResponse patchResponse = client.patch(AUDIT_API, patch);
+            assertThat(patchResponse.getBody(), patchResponse.getStatusCode(), is(HttpStatus.SC_OK));
+
+            HttpResponse getResponse = client.get(AUDIT_API);
+            assertThat(getResponse.getStatusCode(), is(HttpStatus.SC_OK));
+            assertThat(getResponse.getBody(), getResponse.getBooleanFromJsonBody("/config/audit/enable_query_completed"), is(true));
+        }
+    }
 }

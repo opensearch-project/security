@@ -35,8 +35,12 @@ import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.CompatConfig;
 import org.opensearch.security.privileges.RestLayerPrivilegesEvaluator;
 import org.opensearch.security.ssl.transport.PrincipalExtractor;
+import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.node.NodeClient;
+
+import org.mockito.ArgumentCaptor;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -159,6 +163,47 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
         filterWith(registry).checkAndAuthenticateRequest(request);
 
         verify(registry).authenticate(request);
+    }
+
+    /** Sends one request through the wrapped handler and returns the channel the handler received. */
+    private RestChannel channelPassedToHandler(AuditLog auditLog, String path) throws Exception {
+        threadPool.getThreadContext().putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("pplUser"));
+        SecurityRestFilter filterSpy = spy(
+            new SecurityRestFilter(
+                mock(BackendRegistry.class),
+                mock(RestLayerPrivilegesEvaluator.class),
+                auditLog,
+                threadPool,
+                mock(PrincipalExtractor.class),
+                Settings.EMPTY,
+                mock(Path.class),
+                mock(CompatConfig.class)
+            )
+        );
+        doReturn(false).when(filterSpy).userIsSuperAdmin(any(), any());
+        RestHandler handlerSpy = spy(testRestHandler);
+        RestRequest request = mock(RestRequest.class);
+        when(request.method()).thenReturn(Method.POST);
+        when(request.path()).thenReturn(path);
+
+        filterSpy.wrap(handlerSpy, mock(AdminDNs.class), new HashSet<>())
+            .handleRequest(request, mock(RestChannel.class), mock(NodeClient.class));
+
+        ArgumentCaptor<RestChannel> channel = ArgumentCaptor.forClass(RestChannel.class);
+        verify(handlerSpy).handleRequest(any(), channel.capture(), any());
+        return channel.getValue();
+    }
+
+    @Test
+    public void testShippedAuditConfigWithoutQueryCompletedFlagDoesNotWrapPplChannel() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(null, threadPool);
+        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl") instanceof StatusCapturingRestChannel);
+    }
+
+    @Test
+    public void testQueryCompletedFlagWrapsPplChannel() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
+        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl") instanceof StatusCapturingRestChannel);
     }
 
     private SecurityRestFilter filterWith(BackendRegistry registry) {

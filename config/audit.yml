@@ -40,6 +40,9 @@ config:
     # Exclude sensitive headers from being included in the logs. Eg: Authorization. Default: true
     # exclude_sensitive_headers: true
 
+    # Write one QUERY_COMPLETED record per PPL query. Default: false
+    # enable_query_completed: false
+
   compliance:
     # enable/disable compliance
     enabled: true

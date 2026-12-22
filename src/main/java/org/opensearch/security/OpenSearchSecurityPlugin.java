@@ -2070,6 +2070,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                     return SecuritySettings.AUDIT_IGNORE_USERS;
                 case ENABLE_REST:
                     return SecuritySettings.AUDIT_ENABLE_REST;
+                case ENABLE_QUERY_COMPLETED:
+                    return SecuritySettings.AUDIT_ENABLE_QUERY_COMPLETED;
                 case ENABLE_TRANSPORT:
                     return SecuritySettings.AUDIT_ENABLE_TRANSPORT;
                 case EXCLUDE_SENSITIVE_HEADERS:
