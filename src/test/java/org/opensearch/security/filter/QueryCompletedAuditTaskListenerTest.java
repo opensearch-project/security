@@ -677,12 +677,74 @@ public class QueryCompletedAuditTaskListenerTest {
         assertEquals(1, recordsWithIgnoreUsers(List.of("ignoredUser"), "pplUser"));
     }
 
-    /** F6(b): when the query-text accessor is absent (a plain Task mock), audit_request_body is omitted. */
+    /** F6(b): when the query-text accessor is absent and the task has no description (a plain Task mock), audit_request_body is omitted. */
     @Test
     public void queryTextAccessorAbsent_omitsRequestBody() {
         AuditMessage r = run(new Fixture(true), pplTask(), true, null, 200, null);
         assertNotNull(r);
         assertNull(r.getAsMap().get(AuditMessage.REQUEST_BODY));
+    }
+
+    /** A PPL task built by another plugin's copy of the sql classes: a description, but no query text set on it. */
+    static final class ForeignPplTask extends CancellableTask {
+        ForeignPplTask(String description) {
+            super(1, "transport", QueryCompletedAuditTaskListener.PPL_ACTION, description, TaskId.EMPTY_TASK_ID, Map.of());
+        }
+
+        public String getQueryInsightsQueryText() {
+            return null;
+        }
+
+        @Override
+        public boolean shouldCancelChildrenOnCancellation() {
+            return false;
+        }
+    }
+
+    private static Object requestBodyForDescription(Task task) {
+        AuditMessage r = run(new Fixture(true), task, true, null, 200, null);
+        assertNotNull(r);
+        return r.getAsMap().get(AuditMessage.REQUEST_BODY);
+    }
+
+    // Pins sql's TransportPPLQueryRequest.getDescription() format: a sql change to it would fail here.
+    @Test
+    public void foreignTask_queryTextFromDescription() {
+        assertEquals(QUERY, requestBodyForDescription(new ForeignPplTask("PPL: " + QUERY)));
+    }
+
+    @Test
+    public void foreignTask_queryTextFromDescriptionWithQueryId() {
+        assertEquals(QUERY, requestBodyForDescription(new ForeignPplTask("PPL [queryId=q-1]: " + QUERY)));
+    }
+
+    @Test
+    public void taskWithoutAccessor_queryTextFromDescription() {
+        Task task = new CancellableTask(
+            1,
+            "transport",
+            QueryCompletedAuditTaskListener.PPL_ACTION,
+            "PPL: " + QUERY,
+            TaskId.EMPTY_TASK_ID,
+            Map.of()
+        ) {
+            @Override
+            public boolean shouldCancelChildrenOnCancellation() {
+                return false;
+            }
+        };
+        assertEquals(QUERY, requestBodyForDescription(task));
+    }
+
+    @Test
+    public void foreignTask_descriptionInAnotherFormat_omitsRequestBody() {
+        assertNull(requestBodyForDescription(new ForeignPplTask("ppl query " + QUERY)));
+        assertNull(requestBodyForDescription(new ForeignPplTask("PPL [queryId=q-1 " + QUERY)));
+    }
+
+    @Test
+    public void foreignTask_queryIdHoldingTheSeparator_omitsRequestBody() {
+        assertNull(requestBodyForDescription(new ForeignPplTask("PPL [queryId=a]: x]: " + QUERY)));
     }
 
     private static Task pplTaskWithId(long id) {
@@ -735,7 +797,7 @@ public class QueryCompletedAuditTaskListenerTest {
         assertEquals("pluginUser", m.get(AuditMessage.REQUEST_EFFECTIVE_USER));
         assertEquals("success", m.get(AuditMessage.REQUEST_RESULT));
         assertNotNull(m.get(AuditMessage.REQUEST_DURATION_MILLIS));
-        assertNotNull(m.get(AuditMessage.REQUEST_BODY));
+        assertEquals(QUERY, m.get(AuditMessage.REQUEST_BODY));
         assertFalse(m.containsKey(AuditMessage.REST_REQUEST_METHOD));
         assertFalse(m.containsKey(AuditMessage.REST_REQUEST_PATH));
         assertFalse(m.containsKey(AuditMessage.REST_RESPONSE_STATUS));
@@ -765,7 +827,7 @@ public class QueryCompletedAuditTaskListenerTest {
         assertNull(recordForRunWithoutRestRequest(auditLogWithFilter(Map.of("disabled_categories", List.of()))));
     }
 
-    /** A PPL query run through a client inside a LOCAL-origin context, with no REST request on the thread. */
+    /** A PPL query another plugin runs through a client, in a LOCAL-origin context with no REST request on the thread. */
     private static AuditMessage recordForRunWithoutRestRequest(AuditLogImpl auditLog) {
         ThreadContext tc = new ThreadContext(Settings.EMPTY);
         tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("pluginUser"));
@@ -777,7 +839,7 @@ public class QueryCompletedAuditTaskListenerTest {
         ThreadPool threadPool = mock(ThreadPool.class);
         when(threadPool.getThreadContext()).thenReturn(tc);
         QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(auditLog, mockClusterService(), threadPool);
-        Task task = new TestPplTask(QUERY);
+        Task task = new ForeignPplTask("PPL: " + QUERY);
         listener.onTaskCompleted(task, TaskOutcome.SUCCESS);
         listener.onTaskResponseDelivered(task);
         return TestAuditlogImpl.messages.isEmpty() ? null : TestAuditlogImpl.messages.get(0);

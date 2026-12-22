@@ -57,6 +57,10 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
     // sql's PPLQueryTask keeps the submitted query text for Query Insights; the completion thread has
     // no access to the transport request, so the bare query is read off the task.
     static final String PPL_TASK_QUERY_TEXT_ACCESSOR = "getQueryInsightsQueryText";
+    // sql's TransportPPLQueryRequest.getDescription() is "PPL: <query>" or "PPL [queryId=<id>]: <query>".
+    private static final String PPL_TASK_DESCRIPTION_PREFIX = "PPL: ";
+    private static final String PPL_TASK_DESCRIPTION_QUERY_ID_PREFIX = "PPL [queryId=";
+    private static final String PPL_TASK_DESCRIPTION_QUERY_ID_END = "]: ";
 
     /** HTTP status {@link StatusCapturingRestChannel} captured for the current request. Request-scoped. */
     public static final String RESPONSE_STATUS_TRANSIENT = "_opendistro_security_ppl_response_status";
@@ -108,7 +112,7 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
                 return;
             }
             final String workloadGroupId = tc.getHeader(WorkloadGroupTask.WORKLOAD_GROUP_ID_HEADER);
-            final String queryText = reflectString(task, PPL_TASK_QUERY_TEXT_ACCESSOR);
+            final String queryText = queryText(task);
             final boolean success = outcome.isSuccess();
             final Exception failure = outcome.getFailure();
             parked.put(task.getId(), new Parked(success, failure, userName, workloadGroupId, queryText, requestPath, origin));
@@ -266,6 +270,29 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
             }
         }
         return message;
+    }
+
+    // The accessor stays null for a task another plugin's copy of the sql classes built, so its query is read from the description.
+    private static String queryText(Task task) {
+        final String text = reflectString(task, PPL_TASK_QUERY_TEXT_ACCESSOR);
+        if (text != null) {
+            return text;
+        }
+        final String description = task.getDescription();
+        if (description == null) {
+            return null;
+        }
+        if (description.startsWith(PPL_TASK_DESCRIPTION_PREFIX)) {
+            return description.substring(PPL_TASK_DESCRIPTION_PREFIX.length());
+        }
+        if (description.startsWith(PPL_TASK_DESCRIPTION_QUERY_ID_PREFIX)) {
+            final int end = description.indexOf(PPL_TASK_DESCRIPTION_QUERY_ID_END);
+            // A queryId or query holding "]: " makes the split ambiguous, so the body is left out.
+            if (end > 0 && end == description.lastIndexOf(PPL_TASK_DESCRIPTION_QUERY_ID_END)) {
+                return description.substring(end + PPL_TASK_DESCRIPTION_QUERY_ID_END.length());
+            }
+        }
+        return null;
     }
 
     private static String reflectString(Object target, String method) {
