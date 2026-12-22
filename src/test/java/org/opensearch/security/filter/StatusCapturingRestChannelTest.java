@@ -154,19 +154,10 @@ public class StatusCapturingRestChannelTest {
         assertNull(tc.getTransient(COL_T));
     }
 
-    // F6(d): the wrapper also stamps the request path, so the listener can match ignore_requests at record time.
-    private static final String PATH_T = "_opendistro_security_ppl_response_path";
-
     @Test
-    public void capturesRequestPathAlongsideStatus() {
-        ThreadContext tc = send("/_plugins/_ppl", RestStatus.OK, "application/json", JDBC);
-        assertEquals("/_plugins/_ppl", tc.getTransient(PATH_T));
-    }
-
-    /** The path is captured verbatim regardless of path, since status capture itself is path-agnostic. */
-    @Test
-    public void capturesRequestPathForNonPplPath() {
-        ThreadContext tc = send("/_plugins/_sql", RestStatus.OK, "application/json", JDBC);
-        assertEquals("/_plugins/_sql", tc.getTransient(PATH_T));
+    public void otherPplPrefixedRoute_recordsNoCounts() {
+        ThreadContext tc = send("/_plugins/_ppl/stats", RestStatus.OK, "application/json", JDBC);
+        assertNull(tc.getTransient(ROW_T));
+        assertNull(tc.getTransient(COL_T));
     }
 }

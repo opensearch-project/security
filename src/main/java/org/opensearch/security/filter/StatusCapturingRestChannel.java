@@ -27,14 +27,18 @@ import org.opensearch.rest.StreamingRestChannel;
 
 /**
  * A {@link RestChannel} that delegates to the channel it wraps and records, into ThreadContext
- * transients that {@link QueryCompletedAuditTaskListener} reads, the HTTP status and REST path of the
- * response it sends and, for a successful PPL query response, the result-set row and column counts.
+ * transients that {@link QueryCompletedAuditTaskListener} reads, the HTTP status of the response it
+ * sends and, for a successful PPL query response, the result-set row and column counts.
  * Only the first response is recorded.
  */
 public final class StatusCapturingRestChannel implements RestChannel {
 
     // sql's RestPPLQueryAction.QUERY_API_ENDPOINT, matched by string because Security does not depend on sql.
     private static final String PPL_QUERY_PATH = "/_plugins/_ppl";
+    // sql's RestPPLGrammarAction route, which runs the PPL action with an empty query as a permission check.
+    private static final String PPL_GRAMMAR_PATH = "/_plugins/_ppl/_grammar";
+    // sql's RestPPLQueryAction.EXPLAIN_API_ENDPOINT.
+    private static final String PPL_EXPLAIN_PATH = "/_plugins/_ppl/_explain";
 
     private final RestChannel delegate;
     private final ThreadContext threadContext;
@@ -42,6 +46,34 @@ public final class StatusCapturingRestChannel implements RestChannel {
     private StatusCapturingRestChannel(RestChannel delegate, ThreadContext threadContext) {
         this.delegate = delegate;
         this.threadContext = threadContext;
+    }
+
+    // sql treats a request as explain by path.endsWith("/_explain") on the unstripped path, so "_explain/" runs the query.
+    static boolean isPplQueryRoute(String path) {
+        return isPplPath(path) && !PPL_GRAMMAR_PATH.equals(withoutTrailingSlashes(path)) && !path.endsWith("/_explain");
+    }
+
+    // Only sql's RestPPLQueryAction routes send a query response; other routes under /_plugins/_ppl keep their channel.
+    static boolean isPplQueryResponseRoute(String path) {
+        final String p = withoutTrailingSlashes(path);
+        return PPL_QUERY_PATH.equals(p) || (PPL_EXPLAIN_PATH.equals(p) && !path.endsWith("/_explain"));
+    }
+
+    static boolean isPplPath(String path) {
+        final String p = withoutTrailingSlashes(path);
+        return p != null && (p.equals(PPL_QUERY_PATH) || p.startsWith(PPL_QUERY_PATH + "/"));
+    }
+
+    // RestController routing splits on "/" and drops trailing empty segments, so "/_plugins/_ppl/" reaches the same handler.
+    private static String withoutTrailingSlashes(String path) {
+        if (path == null) {
+            return null;
+        }
+        int end = path.length();
+        while (end > 1 && path.charAt(end - 1) == '/') {
+            end--;
+        }
+        return path.substring(0, end);
     }
 
     public static RestChannel wrap(RestChannel delegate, ThreadContext threadContext) {
@@ -58,10 +90,6 @@ public final class StatusCapturingRestChannel implements RestChannel {
             RestStatus status = response.status();
             if (status != null) {
                 threadContext.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, status.getStatus());
-                final RestRequest request = delegate.request();
-                if (request != null) {
-                    threadContext.putTransient(QueryCompletedAuditTaskListener.RESPONSE_PATH_TRANSIENT, request.path());
-                }
                 // Read the counts before delegating: the body bytes are held by the response here, so
                 // this never reads buffers a later send might release.
                 captureResultSet(status, response);
@@ -75,7 +103,7 @@ public final class StatusCapturingRestChannel implements RestChannel {
             return;
         }
         final RestRequest request = delegate.request();
-        if (request == null || !PPL_QUERY_PATH.equals(request.path())) {
+        if (request == null || !isPplQueryResponseRoute(request.path())) {
             return;
         }
         final String contentType = response.contentType();

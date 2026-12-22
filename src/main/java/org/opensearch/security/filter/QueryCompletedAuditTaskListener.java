@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+import com.google.common.annotations.VisibleForTesting;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -25,6 +26,7 @@ import org.opensearch.core.tasks.TaskCancelledException;
 import org.opensearch.core.tasks.resourcetracker.TaskResourceUsage;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.auditlog.AuditLog.Origin;
+import org.opensearch.security.auditlog.impl.AbstractAuditLog;
 import org.opensearch.security.auditlog.impl.AuditCategory;
 import org.opensearch.security.auditlog.impl.AuditLogImpl;
 import org.opensearch.security.auditlog.impl.AuditMessage;
@@ -58,7 +60,8 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
 
     /** HTTP status {@link StatusCapturingRestChannel} captured for the current request. Request-scoped. */
     public static final String RESPONSE_STATUS_TRANSIENT = "_opendistro_security_ppl_response_status";
-    public static final String RESPONSE_PATH_TRANSIENT = "_opendistro_security_ppl_response_path";
+    /** REST path {@link SecurityRestFilter} saw for a {@code /_plugins/_ppl} request; absent for a call through a client. */
+    public static final String REQUEST_PATH_TRANSIENT = "_opendistro_security_ppl_request_path";
     public static final String RESULT_ROW_COUNT_TRANSIENT = "_opendistro_security_ppl_row_count";
     public static final String RESULT_COLUMN_COUNT_TRANSIENT = "_opendistro_security_ppl_column_count";
 
@@ -95,20 +98,29 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
             final ThreadContext tc = threadPool.getThreadContext();
             final User user = tc.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
             final String userName = user == null ? null : user.getName();
-            // ignore_requests needs the REST path, known only at delivery, so writeRecord checks it.
-            if (!auditLog.isQueryCompletedAuditEnabled(userName, Origin.REST)) {
+            final String requestPath = tc.getTransient(REQUEST_PATH_TRANSIENT);
+            if (requestPath != null && !StatusCapturingRestChannel.isPplQueryRoute(requestPath)) {
+                return;
+            }
+            final Origin origin = requestPath != null ? Origin.REST : AbstractAuditLog.getOrigin(tc);
+            if (!auditLog.isQueryCompletedAuditEnabled(userName, requestPath != null)) {
                 return;
             }
             final String workloadGroupId = tc.getHeader(WorkloadGroupTask.WORKLOAD_GROUP_ID_HEADER);
             final String queryText = reflectString(task, PPL_TASK_QUERY_TEXT_ACCESSOR);
             final boolean success = outcome == null || outcome.isSuccess();
             final Exception failure = outcome == null ? null : outcome.getFailure();
-            parked.put(task.getId(), new Parked(success, failure, userName, workloadGroupId, queryText));
+            parked.put(task.getId(), new Parked(success, failure, userName, workloadGroupId, queryText, requestPath, origin));
         } catch (Exception e) {
             // Capturing must never disturb the request path it runs on.
             parked.remove(task.getId());
             log.error("Failed to capture QUERY_COMPLETED task data", e);
         }
+    }
+
+    @VisibleForTesting
+    boolean isParked(long taskId) {
+        return parked.containsKey(taskId);
     }
 
     @Override
@@ -129,28 +141,33 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
     }
 
     private void writeRecord(Task task, Parked p) {
-        final ThreadContext tc = threadPool.getThreadContext();
-        final String path = tc.getTransient(RESPONSE_PATH_TRANSIENT);
-        if (!auditLog.isQueryCompletedAuditEnabled(p.userName, Origin.REST, path, PPL_ACTION)) {
+        final String path = p.requestPath;
+        if (!auditLog.isQueryCompletedAuditEnabled(p.userName, path != null, path, PPL_ACTION)) {
             return;
         }
+        // A query run through a client, with no REST request, has no HTTP response to describe.
+        final boolean rest = path != null;
         final long durationMillis = (System.nanoTime() - task.getStartTimeNanos()) / 1_000_000L;
 
-        AuditMessage msg = new AuditMessage(AuditCategory.QUERY_COMPLETED, clusterService, Origin.REST, null);
+        AuditMessage msg = new AuditMessage(AuditCategory.QUERY_COMPLETED, clusterService, p.origin, null);
         msg.addEffectiveUser(p.userName);
-        msg.addRestMethod(RestRequest.Method.POST);
-        if (path != null) {
+        if (rest) {
+            msg.addRestMethod(RestRequest.Method.POST);
             msg.addPath(path);
         }
         if (p.queryText != null) {
             msg.addUnescapedJsonToRequestBody(p.queryText);
         }
         msg.addRequestDurationMillis(durationMillis);
-        msg.addResponseStatus(responseStatusForRecord(p.success));
+        if (rest) {
+            msg.addResponseStatus(responseStatusForRecord(p.success));
+        }
 
         if (p.success) {
             msg.addRequestResult("success");
-            addResultSet(msg);
+            if (rest) {
+                addResultSet(msg);
+            }
         } else {
             msg.addRequestResult("failure");
             Classification c = classify(task, p.failure);
@@ -268,13 +285,25 @@ public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventLis
         final String userName;
         final String workloadGroupId;
         final String queryText;
+        final String requestPath;
+        final Origin origin;
 
-        Parked(boolean success, Exception failure, String userName, String workloadGroupId, String queryText) {
+        Parked(
+            boolean success,
+            Exception failure,
+            String userName,
+            String workloadGroupId,
+            String queryText,
+            String requestPath,
+            Origin origin
+        ) {
             this.success = success;
             this.failure = failure;
             this.userName = userName;
             this.workloadGroupId = workloadGroupId;
             this.queryText = queryText;
+            this.requestPath = requestPath;
+            this.origin = origin;
         }
     }
 

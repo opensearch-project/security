@@ -27,7 +27,6 @@ import org.opensearch.index.engine.Engine.Index;
 import org.opensearch.index.engine.Engine.IndexResult;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.secure_sm.AccessController;
-import org.opensearch.security.auditlog.AuditLog.Origin;
 import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.auditlog.routing.AuditMessageRouter;
 import org.opensearch.security.filter.SecurityRequest;
@@ -151,13 +150,13 @@ public class AuditLogImpl extends AbstractAuditLog {
         }
     }
 
-    /** Whether a {@link AuditCategory#QUERY_COMPLETED} record should be recorded for the given user and origin. */
-    public boolean isQueryCompletedAuditEnabled(String user, Origin origin) {
-        return isQueryCompletedAuditEnabled(user, origin, null, null);
+    /** Whether a {@link AuditCategory#QUERY_COMPLETED} record should be recorded for the given user, for a REST request or a client run. */
+    public boolean isQueryCompletedAuditEnabled(String user, boolean restRequest) {
+        return isQueryCompletedAuditEnabled(user, restRequest, null, null);
     }
 
     /** As above, additionally skipping requests excluded by {@code ignore_requests}. */
-    public boolean isQueryCompletedAuditEnabled(String user, Origin origin, String restPath, String action) {
+    public boolean isQueryCompletedAuditEnabled(String user, boolean restRequest, String restPath, String action) {
         AuditConfig.Filter filter = getFilter();
         if (!enabled
             || filter == null
@@ -173,11 +172,8 @@ public class AuditLogImpl extends AbstractAuditLog {
         boolean restEnabled = filter.isRestApiAuditEnabled() && !filter.getDisabledRestCategories().contains(AuditCategory.QUERY_COMPLETED);
         boolean transportEnabled = filter.isTransportApiAuditEnabled()
             && !filter.getDisabledTransportCategories().contains(AuditCategory.QUERY_COMPLETED);
-        if (origin == Origin.TRANSPORT || origin == Origin.GRPC) {
-            return transportEnabled;
-        }
-        // A PPL query arrives over REST; treat an unknown origin as REST too.
-        return restEnabled;
+        // A client run is a transport-layer event whatever its origin, as checkTransportFilter treats them.
+        return restRequest ? restEnabled : transportEnabled;
     }
 
     public void logQueryCompleted(AuditMessage message) {

@@ -29,6 +29,7 @@ import org.opensearch.core.tasks.resourcetracker.TaskResourceUsage;
 import org.opensearch.core.tasks.resourcetracker.ThreadResourceInfo;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.DefaultObjectMapper;
+import org.opensearch.security.auditlog.AuditLog.Origin;
 import org.opensearch.security.auditlog.AuditTestUtils;
 import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.auditlog.impl.AuditLogImpl;
@@ -50,9 +51,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -159,8 +162,8 @@ public class QueryCompletedAuditTaskListenerTest {
         final AtomicReference<AuditMessage> captured = new AtomicReference<>();
 
         Fixture(boolean auditEnabled) {
-            when(auditLog.isQueryCompletedAuditEnabled(any(), any())).thenReturn(auditEnabled);
-            when(auditLog.isQueryCompletedAuditEnabled(any(), any(), any(), any())).thenReturn(auditEnabled);
+            when(auditLog.isQueryCompletedAuditEnabled(any(), anyBoolean())).thenReturn(auditEnabled);
+            when(auditLog.isQueryCompletedAuditEnabled(any(), anyBoolean(), any(), any())).thenReturn(auditEnabled);
             doAnswer(inv -> {
                 captured.set(inv.getArgument(0));
                 return null;
@@ -169,7 +172,7 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     /**
-     * Drives the listener: completion carries the outcome, then the channel's capture of status/path is
+     * Drives the listener: the REST filter's request path is set, completion carries the outcome, then the channel's capture of status is
      * simulated, then response delivery writes the record (the real {@code TransportAction} ordering).
      */
     private static AuditMessage run(
@@ -189,12 +192,12 @@ public class QueryCompletedAuditTaskListenerTest {
 
         QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(f.auditLog, mockClusterService(), threadPool);
 
+        if (path != null) {
+            f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, path);
+        }
         listener.onTaskCompleted(task, new TaskOutcome(success, failure));
         if (capturedStatus != null) {
             f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, capturedStatus);
-        }
-        if (path != null) {
-            f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_PATH_TRANSIENT, path);
         }
         listener.onTaskResponseDelivered(task);
         return f.captured.get();
@@ -229,6 +232,7 @@ public class QueryCompletedAuditTaskListenerTest {
         assertEquals(RestRequest.Method.POST, m.get(AuditMessage.REST_REQUEST_METHOD));
         assertNotNull(m.get(AuditMessage.REQUEST_DURATION_MILLIS));
         assertEquals(PATH, m.get(AuditMessage.REST_REQUEST_PATH));
+        assertEquals(Origin.REST, m.get(AuditMessage.ORIGIN));
         // Reflected PPL query-text accessor must resolve: a sql method rename would null this and fail here.
         assertEquals(QUERY, m.get(AuditMessage.REQUEST_BODY));
     }
@@ -459,6 +463,7 @@ public class QueryCompletedAuditTaskListenerTest {
         Fixture f = new Fixture(true);
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
+        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
         l.onTaskCompleted(task, new TaskOutcome(true, null));
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
         l.onTaskResponseDelivered(task);
@@ -473,6 +478,7 @@ public class QueryCompletedAuditTaskListenerTest {
         CancellableTask task = cancelledPplTask("task cancelled by user");
         // A cancel fires onTaskCancelled (no-op here) and later onTaskCompleted; only completion+delivery writes.
         l.onTaskCancelled(task);
+        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
         l.onTaskCompleted(task, new TaskOutcome(false, new WrappedQueryException(new RuntimeException("boom"))));
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 500);
         l.onTaskResponseDelivered(task);
@@ -485,6 +491,7 @@ public class QueryCompletedAuditTaskListenerTest {
         doThrow(new RuntimeException("audit sink down")).when(f.auditLog).logQueryCompleted(any());
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
+        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
         l.onTaskCompleted(task, new TaskOutcome(true, null));
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
         l.onTaskResponseDelivered(task); // write throws, is swallowed; the parked entry is already removed
@@ -536,11 +543,11 @@ public class QueryCompletedAuditTaskListenerTest {
 
         QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(auditLog, mockClusterService(), threadPool);
         Task task = new TestPplTask(QUERY);
+        if (requestPath != null) {
+            tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, requestPath);
+        }
         listener.onTaskCompleted(task, new TaskOutcome(true, null));
         tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        if (requestPath != null) {
-            tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_PATH_TRANSIENT, requestPath);
-        }
         listener.onTaskResponseDelivered(task);
         return TestAuditlogImpl.messages.size();
     }
@@ -604,12 +611,12 @@ public class QueryCompletedAuditTaskListenerTest {
 
     @Test
     public void ignoreRequestsWildcardPath_writesNoRecord() {
-        assertEquals(0, recordsWithIgnoreRequests(List.of("/_plugins/_ppl*"), "/_plugins/_ppl/explain"));
+        assertEquals(0, recordsWithIgnoreRequests(List.of("/_plugins/_pp*"), PATH));
     }
 
     @Test
     public void ignoreRequestsNonMatchingPath_writesOneRecord() {
-        assertEquals(1, recordsWithIgnoreRequests(List.of("/_plugins/_ppl*"), "/_plugins/_sql"));
+        assertEquals(1, recordsWithIgnoreRequests(List.of("/_plugins/_sql*"), PATH));
     }
 
     @Test
@@ -628,12 +635,12 @@ public class QueryCompletedAuditTaskListenerTest {
     @Test
     public void completionGateOff_parksNothingAndWritesNoRecord() {
         Fixture f = new Fixture(true); // 4-arg gate (writeRecord) on
-        when(f.auditLog.isQueryCompletedAuditEnabled(any(), any())).thenReturn(false); // 2-arg (completion) gate off
+        when(f.auditLog.isQueryCompletedAuditEnabled(any(), anyBoolean())).thenReturn(false); // 2-arg (completion) gate off
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
+        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
         l.onTaskCompleted(task, new TaskOutcome(true, null));
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_PATH_TRANSIENT, PATH);
         l.onTaskResponseDelivered(task);
         verify(f.auditLog, never()).logQueryCompleted(any());
     }
@@ -686,5 +693,113 @@ public class QueryCompletedAuditTaskListenerTest {
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
         l.onTaskResponseDelivered(eldest); // the eldest entry was evicted -> nothing to write
         verify(f.auditLog, never()).logQueryCompleted(any());
+    }
+
+    private static void assertOneRecordForPath(String path) {
+        Fixture f = new Fixture(true);
+        assertNotNull(run(f, new TestPplTask(QUERY), true, null, 200, null, path));
+        verify(f.auditLog, times(1)).logQueryCompleted(any());
+    }
+
+    @Test
+    public void pplQueryPath_writesOneRecord() {
+        assertOneRecordForPath("/_plugins/_ppl");
+    }
+
+    @Test
+    public void pplQueryPathWithTrailingSlash_writesOneRecord() {
+        assertOneRecordForPath("/_plugins/_ppl/");
+    }
+
+    @Test
+    public void runWithoutRestRequest_writesRecordWithItsOriginAndNoRestFields() {
+        TestAuditlogImpl.clear();
+        AuditMessage record = recordForRunWithoutRestRequest(
+            auditLogWithFilter(Map.of("enable_query_completed", true, "disabled_categories", List.of()))
+        );
+        assertNotNull(record);
+        Map<String, Object> m = record.getAsMap();
+        assertEquals(Origin.LOCAL, m.get(AuditMessage.ORIGIN));
+        assertEquals("pluginUser", m.get(AuditMessage.REQUEST_EFFECTIVE_USER));
+        assertEquals("success", m.get(AuditMessage.REQUEST_RESULT));
+        assertNotNull(m.get(AuditMessage.REQUEST_DURATION_MILLIS));
+        assertNotNull(m.get(AuditMessage.REQUEST_BODY));
+        assertFalse(m.containsKey(AuditMessage.REST_REQUEST_METHOD));
+        assertFalse(m.containsKey(AuditMessage.REST_REQUEST_PATH));
+        assertFalse(m.containsKey(AuditMessage.REST_RESPONSE_STATUS));
+        assertFalse(m.containsKey(AuditMessage.RESULT_SET));
+    }
+
+    @Test
+    public void runWithoutRestRequest_isGatedByTheTransportSwitch() {
+        TestAuditlogImpl.clear();
+        assertNull(recordForRunWithoutRestRequest(auditLogWithFilter(Map.of("enable_query_completed", true, "enable_transport", false))));
+    }
+
+    @Test
+    public void runWithoutRestRequest_isNotGatedByTheRestSwitch() {
+        TestAuditlogImpl.clear();
+        assertNotNull(recordForRunWithoutRestRequest(auditLogWithFilter(Map.of("enable_query_completed", true, "enable_rest", false))));
+    }
+
+    @Test
+    public void restRequest_isGatedByTheRestSwitch() {
+        assertEquals(0, recordsWritten(auditLogWithFilter(Map.of("enable_query_completed", true, "enable_rest", false)), "pplUser", PATH));
+    }
+
+    @Test
+    public void runWithoutRestRequest_flagOff_writesNoRecord() {
+        TestAuditlogImpl.clear();
+        assertNull(recordForRunWithoutRestRequest(auditLogWithFilter(Map.of("disabled_categories", List.of()))));
+    }
+
+    /** A PPL query run through a client inside a LOCAL-origin context, with no REST request on the thread. */
+    private static AuditMessage recordForRunWithoutRestRequest(AuditLogImpl auditLog) {
+        ThreadContext tc = new ThreadContext(Settings.EMPTY);
+        tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("pluginUser"));
+        tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN, Origin.LOCAL.toString());
+        // Present on purpose: a client-run record must not copy them even when the context carries them.
+        tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
+        tc.putTransient(QueryCompletedAuditTaskListener.RESULT_ROW_COUNT_TRANSIENT, 3);
+        tc.putTransient(QueryCompletedAuditTaskListener.RESULT_COLUMN_COUNT_TRANSIENT, 2);
+        ThreadPool threadPool = mock(ThreadPool.class);
+        when(threadPool.getThreadContext()).thenReturn(tc);
+        QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(auditLog, mockClusterService(), threadPool);
+        Task task = new TestPplTask(QUERY);
+        listener.onTaskCompleted(task, new TaskOutcome(true, null));
+        listener.onTaskResponseDelivered(task);
+        return TestAuditlogImpl.messages.isEmpty() ? null : TestAuditlogImpl.messages.get(0);
+    }
+
+    private static void assertNothingParkedOrWrittenForPath(String path) {
+        Fixture f = new Fixture(true);
+        QueryCompletedAuditTaskListener l = listener(f);
+        Task task = new TestPplTask(QUERY);
+        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, path);
+        l.onTaskCompleted(task, new TaskOutcome(true, null));
+        assertFalse(l.isParked(task.getId()));
+        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
+        l.onTaskResponseDelivered(task);
+        verify(f.auditLog, never()).logQueryCompleted(any());
+    }
+
+    @Test
+    public void explainPathWithTrailingSlash_runsTheQuery_writesOneRecord() {
+        assertOneRecordForPath("/_plugins/_ppl/_explain/");
+    }
+
+    @Test
+    public void grammarPathWithTrailingSlash_parksAndWritesNothing() {
+        assertNothingParkedOrWrittenForPath("/_plugins/_ppl/_grammar/");
+    }
+
+    @Test
+    public void grammarPath_parksAndWritesNothing() {
+        assertNothingParkedOrWrittenForPath("/_plugins/_ppl/_grammar");
+    }
+
+    @Test
+    public void explainPath_parksAndWritesNothing() {
+        assertNothingParkedOrWrittenForPath("/_plugins/_ppl/_explain");
     }
 }

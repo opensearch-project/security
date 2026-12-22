@@ -222,7 +222,7 @@ public class SecurityRestFilter {
                     handleSuperAdminPermissionCheck(channel);
                     return;
                 }
-                delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(channel, user), client);
+                delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(request, channel, user), client);
                 return;
             }
             if (user != null) {
@@ -242,7 +242,7 @@ public class SecurityRestFilter {
             }
 
             // Caller was authorized, forward the request to the handler
-            delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(channel, user), client);
+            delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(request, channel, user), client);
         }
 
         private void handleSuperAdminPermissionCheck(RestChannel channel) throws Exception {
@@ -264,16 +264,22 @@ public class SecurityRestFilter {
             return request;
         }
 
-        // Wrap the channel only when QUERY_COMPLETED audit is enabled, to avoid a per-request allocation
-        // when the feature is off.
-        private RestChannel maybeCaptureStatusForQueryCompletedAudit(RestChannel channel, User user) {
-            if (auditLog instanceof AuditLogImpl) {
-                final String userName = user == null ? null : user.getName();
-                if (((AuditLogImpl) auditLog).isQueryCompletedAuditEnabled(userName, Origin.REST)) {
-                    return StatusCapturingRestChannel.wrap(channel, threadContext);
-                }
+        // Other requests keep the original channel and skip the audit gate.
+        private RestChannel maybeCaptureStatusForQueryCompletedAudit(RestRequest request, RestChannel channel, User user) {
+            final String path = request.path();
+            if (!StatusCapturingRestChannel.isPplPath(path) || !(auditLog instanceof AuditLogImpl)) {
+                return channel;
             }
-            return channel;
+            // Set before the gate, so a flag turned on mid-request cannot make _grammar or _explain look like a client run.
+            if (threadContext.getTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT) == null) {
+                threadContext.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, path);
+            }
+            final String userName = user == null ? null : user.getName();
+            if (!StatusCapturingRestChannel.isPplQueryResponseRoute(path)
+                || !((AuditLogImpl) auditLog).isQueryCompletedAuditEnabled(userName, true)) {
+                return channel;
+            }
+            return StatusCapturingRestChannel.wrap(channel, threadContext);
         }
     }
 

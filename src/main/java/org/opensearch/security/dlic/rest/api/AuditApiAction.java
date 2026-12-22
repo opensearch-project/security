@@ -169,7 +169,7 @@ public class AuditApiAction extends AbstractApiAction {
             AuditCategory.RESOURCE_ACCESS_GRANTED,
             AuditCategory.RESOURCE_ACCESS_DENIED,
             AuditCategory.RESOURCE_SHARING_CHANGED,
-            // In the default disabled-categories list, which is the legacy fallback for disabled_transport_categories.
+            // A PPL query run through a client is gated by the transport categories.
             AuditCategory.QUERY_COMPLETED
         );
 
