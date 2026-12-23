@@ -492,6 +492,24 @@ public class ConfigConstants {
 
     public static final String SECURITY_CCS_IGNORE_SOURCE_SECURITY_ROLES = SECURITY_SETTINGS_PREFIX + "ccs.ignore_source_security_roles";
 
+    // Internal-user password checks: concurrency limit and cache of failed credential checks (all dynamic).
+    // The limit and the cache apply only while throttling is enabled.
+    public static final String SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED = SECURITY_SETTINGS_PREFIX
+        + "auth.password_verification_throttling.enabled";
+    public static final boolean SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED_DEFAULT = false;
+    // -1 (default) = max(2, processors / 2); 0 = no limit
+    public static final String SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS = SECURITY_SETTINGS_PREFIX
+        + "auth.max_concurrent_password_verifications";
+    public static final int SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_AUTO = -1;
+    public static final int SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_DISABLED = 0;
+    // 0 for either value turns the cache off
+    public static final String SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES = SECURITY_SETTINGS_PREFIX
+        + "cache.incorrect_credential_ttl_minutes";
+    public static final int SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES_DEFAULT = 10;
+    public static final String SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE = SECURITY_SETTINGS_PREFIX
+        + "cache.incorrect_credential_max_size";
+    public static final int SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE_DEFAULT = 10_000;
+
     public static Set<String> getSettingAsSet(
         final Settings settings,
         final String key,

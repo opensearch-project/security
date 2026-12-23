@@ -12,6 +12,7 @@
 package org.opensearch.security.auditlog.config;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -130,6 +131,8 @@ public class AuditConfig {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class Filter {
         private static final Logger log = LogManager.getLogger(Filter.class);
+        @VisibleForTesting
+        static DeprecationLogger DEPRECATION_LOGGER = DeprecationLogger.getLogger(AuditConfig.class);
         private static Set<String> FIELDS = DefaultObjectMapper.getFields(Filter.class);
 
         // CLUSTER_SETTINGS_CHANGED and INDEX_SETTINGS_CHANGED are only emitted on the transport layer
@@ -277,6 +280,12 @@ public class AuditConfig {
             final boolean unifiedPresent = properties.containsKey(FilterEntries.DISABLE_CATEGORIES.getKey());
             final boolean splitPresent = properties.containsKey(FilterEntries.DISABLE_REST_CATEGORIES.getKey())
                 || properties.containsKey(FilterEntries.DISABLE_TRANSPORT_CATEGORIES.getKey());
+            // A serialized Filter always contains all three category keys, with empty lists for settings that were not
+            // configured. Key presence decides the defaults above; the warning only considers settings that disable at
+            // least one category, because only then do 'disabled_categories' and the split settings combine.
+            final boolean unifiedConfigured = hasEntries(properties, FilterEntries.DISABLE_CATEGORIES.getKey());
+            final boolean splitConfigured = hasEntries(properties, FilterEntries.DISABLE_REST_CATEGORIES.getKey())
+                || hasEntries(properties, FilterEntries.DISABLE_TRANSPORT_CATEGORIES.getKey());
             final Set<AuditCategory> disabledCategories = AuditCategory.parse(
                 getOrDefault(properties, FilterEntries.DISABLE_CATEGORIES.getKey(), defaultDisabledCategories(splitPresent))
             );
@@ -305,7 +314,7 @@ public class AuditConfig {
                 getOrDefault(properties, FilterEntries.IGNORE_HEADERS.getKey(), Collections.emptyList())
             );
 
-            warnIfBothUnifiedAndSplitConfigured(unifiedPresent, splitPresent);
+            warnIfBothUnifiedAndSplitConfigured(unifiedConfigured, splitConfigured);
 
             final List<String> bodyExclusions = getOrDefault(properties, "body_logging_exclusions", Collections.emptyList());
 
@@ -460,10 +469,14 @@ public class AuditConfig {
             return !unifiedPresent && splitPresent ? defaultValue : Collections.emptyList();
         }
 
+        private static boolean hasEntries(Map<String, Object> properties, String key) {
+            final Object value = properties.get(key);
+            return value instanceof Collection<?> collection ? !collection.isEmpty() : value != null;
+        }
+
         private static void warnIfBothUnifiedAndSplitConfigured(boolean unifiedPresent, boolean splitPresent) {
             if (unifiedPresent && splitPresent) {
-                final DeprecationLogger deprecationLogger = DeprecationLogger.getLogger(AuditConfig.class);
-                deprecationLogger.deprecate(
+                DEPRECATION_LOGGER.deprecate(
                     "disabled_rest_transport_categories",
                     "Both 'disabled_categories' and 'disabled_rest_categories'/'disabled_transport_categories' are configured. "
                         + "They will work in tandem, but consider migrating to 'disabled_categories' only."

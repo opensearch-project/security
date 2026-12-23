@@ -19,6 +19,8 @@ import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateException;
 
+import org.opensearch.security.support.KeyStoreFactory;
+
 public class KeystoreProps {
     private final String filePath;
     private final String type;
@@ -43,7 +45,7 @@ public class KeystoreProps {
     }
 
     public KeyStore loadKeystore() throws KeyStoreException, IOException, CertificateException, NoSuchAlgorithmException {
-        final KeyStore ts = KeyStore.getInstance(type);
+        final KeyStore ts = KeyStoreFactory.getInstance(type);
         ts.load(new FileInputStream(new File(filePath)), password);
         return ts;
     }

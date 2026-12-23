@@ -165,9 +165,16 @@ public class TestCertificates {
     }
 
     private CertificateData createLdapCertificate() {
+        return issueLdapCertificate(List.of("localhost"), "127.0.0.1");
+    }
+
+    /**
+     * Issues an LDAP server certificate, signed by the root CA, that names only the given hosts.
+     */
+    public CertificateData issueLdapCertificate(List<String> dnsNames, String... ipAddresses) {
         CertificateMetadata metadata = CertificateMetadata.basicMetadata(LDAP_SUBJECT, CERTIFICATE_VALIDITY_DAYS)
             .withKeyUsage(false, DIGITAL_SIGNATURE, NON_REPUDIATION, KEY_ENCIPHERMENT, CLIENT_AUTH, SERVER_AUTH)
-            .withSubjectAlternativeName(null, List.of("localhost"), "127.0.0.1");
+            .withSubjectAlternativeName(null, dnsNames, ipAddresses);
         return CertificatesIssuerFactory.rsaBaseCertificateIssuer().issueSignedCertificate(metadata, caCertificate);
     }
 

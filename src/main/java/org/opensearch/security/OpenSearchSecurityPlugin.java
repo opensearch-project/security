@@ -49,6 +49,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -64,6 +65,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.lucene.search.QueryCachingPolicy;
 import org.apache.lucene.search.Weight;
+import org.bouncycastle.crypto.CryptoServicesRegistrar;
 import org.bouncycastle.util.encoders.Hex;
 
 import org.opensearch.OpenSearchException;
@@ -128,6 +130,7 @@ import org.opensearch.plugins.ExtensionAwarePlugin;
 import org.opensearch.plugins.IdentityPlugin;
 import org.opensearch.plugins.MapperPlugin;
 import org.opensearch.plugins.Plugin;
+import org.opensearch.plugins.ReloadablePlugin;
 import org.opensearch.plugins.SecureHttpTransportSettingsProvider;
 import org.opensearch.plugins.SecureSettingsFactory;
 import org.opensearch.plugins.SecureTransportSettingsProvider;
@@ -164,6 +167,7 @@ import org.opensearch.security.auditlog.impl.AuditCategory;
 import org.opensearch.security.auditlog.impl.AuditLogImpl;
 import org.opensearch.security.auth.BackendRegistry;
 import org.opensearch.security.auth.RolesInjector;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.authtoken.jwt.LegacyRolesClaimFormat;
 import org.opensearch.security.authtoken.jwt.OnBehalfOfKeys;
 import org.opensearch.security.compliance.ComplianceIndexingOperationListener;
@@ -227,6 +231,7 @@ import org.opensearch.security.rest.SecurityInfoAction;
 import org.opensearch.security.rest.SecurityWhoAmIAction;
 import org.opensearch.security.rest.TenantInfoAction;
 import org.opensearch.security.securityconf.DynamicConfigFactory;
+import org.opensearch.security.securityconf.DynamicConfigSecrets;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.securityconf.impl.v7.RoleV7;
 import org.opensearch.security.setting.DashboardsUrlSetting;
@@ -246,6 +251,7 @@ import org.opensearch.security.ssl.transport.PrincipalExtractor;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
 import org.opensearch.security.state.SecurityMetadata;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.FipsMode;
 import org.opensearch.security.support.GuardedSearchOperationWrapper;
 import org.opensearch.security.support.HeaderHelper;
 import org.opensearch.security.support.ModuleInfo;
@@ -299,7 +305,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         MapperPlugin,
         IdentityPlugin,
         ExtensionAwarePlugin,
-        ExtensiblePlugin
+        ExtensiblePlugin,
+        ReloadablePlugin
 
 {
 
@@ -336,6 +343,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     private volatile Client localClient;
     private final boolean disabled;
     private final Settings pluginSettings;
+    private final DynamicConfigSecrets dynamicConfigSecrets;
     private volatile SecurityTokenManager tokenManager;
     private volatile DynamicConfigFactory dcf;
     private final List<String> demoCertHashes = new ArrayList<String>(3);
@@ -373,6 +381,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         if (cr != null) {
             cr.close();
         }
+        dynamicConfigSecrets.close();
         if (auditLog != null) {
             auditLog.close();
         }
@@ -609,16 +618,71 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         return settings.getAsBoolean(SECURITY_SSL_CERTIFICATES_HOT_RELOAD_ENABLED, false);
     }
 
-    static void validateFipsMode(final String fipsModeEnvValue, final Settings settings) {
-        if ("true".equalsIgnoreCase(fipsModeEnvValue)) {
+    static void validateFipsMode(final Settings settings) {
+        validateFipsMode(settings, FipsMode.isEnabled(), CryptoServicesRegistrar::isInApprovedOnlyMode);
+    }
+
+    static void validateFipsMode(final Settings settings, final boolean isFipsMode, final BooleanSupplier isInApprovedOnlyMode) {
+        if (isFipsMode) {
+            List<String> violations = new ArrayList<>();
+
+            if (!isInApprovedOnlyMode.getAsBoolean()) {
+                violations.add(
+                    "BCFIPS security provider is not running in FIPS approved-only mode. Ensure cluster is starting with '-Dorg.bouncycastle.fips.approved_only=true'"
+                );
+            }
+
             String hashingAlgorithm = PasswordHasherFactory.ALGORITHM.get(settings);
             if (!PasswordHasherFactory.PBKDF2.equalsIgnoreCase(hashingAlgorithm)) {
-                throw new IllegalStateException(
-                    "FIPS mode is enabled (OPENSEARCH_FIPS_MODE=true) but password hashing algorithm is set to '"
+                violations.add(
+                    "Password hashing algorithm is set to '"
                         + hashingAlgorithm
                         + "'. Only PBKDF2 is allowed in FIPS mode. Set '"
                         + PasswordHasherFactory.ALGORITHM.getKey()
                         + "' to 'pbkdf2'. Note: changing the hashing algorithm requires all existing passwords to be rehashed."
+                );
+            }
+
+            // A configured minimum below that floor would let the API accept passwords the hasher then refuses at runtime.
+            final int minPasswordLength = settings.getAsInt(ConfigConstants.SECURITY_RESTAPI_PASSWORD_MIN_LENGTH, -1);
+            if (minPasswordLength >= 0 && minPasswordLength < PasswordValidator.FIPS_MIN_PASSWORD_LENGTH) {
+                violations.add(
+                    "Password minimum length '%s' is set to %d, but FIPS mode requires at least %d characters because shorter passwords cannot be hashed with PBKDF2."
+                        .formatted(
+                            ConfigConstants.SECURITY_RESTAPI_PASSWORD_MIN_LENGTH,
+                            minPasswordLength,
+                            PasswordValidator.FIPS_MIN_PASSWORD_LENGTH
+                        )
+                );
+            }
+
+            final int pbkdf2Length = PasswordHasherFactory.PBKDF2_LENGTH.get(settings);
+            if (pbkdf2Length < PasswordHasherFactory.FIPS_MIN_PBKDF2_LENGTH) {
+                violations.add(
+                    "PBKDF2 key length '%s' is set to %d bits, but FIPS mode requires at least %d bits (NIST SP 800-132).".formatted(
+                        PasswordHasherFactory.PBKDF2_LENGTH.getKey(),
+                        pbkdf2Length,
+                        PasswordHasherFactory.FIPS_MIN_PBKDF2_LENGTH
+                    )
+                );
+            }
+
+            final int pbkdf2Iterations = PasswordHasherFactory.PBKDF2_ITERATIONS.get(settings);
+            if (pbkdf2Iterations < PasswordHasherFactory.FIPS_MIN_PBKDF2_ITERATIONS) {
+                violations.add(
+                    "PBKDF2 iteration count '%s' is set to %d, but FIPS mode requires at least %d, the minimum that NIST SP 800-132 recommends."
+                        .formatted(
+                            PasswordHasherFactory.PBKDF2_ITERATIONS.getKey(),
+                            pbkdf2Iterations,
+                            PasswordHasherFactory.FIPS_MIN_PBKDF2_ITERATIONS
+                        )
+                );
+            }
+
+            if (!violations.isEmpty()) {
+                throw new IllegalStateException(
+                    "FIPS mode is enabled (OPENSEARCH_FIPS_MODE=true) but the following configuration issues were found:\n- "
+                        + String.join("\n- ", violations)
                 );
             }
         }
@@ -628,6 +692,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         super(settings, configPath, isDisabled(settings));
 
         this.pluginSettings = settings;
+        this.dynamicConfigSecrets = new DynamicConfigSecrets(settings);
         disabled = isDisabled(settings);
         sslCertReloadEnabled = isSslCertReloadEnabled(settings);
 
@@ -758,7 +823,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             );
         }
 
-        validateFipsMode(System.getenv("OPENSEARCH_FIPS_MODE"), settings);
+        validateFipsMode(settings);
 
         if (!client && !settings.getAsBoolean(ConfigConstants.SECURITY_ALLOW_UNSAFE_DEMOCERTIFICATES, false)) {
             // check for demo certificates
@@ -1632,7 +1697,9 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         userService = new UserService(cs, cr, passwordHasher, settings, localClient);
 
         final XFFResolver xffResolver = new XFFResolver(threadPool);
-        backendRegistry = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, cih);
+        final PasswordVerificationThrottle passwordVerificationThrottle = new PasswordVerificationThrottle(settings);
+        passwordVerificationThrottle.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
+        backendRegistry = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, cih, passwordVerificationThrottle);
         backendRegistry.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
         cr.subscribeOnChange(configMap -> { backendRegistry.invalidateCache(); });
 
@@ -1752,8 +1819,10 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             threadPool,
             cih,
             passwordHasher,
+            passwordVerificationThrottle,
             apiTokenRepository,
-            oboKeystoreKeys
+            oboKeystoreKeys,
+            dynamicConfigSecrets
         );
         dcf.registerDCFListener(backendRegistry);
         dcf.registerDCFListener(compatConfig);
@@ -1869,6 +1938,9 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         if (!sslConfig.isSslOnlyMode()) {
             builder.put(NetworkModule.TRANSPORT_TYPE_KEY, "org.opensearch.security.ssl.http.netty.SecuritySSLNettyTransport");
             builder.put(NetworkModule.HTTP_TYPE_KEY, "org.opensearch.security.http.SecurityHttpServerTransport");
+            if (FipsMode.isEnabled() && !settings.hasValue(ConfigConstants.SECURITY_RESTAPI_PASSWORD_MIN_LENGTH)) {
+                builder.put(ConfigConstants.SECURITY_RESTAPI_PASSWORD_MIN_LENGTH, PasswordValidator.FIPS_MIN_PASSWORD_LENGTH);
+            }
         }
         return builder.build();
     }
@@ -1877,6 +1949,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     public List<Setting<?>> getSettings() {
         List<Setting<?>> settings = new ArrayList<Setting<?>>();
         settings.addAll(super.getSettings());
+        settings.add(DynamicConfigSecrets.SETTING);
 
         settings.add(Setting.boolSetting(ConfigConstants.SECURITY_SSL_ONLY, false, Property.NodeScope, Property.Filtered));
 
@@ -2492,6 +2565,10 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             settings.add(Setting.boolSetting(ConfigConstants.SECURITY_DISABLED, false, Property.NodeScope, Property.Filtered));
 
             settings.add(SecuritySettings.CACHE_TTL_SETTING);
+            settings.add(SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING);
+            settings.add(SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING);
+            settings.add(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING);
+            settings.add(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING);
 
             // Security
             settings.add(
@@ -2736,6 +2813,16 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             ResourceSharingFeatureFlagSetting.RESOURCE_SHARING_ENABLED_UPGRADER,
             ResourceSharingProtectedResourcesSetting.PROTECTED_TYPES_UPGRADER
         );
+    }
+
+    @Override
+    public void reload(Settings settings) {
+        DynamicConfigFactory factory = dcf;
+        if (factory == null) {
+            dynamicConfigSecrets.reload(settings);
+        } else {
+            factory.reloadSecrets(settings);
+        }
     }
 
     @Override

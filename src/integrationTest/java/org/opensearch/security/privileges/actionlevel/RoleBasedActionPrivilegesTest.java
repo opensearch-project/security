@@ -10,6 +10,7 @@
  */
 package org.opensearch.security.privileges.actionlevel;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -41,6 +42,7 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.unit.ByteSizeUnit;
 import org.opensearch.core.common.unit.ByteSizeValue;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.privileges.CompiledRoles;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.PrivilegesEvaluatorResponse;
@@ -94,6 +96,33 @@ public class RoleBasedActionPrivilegesTest {
     }
 
     public static class ClusterPrivileges {
+        @Test
+        public void asyncSearchSeparatesOperationsMonitoringAndIndexAccess() throws Exception {
+            var groups = DefaultObjectMapper.yamlMapper().readTree(Path.of("../../../config/action_groups.yml").toFile());
+            var actionGroups = new FlattenedActionGroups(SecurityDynamicConfiguration.fromNode(groups, CType.ACTIONGROUPS, 2, 0, 0));
+            var roles = SecurityDynamicConfiguration.fromYaml("""
+                analyst:
+                  cluster_permissions: [async_search]
+                observer:
+                  cluster_permissions: [async_search_monitor]
+                """, CType.ROLES);
+            var subject = createSubject(roles, actionGroups, Settings.EMPTY);
+            var analyst = ctx().roles("analyst").indexMetadata(indices("logs").build()).get();
+            var observer = ctx().roles("observer").get();
+            String prefix = "cluster:admin/opendistro/asynchronous_search/";
+
+            for (String operation : List.of("submit", "get", "delete")) {
+                assertThat(subject.hasClusterPrivilege(analyst, prefix + operation), isAllowed());
+                assertThat(subject.hasClusterPrivilege(observer, prefix + operation), isForbidden());
+            }
+            assertThat(subject.hasClusterPrivilege(analyst, prefix + "stats"), isForbidden());
+            assertThat(subject.hasClusterPrivilege(observer, prefix + "stats"), isAllowed());
+            assertThat(
+                subject.hasIndexPrivilege(analyst, ImmutableSet.of("indices:data/read/search"), ResolvedIndices.of("logs")),
+                isForbidden()
+            );
+        }
+
         @Test
         public void wellKnown() throws Exception {
             SecurityDynamicConfiguration<RoleV7> roles = SecurityDynamicConfiguration.fromYaml("test_role:\n" + //

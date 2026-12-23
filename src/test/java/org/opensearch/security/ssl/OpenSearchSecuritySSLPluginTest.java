@@ -10,7 +10,10 @@ package org.opensearch.security.ssl;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.security.Provider;
+import java.security.Security;
 import java.security.cert.X509Certificate;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +23,7 @@ import java.util.function.Supplier;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLException;
 
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -35,6 +39,7 @@ import org.opensearch.plugins.SecureHttpTransportSettingsProvider;
 import org.opensearch.plugins.SecureTransportSettingsProvider;
 import org.opensearch.plugins.TransportExceptionHandler;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
+import org.opensearch.security.support.FipsMode;
 import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.test.AbstractSecurityUnitTest;
 import org.opensearch.security.test.helper.file.FileHelper;
@@ -53,8 +58,11 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.collection.IsMapContaining.hasKey;
 import static org.opensearch.common.network.NetworkModule.TRANSPORT_SSL_ENFORCE_HOSTNAME_VERIFICATION_KEY;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assume.assumeFalse;
 
 public class OpenSearchSecuritySSLPluginTest extends AbstractSecurityUnitTest {
+    private static final String BC_FIPS_PROVIDER_NAME = "BCFIPS";
+
     private Settings settings;
     private SecureHttpTransportSettingsProvider secureHttpTransportSettingsProvider;
     private SecureTransportSettingsProvider secureTransportSettingsProvider;
@@ -355,5 +363,49 @@ public class OpenSearchSecuritySSLPluginTest extends AbstractSecurityUnitTest {
 
             assertThat(created.get(), is(true));
         }
+    }
+
+    @Test
+    public void testBcfksTrustStoreLoadsOutsideFipsModeWhenBcFipsIsDeclared() throws IOException {
+        assumeFalse("the behavior outside FIPS mode", FipsMode.isEnabled());
+        assertThat(Security.getProvider(BC_FIPS_PROVIDER_NAME), not(nullValue()));
+
+        try (OpenSearchSecuritySSLPlugin plugin = new OpenSearchSecuritySSLPlugin(withBcfksTransportTrustStore(), osPathHome, false)) {
+            assertThat(plugin.getSecureSettingFactory(settings).isPresent(), is(true));
+        }
+    }
+
+    @Test
+    public void testBcfksTrustStoreFailsOutsideFipsModeWhenBcFipsIsNotDeclared() {
+        assumeFalse("the behavior outside FIPS mode", FipsMode.isEnabled());
+        final Settings bcfksTrustStore = withBcfksTransportTrustStore();
+        // A node whose own java.security file (java.security.properties in OPENSEARCH_JAVA_OPTS) does not declare BCFIPS.
+        final Provider bcFips = Security.getProvider(BC_FIPS_PROVIDER_NAME);
+        assertThat("the test JVM must declare BCFIPS", bcFips, not(nullValue()));
+        final int position = Arrays.asList(Security.getProviders()).indexOf(bcFips) + 1;
+        Security.removeProvider(BC_FIPS_PROVIDER_NAME);
+        try {
+            final Exception e = assertThrows(
+                Exception.class,
+                () -> new OpenSearchSecuritySSLPlugin(bcfksTrustStore, osPathHome, false).close()
+            );
+
+            assertThat(ExceptionUtils.getStackTrace(e), containsString("BCFKS not found"));
+            assertThat(ExceptionUtils.getStackTrace(e), containsString("Key store type [BCFKS] needs the BCFIPS security provider"));
+            assertThat("the plugin does not register BCFIPS itself", Security.getProvider(BC_FIPS_PROVIDER_NAME), nullValue());
+        } finally {
+            Security.insertProviderAt(bcFips, position);
+        }
+    }
+
+    private Settings withBcfksTransportTrustStore() {
+        return Settings.builder()
+            .put(settings)
+            .put(
+                SSLConfigConstants.SECURITY_SSL_TRANSPORT_TRUSTSTORE_FILEPATH,
+                FileHelper.getAbsoluteFilePathFromClassPath("ssl/truststore.bcfks")
+            )
+            .put(SSLConfigConstants.SECURITY_SSL_TRANSPORT_TRUSTSTORE_TYPE, "BCFKS")
+            .build();
     }
 }

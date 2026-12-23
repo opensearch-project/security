@@ -41,6 +41,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import org.opensearch.OpenSearchException;
+import org.opensearch.security.support.KeyStoreFactory;
 import org.opensearch.security.support.PemKeyReader;
 
 import io.netty.buffer.ByteBufAllocator;
@@ -288,7 +289,7 @@ public final class KeyStoreUtils {
     }
 
     private static KeyStore newKeyStore(String type) throws KeyStoreException, CertificateException, IOException, NoSuchAlgorithmException {
-        final var keyStore = KeyStore.getInstance(type);
+        final var keyStore = KeyStoreFactory.getInstance(type);
         keyStore.load(null, null);
         return keyStore;
     }
@@ -356,7 +357,7 @@ public final class KeyStoreUtils {
 
     public static KeyStore loadKeyStore(final Path path, final String type, final char[] password) {
         try {
-            final var keyStore = KeyStore.getInstance(type);
+            final var keyStore = KeyStoreFactory.getInstance(type);
             try (final var in = Files.newInputStream(path)) {
                 keyStore.load(in, password);
             } catch (IOException e) {
@@ -374,7 +375,7 @@ public final class KeyStoreUtils {
      */
     public static KeyStore loadPkcs11Store(final char[] pin) {
         try {
-            final var keyStore = KeyStore.getInstance(PemKeyReader.PKCS11);
+            final var keyStore = KeyStoreFactory.getInstance(PemKeyReader.PKCS11);
             // No stream: for PKCS#11 this logs into the token, whereas for a file-based type it creates an empty store.
             keyStore.load(null, pin);
             return keyStore;
