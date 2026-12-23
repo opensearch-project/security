@@ -15,7 +15,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
@@ -53,6 +55,7 @@ import org.ldaptive.ReturnAttributes;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 
@@ -415,6 +418,91 @@ public class LdapBackendTestNewStyleConfig2 {
             Assert.assertNotNull(authenticationBackend.authenticate(ctx("jacksonm", "secret")));
             assertThat(authorizationBackend.addRoles(user, ctx("jacksonm", "secret")).getRoles().size(), is(2));
         }
+    }
+
+    @Test
+    public void testInvalidSettingsDoNotLeaveAConnectionPoolBehind() throws Exception {
+        // A backend whose constructor fails is never returned, so nothing could destroy a pool it already opened (#6814)
+        final Settings.Builder base = createBaseSettings().putList(ConfigConstants.LDAP_HOSTS, "localhost:" + ldapPort)
+            .put("users.u1.search", "(uid={0})")
+            .put("users.u1.base", "ou=people,o=TEST");
+        final List<Settings> invalidSettings = List.of(
+            // old-style and new-style user search together
+            Settings.builder().put(base.build()).put(ConfigConstants.LDAP_AUTHC_USERBASE, "ou=people,o=TEST").build(),
+            Settings.builder().put(base.build()).put(ConfigConstants.FOLLOW_REFERRALS, "not-a-boolean").build(),
+            Settings.builder().put(base.build()).put(ConfigConstants.LDAP_CUSTOM_ATTR_MAXVAL_LEN, "not-a-number").build()
+        );
+        final Set<Thread> threadsBefore = ldapPoolThreads();
+
+        for (Settings settings : invalidSettings) {
+            Assert.assertThrows(RuntimeException.class, () -> new LDAPAuthenticationBackend2(settings, null));
+        }
+        // custom_attr_maxval_len is read by the authentication backend only
+        for (Settings settings : invalidSettings.subList(0, 2)) {
+            Assert.assertThrows(RuntimeException.class, () -> new LDAPAuthorizationBackend2(settings, null));
+        }
+
+        Set<Thread> leftBehind = ldapPoolThreads();
+        leftBehind.removeAll(threadsBefore);
+        for (int i = 0; i < 50 && !leftBehind.isEmpty(); i++) {
+            Thread.sleep(100);
+            leftBehind = ldapPoolThreads();
+            leftBehind.removeAll(threadsBefore);
+        }
+        assertThat("connection pool threads left by failed constructors", leftBehind, is(Set.of()));
+    }
+
+    @Test
+    public void testFailedConstructorKeepsTheOriginalCauseWhenCleanupFails() {
+        // userbase together with users.* fails after the pool is created; destroy() then fails too
+        final Settings settings = createBaseSettings().putList(ConfigConstants.LDAP_HOSTS, "localhost:" + ldapPort)
+            .put("users.u1.search", "(uid={0})")
+            .put("users.u1.base", "ou=people,o=TEST")
+            .put(ConfigConstants.LDAP_AUTHC_USERBASE, "ou=people,o=TEST")
+            .build();
+
+        final RuntimeException authenticationFailure = Assert.assertThrows(
+            RuntimeException.class,
+            () -> new LDAPAuthenticationBackend2(settings, null) {
+                @Override
+                public void destroy() {
+                    super.destroy();
+                    throw new IllegalStateException("cleanup failed");
+                }
+            }
+        );
+        final RuntimeException authorizationFailure = Assert.assertThrows(
+            RuntimeException.class,
+            () -> new LDAPAuthorizationBackend2(settings, null) {
+                @Override
+                public void destroy() {
+                    super.destroy();
+                    throw new IllegalStateException("cleanup failed");
+                }
+            }
+        );
+
+        for (RuntimeException failure : List.of(authenticationFailure, authorizationFailure)) {
+            assertThat(failure.getMessage(), containsString("Both old-style and new-style configuration"));
+            assertThat(failure.getSuppressed().length, is(1));
+            assertThat(failure.getSuppressed()[0].getMessage(), is("cleanup failed"));
+        }
+    }
+
+    /** The pool's maintenance thread and the reader thread of each open LDAP connection. */
+    private static Set<Thread> ldapPoolThreads() {
+        final Set<Thread> result = new HashSet<>();
+        for (Map.Entry<Thread, StackTraceElement[]> entry : Thread.getAllStackTraces().entrySet()) {
+            for (StackTraceElement frame : entry.getValue()) {
+                final String className = frame.getClassName();
+                if (entry.getKey().isAlive()
+                    && (className.startsWith("com.sun.jndi.ldap.Connection") || className.contains("ScheduledThreadPoolExecutor"))) {
+                    result.add(entry.getKey());
+                    break;
+                }
+            }
+        }
+        return result;
     }
 
     @Test
