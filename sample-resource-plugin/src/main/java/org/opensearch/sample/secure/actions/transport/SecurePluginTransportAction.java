@@ -21,6 +21,7 @@ import org.opensearch.action.ingest.GetPipelineAction;
 import org.opensearch.action.ingest.GetPipelineRequest;
 import org.opensearch.action.search.SearchAction;
 import org.opensearch.action.search.SearchRequest;
+import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.common.inject.Inject;
@@ -33,7 +34,6 @@ import org.opensearch.sample.secure.actions.rest.create.SecurePluginResponse;
 import org.opensearch.sample.utils.PluginClient;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
-import org.opensearch.transport.client.Client;
 
 /**
  * Transport action for creating a new resource.
@@ -41,7 +41,13 @@ import org.opensearch.transport.client.Client;
 public class SecurePluginTransportAction extends HandledTransportAction<SecurePluginRequest, SecurePluginResponse> {
     private static final Logger log = LogManager.getLogger(SecurePluginTransportAction.class);
 
-    private final Client pluginClient;
+    /**
+     * Runs a search as the plugin subject that includes every document of the plugin's own system indices. For tests
+     * only: it returns the number of hits to the caller, which a real plugin must not do.
+     */
+    public static final String SEARCH_ALL_DOCUMENTS = "search_all_documents";
+
+    private final PluginClient pluginClient;
 
     @Inject
     public SecurePluginTransportAction(TransportService transportService, ActionFilters actionFilters, PluginClient pluginClient) {
@@ -109,19 +115,22 @@ public class SecurePluginTransportAction extends HandledTransportAction<SecurePl
             );
             return;
         } else if (SearchAction.NAME.equals(action)) {
-            pluginClient.execute(
-                SearchAction.INSTANCE,
-                new SearchRequest(request.getIndex()),
-                ActionListener.wrap(
-                    searchResponse -> listener.onResponse(
-                        new SecurePluginResponse("number_of_hits: " + searchResponse.getHits().getTotalHits().value())
-                    ),
-                    listener::onFailure
-                )
-            );
+            pluginClient.execute(SearchAction.INSTANCE, new SearchRequest(request.getIndex()), hitsListener(listener));
+            return;
+        } else if (SEARCH_ALL_DOCUMENTS.equals(action)) {
+            pluginClient.searchAllDocuments(new SearchRequest(request.getIndex()), hitsListener(listener));
             return;
         }
 
         listener.onResponse(new SecurePluginResponse("Unrecognized action: " + action));
+    }
+
+    private static ActionListener<SearchResponse> hitsListener(ActionListener<SecurePluginResponse> listener) {
+        return ActionListener.wrap(
+            searchResponse -> listener.onResponse(
+                new SecurePluginResponse("number_of_hits: " + searchResponse.getHits().getTotalHits().value())
+            ),
+            listener::onFailure
+        );
     }
 }

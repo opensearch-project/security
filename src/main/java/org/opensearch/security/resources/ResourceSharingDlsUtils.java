@@ -21,9 +21,11 @@ import org.apache.logging.log4j.Logger;
 import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.indices.SystemIndexRegistry;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
 import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
+import org.opensearch.security.spi.resources.PluginSystemIndexSearch;
 import org.opensearch.security.user.User;
 
 public class ResourceSharingDlsUtils {
@@ -65,6 +67,21 @@ public class ResourceSharingDlsUtils {
             mapBuilder.put(index, buildRestriction(xContentRegistry, principals, workspacesField, userWorkspaces));
         }
         return new IndexToRuleMap<>(mapBuilder.build());
+    }
+
+    /**
+     * Tells whether a search may skip the resource sharing restriction, under the rule of {@link PluginSystemIndexSearch}.
+     *
+     * @param user the effective user of the request, which must be a plugin subject
+     * @param allDocuments the value of the {@link PluginSystemIndexSearch#ALL_DOCUMENTS} transient
+     * @param indices the concrete local indices that the search resolves to
+     * @return true only if the plugin asked for all documents and registered every one of the indices as its system index
+     */
+    public static boolean isPluginSearchOfOwnSystemIndices(User user, Object allDocuments, Set<String> indices) {
+        if (!Boolean.TRUE.equals(allDocuments) || user == null || !user.isPluginUser() || indices.isEmpty()) {
+            return false;
+        }
+        return indices.stream().allMatch(SystemIndexRegistry.getPluginSystemIndexPredicate(user.getPluginName()));
     }
 
     /**

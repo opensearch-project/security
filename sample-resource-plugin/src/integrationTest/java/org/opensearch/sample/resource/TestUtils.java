@@ -114,6 +114,23 @@ public final class TestUtils {
     }
 
     public static LocalCluster newCluster(boolean featureEnabled, boolean systemIndexEnabled, List<String> protectedResourceTypes) {
+        return newClusterBuilder(featureEnabled, systemIndexEnabled, protectedResourceTypes).build();
+    }
+
+    /**
+     * Returns the builder of the cluster that {@link #newCluster(boolean, boolean, List)} starts, for a test that
+     * changes more of it.
+     *
+     * @param featureEnabled whether resource sharing is enabled
+     * @param systemIndexEnabled whether system index protection is enabled
+     * @param protectedResourceTypes the resource types to protect
+     * @return the cluster builder
+     */
+    public static LocalCluster.Builder newClusterBuilder(
+        boolean featureEnabled,
+        boolean systemIndexEnabled,
+        List<String> protectedResourceTypes
+    ) {
         return new LocalCluster.Builder().clusterManager(ClusterManager.THREE_CLUSTER_MANAGERS_COORDINATOR)
             .plugin(
                 new PluginInfo(
@@ -140,8 +157,7 @@ public final class TestUtils {
                     OPENSEARCH_RESOURCE_SHARING_PROTECTED_TYPES,
                     protectedResourceTypes
                 )
-            )
-            .build();
+            );
     }
 
     public static String directSharePayload(String resourceId, String creator, String target, String accessLevel) {
