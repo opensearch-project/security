@@ -35,6 +35,7 @@ import org.opensearch.security.resources.ResourceSharingIndexHandler;
 import org.opensearch.security.resources.api.migrate.MigrateResourceSharingInfoApiAction;
 import org.opensearch.security.ssl.SslSettingsManager;
 import org.opensearch.security.ssl.transport.PrincipalExtractor;
+import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.user.UserService;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.Client;
@@ -81,6 +82,8 @@ public class SecurityRestApiActions {
             auditLog,
             settings
         );
+        clusterService.getClusterSettings()
+            .addSettingsUpdateConsumer(SecuritySettings.RESTAPI_MAX_STRING_LENGTH, securityApiDependencies::updateRestApiMaxStringLength);
         List<RestHandler> handler = new ArrayList<>(
             List.of(
                 new InternalUsersApiAction(clusterService, threadPool, userService, securityApiDependencies, passwordHasher),

@@ -72,7 +72,7 @@ allprojects {
     version = rootProject.ext.opensearch_build
 
     ext {
-        isInFipsApprovedOnlyMode = FipsBuildParams::isInFipsApprovedOnlyMode
+        isFipsModeEnabled = FipsBuildParams::isFipsModeEnabled
     }
 }
 
@@ -445,6 +445,14 @@ allprojects {
     tasks.withType(Javadoc).all { enabled = false }
 }
 
+// The demo installer compares internal_users.yml against this copy to tell whether the file is still the shipped one.
+processResources {
+    from('config/internal_users.yml') {
+        into 'democonfig'
+        rename { 'internal_users_bcrypt.yml' }
+    }
+}
+
 bundlePlugin {
     from('plugin-security.policy')
     from('config') {
@@ -539,7 +547,7 @@ configurations {
             force "org.apache.httpcomponents:httpcore:4.4.16"
             force "com.google.errorprone:error_prone_annotations:${versions.error_prone_annotations}"
             force "org.checkerframework:checker-qual:3.55.1"
-            force "ch.qos.logback:logback-classic:1.6.7"
+            force "ch.qos.logback:logback-classic:1.6.8"
             force "commons-io:commons-io:2.22.0"
             force "com.carrotsearch.randomizedtesting:randomizedtesting-runner:2.9.2"
             force "org.hamcrest:hamcrest:2.2"
@@ -612,6 +620,11 @@ allprojects {
                 integrationTestImplementation "org.opensearch:protobufs:${versions.opensearchprotobufs}"
                 integrationTestImplementation "io.grpc:grpc-stub:${versions.grpc}"
                 integrationTestImplementation "io.grpc:grpc-netty-shaded:${versions.grpc}"
+                // StreamTransportTests builds its Flight client channel directly, like the arrow-flight-rpc plugin does.
+                integrationTestImplementation("io.grpc:grpc-netty:${versions.grpc}") {
+                    // Netty and the other gRPC modules come with core and arrow-flight-rpc; its own Netty 4.1 dependencies would conflict.
+                    transitive = false
+                }
                 integrationTestImplementation "org.opensearch.plugin:transport-grpc:${openSearchVersion}"
                 integrationTestImplementation "org.opensearch.plugin:percolator-client:${openSearchVersion}"
                 integrationTestImplementation 'commons-io:commons-io:2.22.0'
@@ -668,7 +681,7 @@ tasks.register("integrationTest", Test) {
     doFirst {
         // Only run resources tests on resource-test CI environments or locally
         if (System.getenv('CI_ENVIRONMENT') != 'resource-test' && System.getenv('CI_ENVIRONMENT') != null) {
-            exclude '**/ResourceFocusedTests.class'
+            exclude '**/ResourceFocused*.class'
         }
         if (System.getenv('DISABLE_RETRY') != 'true') {
             retry {
@@ -745,7 +758,7 @@ dependencies {
     compileOnly "org.bouncycastle:bcpkix-fips:${versions.bouncycastle_pkix}"
     compileOnly "org.bouncycastle:bcutil-fips:${versions.bouncycastle_util}"
     implementation 'org.ldaptive:ldaptive:1.2.3'
-    implementation 'com.nimbusds:nimbus-jose-jwt:10.10'
+    implementation 'com.nimbusds:nimbus-jose-jwt:10.11.1'
     implementation 'com.rfksystems:blake2b:2.0.0'
     implementation "com.password4j:password4j:${versions.password4j}"
     implementation "com.github.seancfoley:ipaddress:5.6.2"
@@ -770,13 +783,10 @@ dependencies {
 
     runtimeOnly 'net.minidev:accessors-smart:2.6.1'
 
-    runtimeOnly 'com.sun.activation:jakarta.activation:1.2.2'
     runtimeOnly 'com.eclipsesource.minimal-json:minimal-json:0.9.5'
     runtimeOnly 'commons-codec:commons-codec:1.22.1'
     runtimeOnly 'org.cryptacular:cryptacular:1.3.0'
     compileOnly "com.google.errorprone:error_prone_annotations:${versions.error_prone_annotations}"
-    runtimeOnly 'com.sun.istack:istack-commons-runtime:4.2.0'
-    runtimeOnly 'jakarta.xml.bind:jakarta.xml.bind-api:4.0.5'
     runtimeOnly "org.ow2.asm:asm:${versions.asm}"
 
     testImplementation 'org.apache.camel:camel-xmlsecurity:3.22.4'
@@ -785,7 +795,17 @@ dependencies {
     implementation libs.bundles.onelogin.saml
     //OpenSAML
     runtimeOnly "io.dropwizard.metrics:metrics-core:4.2.40"
-    implementation project(path: ':libs:opensaml', configuration: 'shadow')
+    // bcprov cannot be shipped next to BC FIPS. OpenSAML only needs it for GlobalNamedCurveRegistryInitializer,
+    // which HTTPSamlAuthenticator skips. Velocity is only used by OpenSAML's message encoders, metadata generator
+    // and templated metadata request URLs, none of which this plugin uses.
+    def openSamlExclusions = {
+        exclude(group: 'org.bouncycastle', module: 'bcprov-jdk18on')
+        exclude(group: 'org.bouncycastle', module: 'bcpkix-jdk18on')
+        exclude(group: 'org.bouncycastle', module: 'bcutil-jdk18on')
+        exclude(group: 'org.apache.velocity')
+    }
+    implementation(libs.bundles.opensaml, openSamlExclusions)
+    runtimeOnly(libs.bundles.opensaml.runtime, openSamlExclusions)
 
     implementation "com.nulab-inc:zxcvbn:1.9.0"
 
@@ -797,13 +817,12 @@ dependencies {
 
     runtimeOnly 'org.slf4j:slf4j-api:1.7.36'
 
-    runtimeOnly libs.bundles.jaxb
-
     runtimeOnly "org.apache.logging.log4j:log4j-slf4j-impl:${versions.log4j}"
     runtimeOnly 'org.codehaus.woodstox:stax2-api:4.3.2'
     runtimeOnly 'com.fasterxml.woodstox:woodstox-core:6.7.0'
     runtimeOnly 'org.apache.ws.xmlschema:xmlschema-core:2.3.3'
-    runtimeOnly 'org.apache.santuario:xmlsec:2.3.5'
+    // java-saml needs the xmlsec 2.x API; OpenSAML would raise it to 3.x. Lift the pin when java-saml is replaced (#6904).
+    runtimeOnly('org.apache.santuario:xmlsec') { version { strictly '2.3.5' } }
     runtimeOnly "com.github.luben:zstd-jni:${versions.zstd}"
     testRuntimeOnly "com.google.guava:failureaccess:1.0.3"
     testRuntimeOnly "org.checkerframework:checker-qual:3.55.1"
@@ -844,7 +863,7 @@ dependencies {
     testImplementation "org.apache.kafka:kafka-transaction-coordinator:${kafka_version}"
     testImplementation 'commons-validator:commons-validator:1.11.0'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
-    testImplementation 'org.junit.jupiter:junit-jupiter-api:5.14.4'
+    testImplementation 'org.junit.jupiter:junit-jupiter-api:5.14.5'
     testImplementation('org.awaitility:awaitility:4.3.0') {
         exclude(group: 'org.hamcrest', module: 'hamcrest')
     }
@@ -864,6 +883,7 @@ dependencies {
     testRuntimeOnly 'org.scala-lang:scala-library:2.13.18'
     testRuntimeOnly 'com.typesafe.scala-logging:scala-logging_3:3.9.6'
     testRuntimeOnly 'com.yammer.metrics:metrics-core:2.2.0'
+    testCompileOnly "org.apache.kafka:kafka-metadata:${kafka_version}"
     testRuntimeOnly "org.apache.kafka:kafka-metadata:${kafka_version}"
     testRuntimeOnly "org.apache.kafka:kafka-storage:${kafka_version}"
 
@@ -1093,7 +1113,7 @@ run {
         node.setting("plugins.security.audit.type", "internal_opensearch")
         node.setting("plugins.security.enable_snapshot_restore_privilege", "true")
         node.setting("plugins.security.check_snapshot_restore_write_privileges", "true")
-        node.setting("plugins.security.restapi.roles_enabled", "[\"all_access\", \"security_rest_api_access\"]")
+        node.setting("plugins.security.restapi.roles_enabled", "[\"all_access\"]")
         node.setting("plugins.security.system_indices.enabled", "true")
 
         var creds = node.getCredentials()

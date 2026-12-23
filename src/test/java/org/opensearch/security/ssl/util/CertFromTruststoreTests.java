@@ -48,6 +48,7 @@ public class CertFromTruststoreTests {
         assertThat(cert.getClientTrustedCerts().length, is(1));
     }
 
+    @Test
     public void testLoadDifferentCertsForClientServerUsage() throws CertificateException, NoSuchAlgorithmException, KeyStoreException,
         IOException {
         var ts = FileHelper.resolveStore("ssl/extended_key_usage/truststore");

@@ -55,8 +55,6 @@ src/
   test/             # Unit tests
   integrationTest/  # Integration tests (require a running OpenSearch cluster)
 spi/                # Security Plugin Interface — public extension points for other plugins
-libs/
-  opensaml/         # Vendored/shaded OpenSAML library
 sample-resource-plugin/  # Example plugin using the resource-sharing SPI
 config/             # Default demo configuration (certs, roles, users, mappings)
 docs/               # Contributor guides (developer guide, architecture, triaging, resource sharing)
@@ -133,6 +131,16 @@ opensearch_version = System.getProperty("opensearch.version", "3.8.0-SNAPSHOT")
   `org.gradle.test.worker` property (or the legacy `forkno` property). Do not
   override either property with a shared value when using parallel test forks.
 
+### FIPS Tests
+
+- When a test behaves differently in FIPS mode, do not branch on `FipsMode.isEnabled()` in the test class. Add a variant that
+  extends it and overrides only the difference: `<Base>FipsTests` for unit tests, `<Base>FipsIT` for integration tests, where
+  `<Base>` is the class name without its `Test`, `Tests`, `IT` or `IntegrationTest` suffix. In FIPS mode the variant runs
+  instead of the base class; otherwise it is not compiled. Shared test framework code may branch. See `gradle/fips.gradle`.
+- If a whole class cannot work in FIPS mode, for example because it tests BCrypt, give the variant `@Ignore` with the reason.
+- Set `OPENSEARCH_FIPS_MODE=true` to run tests in FIPS mode, see
+  [Running tests in FIPS mode](docs/DEVELOPER_GUIDE.md#running-tests-in-fips-mode).
+
 ## Code Style and Static Analysis
 
 ### Formatting (Spotless + Eclipse JDT)
@@ -180,12 +188,16 @@ SpotBugs runs on main sources (not tests). Include-filter: `spotbugs-include.xml
 - **TLS changes** must be tested against both the transport layer and the HTTP layer.
 - **Hybrid DLS** keeps eligible local hybrid queries top-level and verifies DLS filter injection into every subquery. Query injection and reader protection are separate: term lookup (including adaptive mode) and explicit filter-level mode use the filter-level completion marker; adaptive hybrid queries without term lookup retain reader DLS. Configure the node's mode with `plugins.security.dls.mode` (default `adaptive`, also `filter_level` and `lucene_level`; case-insensitive, invalid values rejected, requires restart). Suggestions are rejected for hybrid filter-level execution. Cross-plugin coverage lives in Neural Search's `HybridQueryTermLookupDlsIT` suite and runs in both DLS modes.
 - **Privilege evaluation** (`privileges/`) is on the hot path — keep it free of I/O, side-effects, and unnecessary allocations.
+- **Remote indices** (`remote:index`) — the legacy evaluator leaves them to the remote cluster for search, field capabilities and resolve requests, and for any other request whose `IndicesRequest.supportsRemoteIndices()` is true, such as search templates and point in time. Other requests check such names as local names. Tests: `CrossClusterRemoteIndicesIntTests`.
 - **Security index schema changes** require migration logic for existing clusters; do not change field names or types without a migration path.
 - **New REST endpoints** under `/_plugins/_security/` must be registered in the appropriate handler class and protected with an authorization check.
 - **SPI changes** (`spi/`) are public API consumed by external plugins. Apply `@PublicApi`, `@InternalApi`, or `@ExperimentalApi` annotations and maintain backwards compatibility accordingly.
 - **Resource sharing** changes should be validated against the sample plugin in `sample-resource-plugin/`.
 - Types registered on the same resource index must be added to or removed from `protected_types` together; partial protection is rejected.
 - **FIPS compliance** — the build supports FIPS-140-3 mode (`gradle.properties`). Avoid cryptographic primitives that are not FIPS-approved.
+- **PKCS#11 keys in FIPS mode** — TLS with a token key runs on SunJSSE, because BouncyCastle JSSE cannot sign with a key that stays
+  on the token. Without SunJCE, SunJSSE cannot derive TLS 1.2 keys, so `KeyStoreConfiguration.negotiableProtocols` narrows such
+  contexts to TLSv1.3. Read the protocols of a context from `SslConfiguration.allowedProtocols()`, not from `SslParameters`.
 - **FLS and masking readers** — keep field metadata consistent with exposed accessors. Masked string doc values retain field presence;
   excluded fields and masked vectors follow missing-field semantics. Recognize binary-backed k-NN fields by their existing
   `knn_field` metadata attribute, as well as Lucene vector metadata.

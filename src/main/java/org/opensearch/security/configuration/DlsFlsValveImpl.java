@@ -26,7 +26,6 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.lucene.search.BooleanClause.Occur;
 import org.apache.lucene.search.BooleanQuery;
-import org.apache.lucene.search.ConstantScoreQuery;
 import org.apache.lucene.util.BytesRef;
 
 import org.opensearch.OpenSearchException;
@@ -216,6 +215,9 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
             }
             return true;
         }
+        if (!DlsFlsBaseContext.usesRoleBasedRestrictions(context.getUser())) {
+            return true;
+        }
         DlsFlsProcessedConfig config = this.dlsFlsBaseContext.config();
 
         DocumentAllowList documentAllowList = DocumentAllowList.get(threadContext);
@@ -241,6 +243,18 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
             if (!hasDlsRestrictions && !hasFlsRestrictions && !hasFieldMasking) {
                 return true;
+            }
+
+            if (request instanceof SearchRequest searchRequest && SuggestionUtils.containsVocabularySuggestion(searchRequest)) {
+                // Term and phrase suggestions draw candidates from the index's term dictionary and statistics, not from the
+                // documents or fields the user is permitted to see.
+                listener.onFailure(
+                    new OpenSearchSecurityException(
+                        "Term and phrase suggestions are not supported when DLS, FLS, or field masking is activated",
+                        RestStatus.FORBIDDEN
+                    )
+                );
+                return false;
             }
 
             if (threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null
@@ -559,14 +573,12 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
                 assert searchContext.parsedQuery() != null;
 
-                BooleanQuery.Builder queryBuilder = dlsRestriction.toBooleanQueryBuilder(
-                    searchContext.getQueryShardContext(),
-                    (q) -> new ConstantScoreQuery(q)
-                );
-
-                queryBuilder.add(searchContext.parsedQuery().query(), Occur.MUST);
-
-                searchContext.parsedQuery(new ParsedQuery(queryBuilder.build()));
+                // Multiple role queries may match the same document. They determine eligibility only.
+                BooleanQuery policy = dlsRestriction.toQuery(searchContext.getQueryShardContext());
+                BooleanQuery query = new BooleanQuery.Builder().add(searchContext.parsedQuery().query(), Occur.MUST)
+                    .add(policy, Occur.FILTER)
+                    .build();
+                searchContext.parsedQuery(new ParsedQuery(query));
                 searchContext.preProcess(true);
             }
         } catch (Exception e) {

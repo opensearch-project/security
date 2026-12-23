@@ -28,6 +28,7 @@ import org.opensearch.rest.BytesRestResponse;
 import org.opensearch.rest.RestChannel;
 import org.opensearch.rest.RestHandler;
 import org.opensearch.rest.RestRequest;
+import org.opensearch.rest.RestRequest.Method;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auth.BackendRegistry;
 import org.opensearch.security.configuration.AdminDNs;
@@ -45,8 +46,10 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 public class SecurityRestFilterUnitTests extends LuceneTestCase {
 
@@ -112,6 +115,72 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
         wrappedRestHandler.handleRequest(mock(RestRequest.class), mock(RestChannel.class), mock(NodeClient.class));
 
         verify(testRestHandlerSpy).handleRequest(any(), any(), any());
+    }
+
+    @Test
+    public void testWhoAmISkipsAuthenticationWithoutSuperAdminCertificate() throws Exception {
+        BackendRegistry registry = mock(BackendRegistry.class);
+        when(registry.hasSuperAdminCertificate()).thenReturn(false);
+        SecurityRequestChannel request = request(Method.GET, "/_plugins/_security/whoami");
+
+        filterWith(registry).checkAndAuthenticateRequest(request);
+
+        verify(registry, never()).authenticate(any());
+    }
+
+    @Test
+    public void testWhoAmIAuthenticatesWithSuperAdminCertificate() throws Exception {
+        BackendRegistry registry = mock(BackendRegistry.class);
+        when(registry.hasSuperAdminCertificate()).thenReturn(true);
+        SecurityRequestChannel request = request(Method.GET, "/_plugins/_security/whoami");
+
+        filterWith(registry).checkAndAuthenticateRequest(request);
+
+        verify(registry).authenticate(request);
+    }
+
+    @Test
+    public void testHealthAuthenticatesWithSuperAdminCertificate() throws Exception {
+        BackendRegistry registry = mock(BackendRegistry.class);
+        when(registry.hasSuperAdminCertificate()).thenReturn(true);
+        SecurityRequestChannel request = request(Method.GET, "/_plugins/_security/health");
+
+        filterWith(registry).checkAndAuthenticateRequest(request);
+
+        verify(registry).authenticate(request);
+    }
+
+    @Test
+    public void testOtherEndpointsAlwaysAuthenticate() throws Exception {
+        BackendRegistry registry = mock(BackendRegistry.class);
+        when(registry.hasSuperAdminCertificate()).thenReturn(false);
+        SecurityRequestChannel request = request(Method.GET, "/_cat/nodes");
+
+        filterWith(registry).checkAndAuthenticateRequest(request);
+
+        verify(registry).authenticate(request);
+    }
+
+    private SecurityRestFilter filterWith(BackendRegistry registry) {
+        CompatConfig compatConfig = mock(CompatConfig.class);
+        when(compatConfig.restAuthEnabled()).thenReturn(true);
+        return new SecurityRestFilter(
+            registry,
+            mock(RestLayerPrivilegesEvaluator.class),
+            mock(AuditLog.class),
+            threadPool,
+            mock(PrincipalExtractor.class),
+            Settings.EMPTY,
+            mock(Path.class),
+            compatConfig
+        );
+    }
+
+    private SecurityRequestChannel request(Method method, String path) {
+        SecurityRequestChannel request = mock(SecurityRequestChannel.class);
+        when(request.method()).thenReturn(method);
+        when(request.path()).thenReturn(path);
+        return request;
     }
 
     // unit tests for restPathMatches are in RestPathMatchesTests.java

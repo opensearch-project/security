@@ -1,3 +1,19 @@
 _meta:
   type: "actiongroups"
   config_version: 2
+
+async_search:
+  reserved: true
+  type: "cluster"
+  description: "Submit, retrieve and delete asynchronous searches. Search access to target indices is granted separately."
+  allowed_actions:
+    - "cluster:admin/opendistro/asynchronous_search/submit"
+    - "cluster:admin/opendistro/asynchronous_search/get"
+    - "cluster:admin/opendistro/asynchronous_search/delete"
+
+async_search_monitor:
+  reserved: true
+  type: "cluster"
+  description: "View asynchronous search statistics"
+  allowed_actions:
+    - "cluster:admin/opendistro/asynchronous_search/stats"
