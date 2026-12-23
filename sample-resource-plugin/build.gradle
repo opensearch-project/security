@@ -127,7 +127,6 @@ dependencies {
     // Integration test dependencies
     integrationTestImplementation rootProject.sourceSets.integrationTest.output
     integrationTestImplementation rootProject.sourceSets.main.output
-    integrationTestImplementation "org.opensearch.client:opensearch-rest-high-level-client:${rootProject.ext.opensearch_version}"
     integrationTestImplementation 'org.ldaptive:ldaptive:1.2.3'
     integrationTestImplementation('com.carrotsearch.randomizedtesting:randomizedtesting-runner:2.9.2') {
         exclude(group: 'junit', module: 'junit')

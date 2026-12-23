@@ -68,7 +68,18 @@ final class LdapServer {
     private int ldapPort = -1;
     private int ldapsPort = -1;
 
-    public LdapServer() {}
+    private final String serverKeyStore;
+
+    public LdapServer() {
+        this("ldap/node-0-keystore");
+    }
+
+    /**
+     * @param serverKeyStore classpath base name of the key store with the server certificate, see {@link FileHelper#resolveStore}
+     */
+    public LdapServer(String serverKeyStore) {
+        this.serverKeyStore = serverKeyStore;
+    }
 
     public boolean isStarted() {
         return this.isStarted.get();
@@ -115,7 +126,7 @@ final class LdapServer {
     private Collection<InMemoryListenerConfig> getInMemoryListenerConfigs() throws Exception {
         Collection<InMemoryListenerConfig> listenerConfigs = new ArrayList<InMemoryListenerConfig>();
 
-        String serverKeyStorePath = FileHelper.resolveStore("ldap/node-0-keystore").path().toFile().getAbsolutePath();
+        String serverKeyStorePath = FileHelper.resolveStore(serverKeyStore).path().toFile().getAbsolutePath();
 
         KeyStore trustStore = FileHelper.getKeystoreFromClassPath("ldap/truststore", SSLConfigConstants.DEFAULT_STORE_PASSWORD);
         TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
