@@ -26,8 +26,10 @@ import org.opensearch.common.Nullable;
  * @param idpSigningCertificates the certificates the IdP signs responses and assertions with
  * @param spEntityId the entity ID of this service provider
  * @param assertionConsumerServiceUrl the URL OpenSearch Dashboards receives SAML responses at
- * @param spPrivateKey the key that signs requests and decrypts assertions, or null if none is configured
+ * @param spSigningKey the key that signs requests, or null if requests are not signed
+ * @param spDecryptionKey the key that decrypts assertions and NameIDs, or null if encrypted content cannot be accepted
  * @param validator the settings from the {@code validator} section
+ * @param fipsMode whether the node runs in FIPS mode
  */
 record SamlSettings( //
     String idpEntityId, //
@@ -36,8 +38,10 @@ record SamlSettings( //
     List<X509Certificate> idpSigningCertificates, //
     String spEntityId, //
     String assertionConsumerServiceUrl, //
-    @Nullable PrivateKey spPrivateKey, //
-    SamlValidatorSettings validator //
+    @Nullable PrivateKey spSigningKey, //
+    @Nullable PrivateKey spDecryptionKey, //
+    SamlValidatorSettings validator, //
+    boolean fipsMode //
 ) {
 
     SamlSettings {
@@ -45,7 +49,7 @@ record SamlSettings( //
     }
 
     /**
-     * Leaves out the private key, so the settings can be logged.
+     * Leaves out the private keys, so the settings can be logged.
      */
     @Override
     public String toString() {
@@ -61,10 +65,14 @@ record SamlSettings( //
             + spEntityId
             + ", assertionConsumerServiceUrl="
             + assertionConsumerServiceUrl
-            + ", spPrivateKey="
-            + (spPrivateKey == null ? "none" : spPrivateKey.getAlgorithm())
+            + ", spSigningKey="
+            + (spSigningKey == null ? "none" : spSigningKey.getAlgorithm())
+            + ", spDecryptionKey="
+            + (spDecryptionKey == null ? "none" : spDecryptionKey.getAlgorithm())
             + ", validator="
             + validator
+            + ", fipsMode="
+            + fipsMode
             + "]";
     }
 }

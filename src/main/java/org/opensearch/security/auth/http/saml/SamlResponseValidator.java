@@ -57,6 +57,7 @@ import org.opensaml.saml.saml2.core.AudienceRestriction;
 import org.opensaml.saml.saml2.core.AuthnStatement;
 import org.opensaml.saml.saml2.core.Conditions;
 import org.opensaml.saml.saml2.core.EncryptedAssertion;
+import org.opensaml.saml.saml2.core.EncryptedElementType;
 import org.opensaml.saml.saml2.core.EncryptedID;
 import org.opensaml.saml.saml2.core.NameID;
 import org.opensaml.saml.saml2.core.Response;
@@ -74,6 +75,9 @@ import org.opensaml.xmlsec.DecryptionConfiguration;
 import org.opensaml.xmlsec.SecurityConfigurationSupport;
 import org.opensaml.xmlsec.SignatureValidationConfiguration;
 import org.opensaml.xmlsec.algorithm.AlgorithmSupport;
+import org.opensaml.xmlsec.encryption.EncryptedData;
+import org.opensaml.xmlsec.encryption.EncryptedKey;
+import org.opensaml.xmlsec.encryption.EncryptionMethod;
 import org.opensaml.xmlsec.encryption.support.ChainingEncryptedKeyResolver;
 import org.opensaml.xmlsec.encryption.support.DecryptionException;
 import org.opensaml.xmlsec.encryption.support.EncryptionConstants;
@@ -184,7 +188,7 @@ final class SamlResponseValidator {
         }
         checkStatus(response);
 
-        Decrypter decrypter = settings.spPrivateKey() == null ? null : newDecrypter();
+        Decrypter decrypter = settings.spDecryptionKey() == null ? null : newDecrypter();
         boolean encrypted = !response.getEncryptedAssertions().isEmpty();
         Assertion assertion = singleAssertion(document, response, decrypter);
 
@@ -268,14 +272,17 @@ final class SamlResponseValidator {
 
         if (response.getEncryptedAssertions().size() == 1) {
             if (decrypter == null) {
-                throw new SamlValidationException("No private key available for decrypt, check settings.");
+                throw new SamlValidationException(
+                    "No private key to decrypt the assertion is configured. Set " + SamlSpKeys.ENCRYPTION_PRIVATE_KEY + "."
+                );
             }
             EncryptedAssertion encryptedAssertion = response.getEncryptedAssertions().get(0);
             Assertion assertion;
             try {
+                requireAcceptedEncryptionAlgorithms(encryptedAssertion, "assertion");
                 assertion = decrypter.decrypt(encryptedAssertion);
             } catch (DecryptionException e) {
-                throw new SamlValidationException("The assertion of the SAML Response could not be decrypted.", e);
+                throw new SamlValidationException("The assertion of the SAML Response could not be decrypted: " + e.getMessage() + ".", e);
             }
             if (assertion.getDOM().getOwnerDocument().getElementsByTagNameNS(SAMLConstants.SAML20_NS, "Assertion").getLength() != 1) {
                 throw new SamlValidationException("SAML Response must contain 1 Assertion.");
@@ -288,15 +295,54 @@ final class SamlResponseValidator {
         throw new SamlValidationException("SAML Response must contain 1 Assertion.");
     }
 
+    /**
+     * OpenSAML's exclusions. OpenSAML excludes RSA-1_5 key transport, java-saml accepted it, so outside FIPS mode it stays
+     * accepted to keep existing IdP setups working; whether to keep it after the next major release is an open question.
+     * FIPS mode does not allow RSA-1_5.
+     */
+    private Collection<String> excludedDecryptionAlgorithms() {
+        Collection<String> excludedAlgorithms = new HashSet<>(
+            SecurityConfigurationSupport.getGlobalDecryptionConfiguration().getExcludedAlgorithms()
+        );
+        if (!settings.fipsMode()) {
+            excludedAlgorithms.remove(EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSA15);
+        }
+        return excludedAlgorithms;
+    }
+
+    /**
+     * OpenSAML's Decrypter refuses excluded algorithms as well, but reports a refused key decryption only as "Failed to
+     * decrypt EncryptedData". Checking first names the algorithm, so an admin can tell an IdP setting from a broken key.
+     */
+    private void requireAcceptedEncryptionAlgorithms(EncryptedElementType encryptedElement, String content) throws SamlValidationException {
+        Collection<String> excludedAlgorithms = excludedDecryptionAlgorithms();
+        EncryptedData encryptedData = encryptedElement.getEncryptedData();
+        List<EncryptionMethod> encryptionMethods = new ArrayList<>();
+        if (encryptedData != null) {
+            encryptionMethods.add(encryptedData.getEncryptionMethod());
+            if (encryptedData.getKeyInfo() != null) {
+                for (EncryptedKey encryptedKey : encryptedData.getKeyInfo().getEncryptedKeys()) {
+                    encryptionMethods.add(encryptedKey.getEncryptionMethod());
+                }
+            }
+        }
+        for (EncryptedKey encryptedKey : encryptedElement.getEncryptedKeys()) {
+            encryptionMethods.add(encryptedKey.getEncryptionMethod());
+        }
+        for (EncryptionMethod encryptionMethod : encryptionMethods) {
+            String algorithm = encryptionMethod == null ? null : encryptionMethod.getAlgorithm();
+            if (algorithm != null && excludedAlgorithms.contains(algorithm)) {
+                throw new SamlValidationException("The " + content + " is encrypted with " + algorithm + ", which is not accepted.");
+            }
+        }
+    }
+
     private Decrypter newDecrypter() {
         BasicCredential decryptionCredential = new BasicCredential();
-        decryptionCredential.setPrivateKey(settings.spPrivateKey());
+        decryptionCredential.setPrivateKey(settings.spDecryptionKey());
 
         DecryptionConfiguration defaults = SecurityConfigurationSupport.getGlobalDecryptionConfiguration();
-        Collection<String> excludedAlgorithms = new HashSet<>(defaults.getExcludedAlgorithms());
-        // OpenSAML excludes RSA-1_5 key transport by default, but java-saml accepted it. It stays accepted only to keep
-        // existing IdP setups working; whether to drop it in the next major release is an open question.
-        excludedAlgorithms.remove(EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSA15);
+        Collection<String> excludedAlgorithms = excludedDecryptionAlgorithms();
 
         Decrypter decrypter = new Decrypter(
             null,
@@ -677,10 +723,13 @@ final class SamlResponseValidator {
         NameID nameId = null;
         if (subject != null && subject.getEncryptedID() != null) {
             if (decrypter == null) {
-                throw new SamlValidationException("Key is required in order to decrypt the NameID.");
+                throw new SamlValidationException(
+                    "No private key to decrypt the NameID is configured. Set " + SamlSpKeys.ENCRYPTION_PRIVATE_KEY + "."
+                );
             }
             SAMLObject decrypted;
             try {
+                requireAcceptedEncryptionAlgorithms(subject.getEncryptedID(), "NameID");
                 decrypted = decrypter.decrypt(subject.getEncryptedID());
             } catch (DecryptionException e) {
                 throw new SamlValidationException("Not able to decrypt the EncryptedID and get a NameID.", e);

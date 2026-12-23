@@ -145,6 +145,7 @@ public class Saml2SettingsProviderTest {
             .put("sp.entity_id", "opensearch-saml")
             .put("kibana_url", "https://dashboards.example.com")
             .build();
-        return new Saml2SettingsProvider(settings, metadataResolver, null).get();
+        SamlSpKeys spKeys = SamlSpKeys.fromSettings(settings, certificatesRule.configRootFolder(), false);
+        return new Saml2SettingsProvider(settings, metadataResolver, spKeys, false).get();
     }
 }

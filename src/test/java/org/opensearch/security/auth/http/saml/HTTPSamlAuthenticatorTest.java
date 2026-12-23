@@ -37,6 +37,7 @@ import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.BeforeClass;
+import org.junit.ClassRule;
 import org.junit.Test;
 
 import org.opensearch.common.io.stream.BytesStreamOutput;
@@ -53,6 +54,7 @@ import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.filter.SecurityRequestFactory;
 import org.opensearch.security.filter.SecurityResponse;
+import org.opensearch.security.ssl.CertificatesRule;
 import org.opensearch.security.test.helper.file.FileHelper;
 import org.opensearch.security.user.AuthCredentials;
 import org.opensearch.security.util.FakeRestRequest;
@@ -107,8 +109,13 @@ public class HTTPSamlAuthenticatorTest {
 
     private final static String PRIVATE_KEY_PATTERN = "-----BEGIN PRIVATE KEY-----\n%s\n-----END PRIVATE KEY-----";
 
-    private static X509Certificate spSigningCertificate;
-    private static PrivateKey spSigningPrivateKey;
+    @ClassRule
+    public static final CertificatesRule certificatesRule = new CertificatesRule();
+
+    static X509Certificate spSigningCertificate;
+    static PrivateKey spSigningPrivateKey;
+    static X509Certificate spEncryptionCertificate;
+    private static PrivateKey spEncryptionPrivateKey;
 
     @Before
     public void setUp() throws Exception {
@@ -257,9 +264,32 @@ public class HTTPSamlAuthenticatorTest {
 
     @Test
     public void decryptAssertionsTest() throws Exception {
+        // The IdP encrypts to this key pair. BC FIPS then refuses to sign with it anywhere in the JVM, so it must not be the
+        // spock key pair, which other tests sign with.
+        var keyAndCertificate = certificatesRule.generateAccessCertificate(certificatesRule.generateKeyPair());
+        mockSamlIdpServer.setSpSignatureCertificate(certificatesRule.toX509Certificate(keyAndCertificate.v2()));
+
+        SecurityResponse tokenResponse = logInWithEncryptedAssertion(keyAndCertificate.v1());
+
+        String responseJson = tokenResponse.getBody();
+        HashMap<String, Object> response = DefaultObjectMapper.objectMapper()
+            .readValue(responseJson, new TypeReference<HashMap<String, Object>>() {
+            });
+        String authorization = (String) response.get("authorization");
+
+        Assert.assertNotNull("Expected authorization attribute in JSON: " + responseJson, authorization);
+
+        SignedJWT jwt = SignedJWT.parse(authorization.replaceAll("\\s*bearer\\s*", ""));
+
+        assertThat(jwt.getJWTClaimsSet().getClaim("sub"), is("horst"));
+    }
+
+    /**
+     * Logs in with an encrypted assertion while only {@code sp.signature_private_key} is set.
+     */
+    SecurityResponse logInWithEncryptedAssertion(PrivateKey signaturePrivateKey) throws Exception {
         mockSamlIdpServer.setAuthenticateUser("horst");
         mockSamlIdpServer.setEndpointQueryString(null);
-        mockSamlIdpServer.setSpSignatureCertificate(spSigningCertificate);
         mockSamlIdpServer.setEncryptAssertion(true);
 
         Settings settings = Settings.builder()
@@ -268,7 +298,7 @@ public class HTTPSamlAuthenticatorTest {
             .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
             .put(
                 "sp.signature_private_key",
-                String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spSigningPrivateKey.getEncoded()))
+                String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(signaturePrivateKey.getEncoded()))
             )
             .put("exchange_key", "abc")
             .put("roles_key", "roles")
@@ -282,17 +312,58 @@ public class HTTPSamlAuthenticatorTest {
         String encodedSamlResponse = mockSamlIdpServer.handleSsoGetRequestURI(authenticateHeaders.location);
 
         RestRequest tokenRestRequest = buildTokenExchangeRestRequest(encodedSamlResponse, authenticateHeaders);
-        String responseJson = getResponse(samlAuthenticator, tokenRestRequest);
-        HashMap<String, Object> response = DefaultObjectMapper.objectMapper()
-            .readValue(responseJson, new TypeReference<HashMap<String, Object>>() {
-            });
-        String authorization = (String) response.get("authorization");
+        return sendToAuthenticator(samlAuthenticator, tokenRestRequest).orElseThrow();
+    }
 
-        Assert.assertNotNull("Expected authorization attribute in JSON: " + responseJson, authorization);
+    @Test
+    public void separateEncryptionKeyDecryptsWhileSignatureKeySigns() throws Exception {
+        var encryptionKeyAndCertificate = certificatesRule.generateAccessCertificate(certificatesRule.generateKeyPair());
+        mockSamlIdpServer.setAuthenticateUser("horst");
+        mockSamlIdpServer.setEndpointQueryString(null);
+        mockSamlIdpServer.setSpSignatureCertificate(spSigningCertificate);
+        mockSamlIdpServer.setSpEncryptionCertificate(certificatesRule.toX509Certificate(encryptionKeyAndCertificate.v2()));
+        mockSamlIdpServer.setEncryptAssertion(true);
 
-        SignedJWT jwt = SignedJWT.parse(authorization.replaceAll("\\s*bearer\\s*", ""));
+        Settings settings = Settings.builder()
+            .put(IDP_METADATA_URL, mockSamlIdpServer.getMetadataUri())
+            .put("kibana_url", "http://wherever")
+            .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
+            .put(
+                "sp.signature_private_key",
+                String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spSigningPrivateKey.getEncoded()))
+            )
+            .put(
+                "sp.encryption_private_key",
+                String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(encryptionKeyAndCertificate.v1().getEncoded()))
+            )
+            .put("exchange_key", "abc")
+            .put("roles_key", "roles")
+            .put("path.home", ".")
+            .build();
 
-        assertThat(jwt.getJWTClaimsSet().getClaim("sub"), is("horst"));
+        HTTPSamlAuthenticator samlAuthenticator = new HTTPSamlAuthenticator(settings, null);
+
+        // Signing after a decryption is what FIPS mode refuses when both use one key, so log in twice and log out
+        for (int login = 1; login <= 2; login++) {
+            AuthenticateHeaders authenticateHeaders = getAutenticateHeaders(samlAuthenticator);
+            String encodedSamlResponse = mockSamlIdpServer.handleSsoGetRequestURI(authenticateHeaders.location);
+            String responseJson = getResponse(samlAuthenticator, buildTokenExchangeRestRequest(encodedSamlResponse, authenticateHeaders));
+            String authorization = (String) DefaultObjectMapper.objectMapper()
+                .readValue(responseJson, new TypeReference<HashMap<String, Object>>() {
+                })
+                .get("authorization");
+            Assert.assertNotNull("Expected authorization attribute in JSON of login " + login + ": " + responseJson, authorization);
+            SignedJWT jwt = SignedJWT.parse(authorization.replaceAll("\\s*bearer\\s*", ""));
+            assertThat(jwt.getJWTClaimsSet().getClaim("sub"), is("horst"));
+        }
+
+        AuthCredentials authCredentials = new AuthCredentials("horst");
+        authCredentials.addAttribute("attr.jwt.sub", "horst");
+        authCredentials.addAttribute("attr.jwt.saml_nif", NameIDType.UNSPECIFIED);
+        authCredentials.addAttribute("attr.jwt.saml_si", "si123");
+        String logoutUrl = samlAuthenticator.buildLogoutUrl(authCredentials);
+        Assert.assertNotNull("Expected a signed logout URL", logoutUrl);
+        mockSamlIdpServer.handleSloGetRequestURI(logoutUrl);
     }
 
     @Test
@@ -300,6 +371,7 @@ public class HTTPSamlAuthenticatorTest {
         mockSamlIdpServer.setAuthenticateUser("ABC\\User1");
         mockSamlIdpServer.setEndpointQueryString(null);
         mockSamlIdpServer.setSpSignatureCertificate(spSigningCertificate);
+        mockSamlIdpServer.setSpEncryptionCertificate(spEncryptionCertificate);
         mockSamlIdpServer.setEncryptAssertion(true);
         mockSamlIdpServer.setAuthenticateUserRoles(Arrays.asList("ABC\\Admin"));
 
@@ -310,6 +382,10 @@ public class HTTPSamlAuthenticatorTest {
             .put(
                 "sp.signature_private_key",
                 String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spSigningPrivateKey.getEncoded()))
+            )
+            .put(
+                "sp.encryption_private_key",
+                String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spEncryptionPrivateKey.getEncoded()))
             )
             .put("exchange_key", "abc")
             .put("roles_key", "roles")
@@ -344,6 +420,7 @@ public class HTTPSamlAuthenticatorTest {
         mockSamlIdpServer.setAuthenticateUser("ABC\"User1");
         mockSamlIdpServer.setEndpointQueryString(null);
         mockSamlIdpServer.setSpSignatureCertificate(spSigningCertificate);
+        mockSamlIdpServer.setSpEncryptionCertificate(spEncryptionCertificate);
         mockSamlIdpServer.setEncryptAssertion(true);
         mockSamlIdpServer.setAuthenticateUserRoles(Arrays.asList("ABC\"Admin"));
 
@@ -354,6 +431,10 @@ public class HTTPSamlAuthenticatorTest {
             .put(
                 "sp.signature_private_key",
                 String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spSigningPrivateKey.getEncoded()))
+            )
+            .put(
+                "sp.encryption_private_key",
+                String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spEncryptionPrivateKey.getEncoded()))
             )
             .put("exchange_key", "abc")
             .put("roles_key", "roles")
@@ -387,6 +468,7 @@ public class HTTPSamlAuthenticatorTest {
         mockSamlIdpServer.setAuthenticateUser("ABC/User1");
         mockSamlIdpServer.setEndpointQueryString(null);
         mockSamlIdpServer.setSpSignatureCertificate(spSigningCertificate);
+        mockSamlIdpServer.setSpEncryptionCertificate(spEncryptionCertificate);
         mockSamlIdpServer.setEncryptAssertion(true);
         mockSamlIdpServer.setAuthenticateUserRoles(Arrays.asList("ABC/Admin"));
 
@@ -397,6 +479,10 @@ public class HTTPSamlAuthenticatorTest {
             .put(
                 "sp.signature_private_key",
                 String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spSigningPrivateKey.getEncoded()))
+            )
+            .put(
+                "sp.encryption_private_key",
+                String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spEncryptionPrivateKey.getEncoded()))
             )
             .put("exchange_key", "abc")
             .put("roles_key", "roles")
@@ -430,6 +516,7 @@ public class HTTPSamlAuthenticatorTest {
         mockSamlIdpServer.setAuthenticateUser("ABC/User1");
         mockSamlIdpServer.setEndpointQueryString(null);
         mockSamlIdpServer.setSpSignatureCertificate(spSigningCertificate);
+        mockSamlIdpServer.setSpEncryptionCertificate(spEncryptionCertificate);
         mockSamlIdpServer.setEncryptAssertion(true);
         mockSamlIdpServer.setAuthenticateUserRoles(Arrays.asList(" ABC/Admin "));
 
@@ -440,6 +527,10 @@ public class HTTPSamlAuthenticatorTest {
             .put(
                 "sp.signature_private_key",
                 String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spSigningPrivateKey.getEncoded()))
+            )
+            .put(
+                "sp.encryption_private_key",
+                String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spEncryptionPrivateKey.getEncoded()))
             )
             .put("exchange_key", "abc")
             .put("roles_key", "roles")
@@ -823,6 +914,10 @@ public class HTTPSamlAuthenticatorTest {
 
     @Test
     public void basicLogoutTestEncryptedKey() throws Exception {
+        logOutWithEncryptedSpockKey(SPOCK_KEY, "changeit");
+    }
+
+    void logOutWithEncryptedSpockKey(String encryptedSpockKey, String password) throws Exception {
         mockSamlIdpServer.setSignResponses(true);
         mockSamlIdpServer.loadSigningKeys("saml/kirk-keystore.jks", "kirk");
         mockSamlIdpServer.setAuthenticateUser("horst");
@@ -835,8 +930,8 @@ public class HTTPSamlAuthenticatorTest {
             .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
             .put("exchange_key", "abc")
             .put("roles_key", "roles")
-            .put("sp.signature_private_key", SPOCK_KEY)
-            .put("sp.signature_private_key_password", "changeit")
+            .put("sp.signature_private_key", encryptedSpockKey)
+            .put("sp.signature_private_key_password", password)
             .put("path.home", ".")
             .build();
 
@@ -955,6 +1050,16 @@ public class HTTPSamlAuthenticatorTest {
             .withContent(new BytesArray(authtokenPostJson))
             .withHeaders(ImmutableMap.of("Content-Type", "application/json"))
             .build();
+    }
+
+    /**
+     * The SP decrypts with its own key pair: in FIPS mode the signature key does not decrypt.
+     */
+    @BeforeClass
+    public static void initSpEncryptionKeys() throws Exception {
+        var keyAndCertificate = certificatesRule.generateAccessCertificate(certificatesRule.generateKeyPair());
+        spEncryptionPrivateKey = keyAndCertificate.v1();
+        spEncryptionCertificate = certificatesRule.toX509Certificate(keyAndCertificate.v2());
     }
 
     @BeforeClass

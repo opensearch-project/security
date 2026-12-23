@@ -66,13 +66,13 @@ public class SamlRequestsTest {
     public static final CertificatesRule certificatesRule = new CertificatesRule();
 
     private static X509Certificate spCertificate;
-    private static PrivateKey spPrivateKey;
+    private static PrivateKey spSigningKey;
 
     @BeforeClass
     public static void setUp() throws Exception {
         HTTPSamlAuthenticator.ensureOpenSamlInitialization();
         spCertificate = certificatesRule.x509AccessCertificate();
-        spPrivateKey = certificatesRule.accessCertificatePrivateKey();
+        spSigningKey = certificatesRule.accessCertificatePrivateKey();
     }
 
     @Test
@@ -171,7 +171,7 @@ public class SamlRequestsTest {
 
     @Test
     public void signsRedirectQueryWithSpKey() throws Exception {
-        SamlRequests.AuthnRequestRedirect redirect = new SamlRequests(settings(SSO_URL, spPrivateKey, Settings.EMPTY), RSA_SHA256)
+        SamlRequests.AuthnRequestRedirect redirect = new SamlRequests(settings(SSO_URL, spSigningKey, Settings.EMPTY), RSA_SHA256)
             .authnRequest(false);
 
         String rawQuery = URI.create(redirect.location()).getRawQuery();
@@ -250,7 +250,7 @@ public class SamlRequestsTest {
             .build();
     }
 
-    private static SamlSettings settings(String ssoUrl, PrivateKey privateKey, Settings authDomainSettings) {
+    private static SamlSettings settings(String ssoUrl, PrivateKey signingKey, Settings authDomainSettings) {
         return new SamlSettings(
             IDP_ENTITY_ID,
             ssoUrl,
@@ -258,8 +258,10 @@ public class SamlRequestsTest {
             List.of(),
             SP_ENTITY_ID,
             ACS_URL,
-            privateKey,
-            SamlValidatorSettings.fromAuthDomainSettings(authDomainSettings)
+            signingKey,
+            null,
+            SamlValidatorSettings.fromAuthDomainSettings(authDomainSettings),
+            false
         );
     }
 

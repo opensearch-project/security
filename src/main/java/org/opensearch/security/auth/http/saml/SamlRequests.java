@@ -68,7 +68,7 @@ final class SamlRequests {
     private final String signatureAlgorithm;
 
     /**
-     * @param signatureAlgorithm the URI of the algorithm that signs requests if an SP private key is configured
+     * @param signatureAlgorithm the URI of the algorithm that signs requests if an SP signing key is configured
      */
     SamlRequests(SamlSettings settings, String signatureAlgorithm) {
         this.settings = settings;
@@ -194,10 +194,10 @@ final class SamlRequests {
     private String redirectLocation(String idpUrl, XMLObject message) throws SamlRequestException {
         String queryString = "SAMLRequest=" + urlEncode(deflateAndBase64Encode(toXml(message)));
 
-        PrivateKey spPrivateKey = settings.spPrivateKey();
-        if (spPrivateKey != null) {
+        PrivateKey spSigningKey = settings.spSigningKey();
+        if (spSigningKey != null) {
             queryString += "&SigAlg=" + urlEncode(signatureAlgorithm);
-            queryString += "&Signature=" + urlEncode(Base64.getEncoder().encodeToString(sign(queryString, spPrivateKey)));
+            queryString += "&Signature=" + urlEncode(Base64.getEncoder().encodeToString(sign(queryString, spSigningKey)));
         }
 
         // No URI parsing: java.net.URI rejects characters java-saml accepted in the location, for example a space or "|"
@@ -206,9 +206,9 @@ final class SamlRequests {
         return idpUrl + separator + queryString;
     }
 
-    private byte[] sign(String queryString, PrivateKey spPrivateKey) throws SamlRequestException {
+    private byte[] sign(String queryString, PrivateKey spSigningKey) throws SamlRequestException {
         BasicCredential credential = new BasicCredential();
-        credential.setPrivateKey(spPrivateKey);
+        credential.setPrivateKey(spSigningKey);
         try {
             return XMLSigningUtil.signWithURI(credential, signatureAlgorithm, queryString.getBytes(StandardCharsets.UTF_8));
         } catch (SecurityException e) {

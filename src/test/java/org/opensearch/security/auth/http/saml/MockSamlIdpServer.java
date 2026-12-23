@@ -154,6 +154,7 @@ import org.opensaml.security.x509.BasicX509Credential;
 import org.opensaml.xmlsec.SignatureValidationParameters;
 import org.opensaml.xmlsec.context.SecurityParametersContext;
 import org.opensaml.xmlsec.encryption.support.DataEncryptionParameters;
+import org.opensaml.xmlsec.encryption.support.EncryptionConstants;
 import org.opensaml.xmlsec.encryption.support.EncryptionException;
 import org.opensaml.xmlsec.encryption.support.KeyEncryptionParameters;
 import org.opensaml.xmlsec.keyinfo.KeyInfoCredentialResolver;
@@ -203,6 +204,7 @@ class MockSamlIdpServer implements Closeable {
     private int baseId = 1;
     private boolean signResponses = true;
     private X509Certificate spSignatureCertificate;
+    private X509Certificate spEncryptionCertificate;
     private String endpointQueryString;
     private String defaultAssertionConsumerService;
 
@@ -527,7 +529,7 @@ class MockSamlIdpServer implements Closeable {
                 assertion.setSignature(signature);
 
                 signature.setSigningCredential(this.signingCredential);
-                signature.setSignatureAlgorithm(SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA1);
+                signature.setSignatureAlgorithm(SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256);
                 signature.setCanonicalizationAlgorithm(SignatureConstants.ALGO_ID_C14N_EXCL_OMIT_COMMENTS);
 
                 XMLObjectProviderRegistrySupport.getMarshallerFactory().getMarshaller(assertion).marshall(assertion);
@@ -554,10 +556,10 @@ class MockSamlIdpServer implements Closeable {
 
     private Encrypter getEncrypter() {
         KeyEncryptionParameters kek = new KeyEncryptionParameters();
-        // Algorithm from
-        // https://santuario.apache.org/Java/api/constant-values.html#org.apache.xml.security.utils.EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSA15
-        kek.setAlgorithm("http://www.w3.org/2001/04/xmlenc#rsa-1_5");
-        kek.setEncryptionCredential(new BasicX509Credential(spSignatureCertificate));
+        kek.setAlgorithm(EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP);
+        kek.setEncryptionCredential(
+            new BasicX509Credential(spEncryptionCertificate != null ? spEncryptionCertificate : spSignatureCertificate)
+        );
         Encrypter encrypter = new Encrypter(new DataEncryptionParameters(), kek);
         encrypter.setKeyPlacement(Encrypter.KeyPlacement.INLINE);
         return encrypter;
@@ -1265,6 +1267,13 @@ class MockSamlIdpServer implements Closeable {
 
     public void setSpSignatureCertificate(X509Certificate spSignatureCertificate) {
         this.spSignatureCertificate = spSignatureCertificate;
+    }
+
+    /**
+     * The certificate the IdP encrypts assertions to; without it, the IdP uses the SP signature certificate.
+     */
+    public void setSpEncryptionCertificate(X509Certificate spEncryptionCertificate) {
+        this.spEncryptionCertificate = spEncryptionCertificate;
     }
 
     public String getEndpointQueryString() {

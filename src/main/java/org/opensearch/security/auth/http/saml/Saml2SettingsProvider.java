@@ -11,7 +11,6 @@
 
 package org.opensearch.security.auth.http.saml;
 
-import java.security.PrivateKey;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
@@ -46,16 +45,21 @@ public class Saml2SettingsProvider {
     private final Settings opensearchSettings;
     private final MetadataResolver metadataResolver;
     private final String idpEntityId;
-    private final PrivateKey spSignaturePrivateKey;
+    private final SamlSpKeys spKeys;
+    private final boolean fipsMode;
     private final SamlValidatorSettings validatorSettings;
     private SamlSettings cachedSamlSettings;
     private Instant metadataUpdateTime;
 
-    Saml2SettingsProvider(Settings opensearchSettings, MetadataResolver metadataResolver, PrivateKey spSignaturePrivateKey) {
+    /**
+     * @param fipsMode whether the node runs in FIPS mode
+     */
+    Saml2SettingsProvider(Settings opensearchSettings, MetadataResolver metadataResolver, SamlSpKeys spKeys, boolean fipsMode) {
         this.opensearchSettings = opensearchSettings;
         this.metadataResolver = metadataResolver;
         this.idpEntityId = opensearchSettings.get("idp.entity_id");
-        this.spSignaturePrivateKey = spSignaturePrivateKey;
+        this.spKeys = spKeys;
+        this.fipsMode = fipsMode;
         this.validatorSettings = SamlValidatorSettings.fromAuthDomainSettings(opensearchSettings);
     }
 
@@ -96,8 +100,10 @@ public class Saml2SettingsProvider {
                 this.idpSigningCertificates(idpSsoDescriptor),
                 this.opensearchSettings.get("sp.entity_id"),
                 this.buildAssertionConsumerEndpoint(this.opensearchSettings.get("kibana_url")),
-                this.spSignaturePrivateKey,
-                this.validatorSettings
+                this.spKeys.signingKey(),
+                this.spKeys.decryptionKey(),
+                this.validatorSettings,
+                this.fipsMode
             );
         } catch (ResolverException e) {
             throw new AuthenticatorUnavailableException(e);

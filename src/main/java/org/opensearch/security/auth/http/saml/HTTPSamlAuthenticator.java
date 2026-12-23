@@ -13,7 +13,6 @@ package org.opensearch.security.auth.http.saml;
 
 import java.io.StringReader;
 import java.nio.file.Path;
-import java.security.PrivateKey;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -44,7 +43,7 @@ import org.opensearch.security.filter.SecurityRequestChannelUnsupported;
 import org.opensearch.security.filter.SecurityResponse;
 import org.opensearch.security.opensaml.integration.SecurityXMLObjectProviderInitializer;
 import org.opensearch.security.support.ConfigConstants;
-import org.opensearch.security.support.PemKeyReader;
+import org.opensearch.security.support.FipsMode;
 import org.opensearch.security.user.AuthCredentials;
 
 import com.nimbusds.jose.jwk.JWK;
@@ -91,7 +90,7 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
     private String kibanaRootUrl;
     private String spSignatureAlgorithm;
     private Boolean useForceAuthn;
-    private PrivateKey spSignaturePrivateKey;
+    private SamlSpKeys spKeys;
     private Saml2SettingsProvider saml2SettingsProvider;
     private MetadataResolver metadataResolver;
     private AuthTokenProcessorHandler authTokenProcessorHandler;
@@ -109,8 +108,9 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
             subjectKey = settings.get("subject_key");
             kibanaRootUrl = settings.get("kibana_url");
             spSignatureAlgorithm = settings.get("sp.signature_algorithm", SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256);
-            spSignaturePrivateKey = getSpSignaturePrivateKey(settings, configPath);
-            if (spSignaturePrivateKey != null) {
+            boolean fipsMode = FipsMode.isEnabled();
+            spKeys = SamlSpKeys.fromSettings(settings, configPath, fipsMode);
+            if (spKeys.signingKey() != null) {
                 SamlRequests.requireSignatureAlgorithm(spSignatureAlgorithm);
             }
             useForceAuthn = settings.getAsBoolean("sp.forceAuthn", null);
@@ -132,7 +132,7 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
 
             this.metadataResolver = createMetadataResolver(settings, configPath);
 
-            this.saml2SettingsProvider = new Saml2SettingsProvider(settings, this.metadataResolver, spSignaturePrivateKey);
+            this.saml2SettingsProvider = new Saml2SettingsProvider(settings, this.metadataResolver, spKeys, fipsMode);
 
             try {
                 this.saml2SettingsProvider.getCached();
@@ -232,26 +232,6 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
         }
         // Without single logout the IdP session outlives the logout, so the next login must ask for the password again
         return samlSettings.idpSingleLogoutServiceUrl() == null;
-    }
-
-    private PrivateKey getSpSignaturePrivateKey(Settings settings, Path configPath) throws Exception {
-        try {
-            PrivateKey result = PemKeyReader.loadKeyFromStream(
-                settings.get("sp.signature_private_key_password"),
-                PemKeyReader.resolveStream("sp.signature_private_key", settings)
-            );
-
-            if (result == null) {
-                result = PemKeyReader.loadKeyFromFile(
-                    settings.get("sp.signature_private_key_password"),
-                    PemKeyReader.resolve("sp.signature_private_key_filepath", settings, configPath, false)
-                );
-            }
-
-            return result;
-        } catch (Exception e) {
-            throw new Exception("Invalid value for sp.signature_private_key", e);
-        }
     }
 
     @Override

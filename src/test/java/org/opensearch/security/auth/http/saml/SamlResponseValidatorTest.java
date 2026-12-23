@@ -53,6 +53,7 @@ import org.opensaml.saml.saml2.core.AuthnContextClassRef;
 import org.opensaml.saml.saml2.core.AuthnStatement;
 import org.opensaml.saml.saml2.core.Conditions;
 import org.opensaml.saml.saml2.core.EncryptedAttribute;
+import org.opensaml.saml.saml2.core.EncryptedID;
 import org.opensaml.saml.saml2.core.Issuer;
 import org.opensaml.saml.saml2.core.NameID;
 import org.opensaml.saml.saml2.core.Response;
@@ -66,6 +67,7 @@ import org.opensaml.saml.saml2.encryption.Encrypter;
 import org.opensaml.security.credential.BasicCredential;
 import org.opensaml.security.credential.Credential;
 import org.opensaml.security.x509.BasicX509Credential;
+import org.opensaml.xmlsec.encryption.EncryptedKey;
 import org.opensaml.xmlsec.encryption.support.DataEncryptionParameters;
 import org.opensaml.xmlsec.encryption.support.EncryptionConstants;
 import org.opensaml.xmlsec.encryption.support.KeyEncryptionParameters;
@@ -319,11 +321,39 @@ public class SamlResponseValidatorTest {
     }
 
     @Test
+    public void decryptsRsaOaepInFipsMode() throws Exception {
+        TestResponse response = new TestResponse();
+        response.keyTransportAlgorithm = EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP;
+
+        assertThat(validate(response.build(), REQUEST_ID, settingsWithSpKey(true)).nameId(), is("horst"));
+    }
+
+    @Test
+    public void refusesRsa15KeyTransportInFipsMode() {
+        TestResponse response = new TestResponse();
+        response.keyTransportAlgorithm = EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP;
+        // Encrypting with RSA-1_5 is refused in FIPS mode, so the algorithm URI is changed after encryption. The URI is
+        // refused before any decryption, so the response does not have to be decryptable.
+        String rsa15 = encode(
+            decode(response.build()).replace(
+                EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP,
+                EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSA15
+            )
+        );
+
+        SamlValidationException e = assertThrows(SamlValidationException.class, () -> validate(rsa15, REQUEST_ID, settingsWithSpKey(true)));
+        assertThat(
+            e.getMessage(),
+            is("The assertion is encrypted with " + EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSA15 + ", which is not accepted.")
+        );
+    }
+
+    @Test
     public void rejectsEncryptedAssertionWithoutSpKey() {
         TestResponse response = new TestResponse();
         response.keyTransportAlgorithm = EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP;
 
-        assertRejected(response.build(), "No private key available for decrypt");
+        assertRejected(response.build(), "No private key to decrypt the assertion is configured. Set sp.encryption_private_key.");
     }
 
     @Test
@@ -388,7 +418,7 @@ public class SamlResponseValidatorTest {
     @Test
     public void acceptsSignatureByAnyCertificateInMetadata() throws Exception {
         X509Certificate otherCertificate = otherSigningCredential.getEntityCertificate();
-        SamlSettings settings = settings(Settings.EMPTY, List.of(otherCertificate, idpCertificate));
+        SamlSettings settings = settings(Settings.EMPTY, List.of(otherCertificate, idpCertificate), false);
 
         assertThat(validate(new TestResponse().build(), REQUEST_ID, settings).nameId(), is("horst"));
     }
@@ -405,11 +435,28 @@ public class SamlResponseValidatorTest {
     }
 
     @Test
+    public void refusesRsa15KeyTransportOfNameIdInFipsMode() {
+        TestResponse response = new TestResponse();
+        response.nameIdKeyTransportAlgorithm = EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP;
+        // Encrypting with RSA-1_5 is refused in FIPS mode, so only the algorithm URI names it
+        response.declaredNameIdKeyTransportAlgorithm = EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSA15;
+
+        SamlValidationException e = assertThrows(
+            SamlValidationException.class,
+            () -> validate(response.build(), REQUEST_ID, settingsWithSpKey(true))
+        );
+        assertThat(
+            e.getMessage(),
+            is("The NameID is encrypted with " + EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSA15 + ", which is not accepted.")
+        );
+    }
+
+    @Test
     public void rejectsEncryptedNameIdWithoutSpKey() {
         TestResponse response = new TestResponse();
         response.nameIdKeyTransportAlgorithm = EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP;
 
-        assertRejected(response.build(), "Key is required in order to decrypt the NameID.");
+        assertRejected(response.build(), "No private key to decrypt the NameID is configured. Set sp.encryption_private_key.");
     }
 
     @Test
@@ -731,7 +778,7 @@ public class SamlResponseValidatorTest {
 
     @Test
     public void rejectsContentEncryptedForAnotherKey() throws Exception {
-        SamlSettings settings = settingsWithSpKey(certificatesRule.generateKeyPair().getPrivate());
+        SamlSettings settings = settingsWithSpKey(certificatesRule.generateKeyPair().getPrivate(), false);
         TestResponse encryptedAssertion = new TestResponse();
         encryptedAssertion.keyTransportAlgorithm = EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP;
         TestResponse encryptedNameId = new TestResponse();
@@ -818,10 +865,10 @@ public class SamlResponseValidatorTest {
     }
 
     private static SamlSettings settings(Settings authDomainSettings) {
-        return settings(authDomainSettings, List.of(idpCertificate));
+        return settings(authDomainSettings, List.of(idpCertificate), false);
     }
 
-    private static SamlSettings settings(Settings authDomainSettings, List<X509Certificate> idpSigningCertificates) {
+    private static SamlSettings settings(Settings authDomainSettings, List<X509Certificate> idpSigningCertificates, boolean fipsMode) {
         return new SamlSettings(
             IDP_ENTITY_ID,
             "https://idp.example.com/sso",
@@ -830,16 +877,22 @@ public class SamlResponseValidatorTest {
             SP_ENTITY_ID,
             ACS_URL,
             null,
-            SamlValidatorSettings.fromAuthDomainSettings(authDomainSettings)
+            null,
+            SamlValidatorSettings.fromAuthDomainSettings(authDomainSettings),
+            fipsMode
         );
     }
 
     private static SamlSettings settingsWithSpKey() {
-        return settingsWithSpKey(spEncryptionKeyPair.getPrivate());
+        return settingsWithSpKey(false);
     }
 
-    private static SamlSettings settingsWithSpKey(PrivateKey spPrivateKey) {
-        SamlSettings settings = defaultSettings();
+    private static SamlSettings settingsWithSpKey(boolean fipsMode) {
+        return settingsWithSpKey(spEncryptionKeyPair.getPrivate(), fipsMode);
+    }
+
+    private static SamlSettings settingsWithSpKey(PrivateKey spEncryptionKey, boolean fipsMode) {
+        SamlSettings settings = settings(Settings.EMPTY, List.of(idpCertificate), fipsMode);
         return new SamlSettings(
             settings.idpEntityId(),
             settings.idpSingleSignOnServiceUrl(),
@@ -847,8 +900,10 @@ public class SamlResponseValidatorTest {
             settings.idpSigningCertificates(),
             settings.spEntityId(),
             settings.assertionConsumerServiceUrl(),
-            spPrivateKey,
-            settings.validator()
+            null,
+            spEncryptionKey,
+            settings.validator(),
+            settings.fipsMode()
         );
     }
 
@@ -863,7 +918,7 @@ public class SamlResponseValidatorTest {
     /**
      * Builds a response as an IdP would send it; the defaults describe a valid login of "horst".
      */
-    private static final class TestResponse {
+    static final class TestResponse {
         String issuer = IDP_ENTITY_ID;
         String destination = ACS_URL;
         String recipient = ACS_URL;
@@ -880,6 +935,8 @@ public class SamlResponseValidatorTest {
         String signatureAlgorithm = SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256;
         String keyTransportAlgorithm = null;
         String nameIdKeyTransportAlgorithm = null;
+        /** Replaces the algorithm URI of the encrypted NameID before the assertion is signed. */
+        String declaredNameIdKeyTransportAlgorithm = null;
         Credential signingCredential = idpSigningCredential;
         // Applied before signing, so the signature is valid for the changed element
         Consumer<Assertion> assertionChange = assertion -> {};
@@ -970,7 +1027,12 @@ public class SamlResponseValidatorTest {
 
             Subject subject = createSamlElement(Subject.class);
             if (nameIdKeyTransportAlgorithm != null) {
-                subject.setEncryptedID(encrypter(nameIdKeyTransportAlgorithm).encrypt(nameId));
+                EncryptedID encryptedId = encrypter(nameIdKeyTransportAlgorithm).encrypt(nameId);
+                if (declaredNameIdKeyTransportAlgorithm != null) {
+                    EncryptedKey encryptedKey = encryptedId.getEncryptedData().getKeyInfo().getEncryptedKeys().get(0);
+                    encryptedKey.getEncryptionMethod().setAlgorithm(declaredNameIdKeyTransportAlgorithm);
+                }
+                subject.setEncryptedID(encryptedId);
             } else {
                 subject.setNameID(nameId);
             }
