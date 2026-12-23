@@ -34,6 +34,7 @@ import org.opensearch.sample.secure.actions.rest.create.SecurePluginResponse;
 import org.opensearch.sample.utils.PluginClient;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportService;
+import org.opensearch.transport.client.Client;
 
 /**
  * Transport action for creating a new resource.
@@ -47,12 +48,26 @@ public class SecurePluginTransportAction extends HandledTransportAction<SecurePl
      */
     public static final String SEARCH_ALL_DOCUMENTS = "search_all_documents";
 
+    /**
+     * Runs a search as the plugin subject that includes every document of the plugin's own system indices, then sends a
+     * second search of the same index from its listener and returns the number of hits of the second search. For tests
+     * only: it shows that the listener runs in the caller's context.
+     */
+    public static final String SEARCH_FROM_ALL_DOCUMENTS_LISTENER = "search_from_all_documents_listener";
+
     private final PluginClient pluginClient;
+    private final Client client;
 
     @Inject
-    public SecurePluginTransportAction(TransportService transportService, ActionFilters actionFilters, PluginClient pluginClient) {
+    public SecurePluginTransportAction(
+        TransportService transportService,
+        ActionFilters actionFilters,
+        PluginClient pluginClient,
+        Client client
+    ) {
         super(SecurePluginAction.NAME, transportService, actionFilters, SecurePluginRequest::new);
         this.pluginClient = pluginClient;
+        this.client = client;
     }
 
     @Override
@@ -119,6 +134,15 @@ public class SecurePluginTransportAction extends HandledTransportAction<SecurePl
             return;
         } else if (SEARCH_ALL_DOCUMENTS.equals(action)) {
             pluginClient.searchAllDocuments(new SearchRequest(request.getIndex()), hitsListener(listener));
+            return;
+        } else if (SEARCH_FROM_ALL_DOCUMENTS_LISTENER.equals(action)) {
+            pluginClient.searchAllDocuments(
+                new SearchRequest(request.getIndex()),
+                ActionListener.wrap(
+                    allDocuments -> client.search(new SearchRequest(request.getIndex()), hitsListener(listener)),
+                    listener::onFailure
+                )
+            );
             return;
         }
 

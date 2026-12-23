@@ -21,12 +21,12 @@ public class V4PluginSearchAllDocumentsTests extends PluginSearchAllDocumentsTes
      * The cluster under test.
      */
     @ClassRule
-    public static final LocalCluster CLUSTER = newCluster("v4");
+    public static final LocalCluster CLUSTER = newCluster("v4", true);
 
     /**
      * Creates the tests for {@link #CLUSTER}.
      */
     public V4PluginSearchAllDocumentsTests() {
-        super(CLUSTER);
+        super(CLUSTER, "v4");
     }
 }

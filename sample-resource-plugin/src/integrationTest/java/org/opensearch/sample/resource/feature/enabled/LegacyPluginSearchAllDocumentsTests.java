@@ -21,12 +21,12 @@ public class LegacyPluginSearchAllDocumentsTests extends PluginSearchAllDocument
      * The cluster under test.
      */
     @ClassRule
-    public static final LocalCluster CLUSTER = newCluster("legacy");
+    public static final LocalCluster CLUSTER = newCluster("legacy", true);
 
     /**
      * Creates the tests for {@link #CLUSTER}.
      */
     public LegacyPluginSearchAllDocumentsTests() {
-        super(CLUSTER);
+        super(CLUSTER, "legacy");
     }
 }

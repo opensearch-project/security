@@ -302,9 +302,10 @@ Resource sharing will limit the resultset to documents that have either `user:re
 in the `all_shared_principals` section. Note that `user:*` is the convention used for publicly visible.
 
 Some plugin checks must see every resource, whatever the authenticated user can see. An example is a check that no resource
-uses a name yet. For such a search, put the transient `PluginSystemIndexSearch.ALL_DOCUMENTS` with the value `Boolean.TRUE`
-in the thread context inside `PluginSubject.runAs`, before the search is sent. The sample plugin's
-[PluginClient.java](../sample-resource-plugin/src/main/java/org/opensearch/sample/utils/PluginClient.java) does this in
+uses a name yet. For such a search, call `PluginSystemIndexSearch.searchAllDocuments(pluginSubject, client, request, listener)`
+from the SPI, with a client that does not run as a subject. It runs the one search as the plugin subject and calls the listener
+in the caller's context, so searches that the listener sends are restricted as usual. The sample plugin's
+[PluginClient.java](../sample-resource-plugin/src/main/java/org/opensearch/sample/utils/PluginClient.java) uses it in
 `searchAllDocuments`. Security then does not apply the filter, but only when the search runs as the plugin subject and every
 index it searches is a local system index that the same plugin registered. Use the results only for the plugin's own decision,
 such as whether a name is used, and do not return the documents to the user.
