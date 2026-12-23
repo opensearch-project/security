@@ -18,6 +18,7 @@ package org.opensearch.security.auth;
 
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -97,12 +98,39 @@ final public class RolesInjector {
     private void addUser(final User user, final ThreadPool threadPool) {
         final ThreadContext ctx = threadPool.getThreadContext();
 
-        if (ctx.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER) == null) {
-            ctx.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, user);
-        }
+        applyInjectedUser(ctx, user);
         if (ctx.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER) == null) {
             ctx.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, user);
         }
+    }
+
+    /**
+     * Makes an injected user the user of the request if no user is set yet or if the user set is a plugin subject.
+     * A plugin can always run a block as the injected user after it stashes its context, so this gives the plugin no
+     * access that it does not already have. Any other user that is already set stays the user of the request.
+     * <p>
+     * The plugin subject's user is removed from the current thread context only. The caller must restore the context
+     * that it stored before, as {@code SecurityFilter.apply} does when the request is sent on.
+     *
+     * @param threadContext the thread context of the request
+     * @param injectedUser the user that the injected values describe
+     * @return true if the injected user is now the user of the request
+     */
+    public static boolean applyInjectedUser(final ThreadContext threadContext, final User injectedUser) {
+        final User current = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+        if (current != null) {
+            if (!current.isPluginUser()) {
+                return false;
+            }
+            // A transient cannot be overwritten, so start from the current context without the plugin subject's user
+            // and without its user info, which the filter builds again for the injected user
+            threadContext.newStoredContext(
+                true,
+                List.of(ConfigConstants.OPENDISTRO_SECURITY_USER, ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT)
+            );
+        }
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, injectedUser);
+        return true;
     }
 
     /**
