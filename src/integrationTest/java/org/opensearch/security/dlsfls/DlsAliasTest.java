@@ -102,25 +102,30 @@ public class DlsAliasTest {
         for (LocalCluster cluster : List.of(FILTER_LEVEL, ADAPTIVE)) {
             try (Client client = cluster.getInternalNodeClient()) {
                 for (String index : List.of("idx_a", "idx_b")) {
-                    client.admin()
-                        .indices()
-                        .prepareCreate(index)
-                        .setSettings(Settings.builder().put("index.number_of_shards", 1).put("index.number_of_replicas", 0))
-                        .setMapping("dept", "type=keyword")
-                        .get();
-                    BulkRequestBuilder bulk = client.prepareBulk().setRefreshPolicy(IMMEDIATE);
-                    for (int i = 0; i < 3; i++) {
-                        bulk.add(client.prepareIndex(index).setSource("dept", "cardiology"));
-                    }
-                    for (int i = 0; i < 5; i++) {
-                        bulk.add(client.prepareIndex(index).setSource("dept", "oncology"));
-                    }
-                    bulk.get();
+                    createDeptIndex(client, index);
                 }
                 client.prepareIndex("lookup").setId("allowed").setSource("depts", List.of("cardiology")).setRefreshPolicy(IMMEDIATE).get();
                 client.admin().indices().prepareAliases().addAlias(new String[] { "idx_a", "idx_b" }, "al").get();
             }
         }
+    }
+
+    /** Creates an index with 3 cardiology and 5 oncology documents. */
+    static void createDeptIndex(Client client, String index) {
+        client.admin()
+            .indices()
+            .prepareCreate(index)
+            .setSettings(Settings.builder().put("index.number_of_shards", 1).put("index.number_of_replicas", 0))
+            .setMapping("dept", "type=keyword")
+            .get();
+        BulkRequestBuilder bulk = client.prepareBulk().setRefreshPolicy(IMMEDIATE);
+        for (int i = 0; i < 3; i++) {
+            bulk.add(client.prepareIndex(index).setSource("dept", "cardiology"));
+        }
+        for (int i = 0; i < 5; i++) {
+            bulk.add(client.prepareIndex(index).setSource("dept", "oncology"));
+        }
+        bulk.get();
     }
 
     @Test
@@ -151,11 +156,16 @@ public class DlsAliasTest {
         assertHits(ONLY_ONE_INDEX, "403", "al", "al,idx_a", "al*", "idx_a,idx_b");
     }
 
+    /** Asserts the hit counts on the cluster of the current DLS mode. */
+    private void assertHits(User user, String expected, String... targets) {
+        assertHits(cluster, user, expected, targets);
+    }
+
     /**
      * Asserts that a match_all search on each target returns the expected hit count, or the expected status code when
      * the search fails.
      */
-    private void assertHits(User user, String expected, String... targets) {
+    static void assertHits(LocalCluster cluster, User user, String expected, String... targets) {
         Map<String, String> expectedByTarget = new LinkedHashMap<>();
         Map<String, String> actualByTarget = new LinkedHashMap<>();
         try (TestRestClient client = cluster.getRestClient(user)) {

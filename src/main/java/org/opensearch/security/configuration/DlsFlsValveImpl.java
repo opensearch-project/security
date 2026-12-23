@@ -228,7 +228,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
             // The documentAllowList is needed here for Dashboards multi tenancy which can redirect index accesses to indices for which no
             // normal index privileges are present
             // If we would not use the documentAllowList here, the index would appear to be protected
-            if (indices.size() == 1 && documentAllowList.isAllowed(indices.iterator().next(), DocumentAllowList.ANY_DOCUMENT_ID)) {
+            if (documentAllowList.isAllowedForAllIndices(indices)) {
                 return true;
             }
         }
