@@ -10,6 +10,7 @@ package org.opensearch.security.spi.resources;
 
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
+import org.opensearch.action.support.ContextPreservingActionListener;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.identity.Subject;
@@ -27,15 +28,14 @@ import org.opensearch.transport.client.Client;
  * }</pre>
  *
  * <p>The security plugin includes all documents only when the search runs as the plugin subject and every index it
- * searches is a local system index that the same plugin registered. All other searches return what they return
- * without it. Use the results only for the plugin's own decision, such as whether a name is used, and do not return
- * the documents to the user.
+ * searches is a local system index that the same plugin registered. Use the results only for the plugin's own decision,
+ * such as whether a name is used, and do not return the documents to the user.
  */
 public final class PluginSystemIndexSearch {
 
     /**
-     * Name of the transient that asks for all documents of the plugin's own system indices. Set it only through
-     * {@link #searchAllDocuments}, which limits it to one search.
+     * Name of the transient that asks for all documents of the plugin's own system indices. It is public only so that
+     * the security plugin can read it; only {@link #searchAllDocuments} limits it to one search, so do not set it directly.
      */
     public static final String ALL_DOCUMENTS = "plugins_security_resource_sharing_all_documents";
 
@@ -57,15 +57,10 @@ public final class PluginSystemIndexSearch {
         ActionListener<SearchResponse> listener
     ) {
         ThreadContext threadContext = client.threadPool().getThreadContext();
-        try (ThreadContext.StoredContext callerContext = threadContext.newStoredContext(false)) {
-            pluginSubject.runAs(() -> {
-                threadContext.putTransient(ALL_DOCUMENTS, Boolean.TRUE);
-                client.search(request, ActionListener.runBefore(listener, callerContext::restore));
-            });
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        ActionListener<SearchResponse> callerListener = ContextPreservingActionListener.wrapPreservingContext(listener, threadContext);
+        pluginSubject.runAs(() -> {
+            threadContext.putTransient(ALL_DOCUMENTS, Boolean.TRUE);
+            client.search(request, callerListener);
+        });
     }
 }

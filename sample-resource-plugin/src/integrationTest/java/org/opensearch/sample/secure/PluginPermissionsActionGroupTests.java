@@ -20,6 +20,7 @@ import org.junit.runner.RunWith;
 import org.opensearch.Version;
 import org.opensearch.plugins.PluginInfo;
 import org.opensearch.sample.SampleResourcePlugin;
+import org.opensearch.sample.resource.TestUtils;
 import org.opensearch.security.OpenSearchSecurityPlugin;
 import org.opensearch.test.framework.TestSecurityConfig.AuthcDomain;
 import org.opensearch.test.framework.cluster.ClusterManager;
@@ -31,7 +32,6 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.oneOf;
-import static org.opensearch.sample.utils.Constants.SAMPLE_RESOURCE_PLUGIN_PREFIX;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_SYSTEM_INDICES_ENABLED_KEY;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_UNSUPPORTED_RESTAPI_ALLOW_SECURITYCONFIG_MODIFICATION;
 import static org.opensearch.test.framework.TestSecurityConfig.User.USER_ADMIN;
@@ -188,10 +188,6 @@ public abstract class PluginPermissionsActionGroupTests {
     }
 
     private HttpResponse runAction(String action, String index) {
-        try (TestRestClient client = cluster.getRestClient(USER_ADMIN)) {
-            return client.postJson(SAMPLE_RESOURCE_PLUGIN_PREFIX + "/run_action", """
-                {"action": "%s", "index": %s}
-                """.formatted(action, index == null ? "null" : "\"" + index + "\""));
-        }
+        return new TestUtils.ApiHelper(cluster).runPluginAction(USER_ADMIN, action, index);
     }
 }

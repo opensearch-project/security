@@ -304,7 +304,8 @@ in the `all_shared_principals` section. Note that `user:*` is the convention use
 Some plugin checks must see every resource, whatever the authenticated user can see. An example is a check that no resource
 uses a name yet. For such a search, call `PluginSystemIndexSearch.searchAllDocuments(pluginSubject, client, request, listener)`
 from the SPI, with a client that does not run as a subject. It runs the one search as the plugin subject and calls the listener
-in the caller's context, so searches that the listener sends are restricted as usual. The sample plugin's
+in the caller's context, so searches that the listener sends are restricted as usual. Only this method limits the request to
+one search, so do not set the `PluginSystemIndexSearch.ALL_DOCUMENTS` transient directly. The sample plugin's
 [PluginClient.java](../sample-resource-plugin/src/main/java/org/opensearch/sample/utils/PluginClient.java) uses it in
 `searchAllDocuments`. Security then does not apply the filter, but only when the search runs as the plugin subject and every
 index it searches is a local system index that the same plugin registered. Use the results only for the plugin's own decision,

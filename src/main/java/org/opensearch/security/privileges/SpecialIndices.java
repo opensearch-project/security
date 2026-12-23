@@ -10,11 +10,14 @@
  */
 package org.opensearch.security.privileges;
 
+import java.util.Collection;
+
 import org.opensearch.common.settings.Settings;
 import org.opensearch.indices.SystemIndexRegistry;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.support.SecurityIndexIdentity;
 import org.opensearch.security.support.WildcardMatcher;
+import org.opensearch.security.user.User;
 
 /**
  * Contains information regarding system indices and other specially handled indices
@@ -36,6 +39,20 @@ public class SpecialIndices {
 
     public boolean isSystemIndex(String index) {
         return this.manuallyConfiguredSystemIndexMatcher.test(index) || SystemIndexRegistry.matchesSystemIndexPattern(index);
+    }
+
+    /**
+     * Tells whether every index is a system index that the plugin of a plugin subject registered.
+     *
+     * @param user the user of the request
+     * @param indices the indices of the request
+     * @return true if the user is a plugin subject and the set is not empty and holds only its system indices
+     */
+    public static boolean ownsAllSystemIndices(User user, Collection<String> indices) {
+        if (user == null || !user.isPluginUser() || indices.isEmpty()) {
+            return false;
+        }
+        return indices.stream().allMatch(SystemIndexRegistry.getPluginSystemIndexPredicate(user.getPluginName()));
     }
 
 }

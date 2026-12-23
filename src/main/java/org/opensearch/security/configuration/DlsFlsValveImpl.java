@@ -86,7 +86,6 @@ import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.resources.ResourceSharingDlsUtils;
 import org.opensearch.security.setting.OpensearchDynamicSetting;
-import org.opensearch.security.spi.resources.PluginSystemIndexSearch;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.support.HeaderHelper;
 import org.opensearch.security.support.SecuritySettings;
@@ -195,7 +194,12 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 WildcardMatcher resourceIndicesMatcher = WildcardMatcher.from(protectedIndices);
                 Set<String> resolvedIndexNames = resolvedIndices.local().namesOfIndices(context.clusterState());
                 if (resourceIndicesMatcher.matchAll(resolvedIndexNames)) {
-                    if (isPluginSearchOfOwnSystemIndices(context, resolvedIndices, resolvedIndexNames)) {
+                    if (ResourceSharingDlsUtils.isPluginSearchOfOwnSystemIndices(
+                        context.getUser(),
+                        threadContext,
+                        resolvedIndices,
+                        resolvedIndexNames
+                    )) {
                         log.debug(
                             "{} searches all documents of its own system indices {}",
                             context.getUser().getName(),
@@ -479,29 +483,6 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
     static boolean shouldApplyDlsFilterToHybridQuery(ActionRequest request, boolean hasDlsRestrictions, boolean localOnlyRequest) {
         return hasDlsRestrictions && localOnlyRequest && isTopLevelHybridQueryWithoutParentChildClauses(request);
-    }
-
-    /**
-     * Tells whether a plugin subject asked for all documents of its own system indices, as {@link PluginSystemIndexSearch}
-     * describes, and the search reads only those indices.
-     *
-     * @param context the evaluation context of the search
-     * @param resolvedIndices the indices that the search resolves to
-     * @param localIndexNames the concrete local indices of the search
-     * @return true if the search can skip the resource sharing restriction
-     */
-    boolean isPluginSearchOfOwnSystemIndices(
-        PrivilegesEvaluationContext context,
-        ResolvedIndices resolvedIndices,
-        Set<String> localIndexNames
-    ) {
-        // Remote shards get the query that this node builds, so a search that also reads a remote cluster keeps the restriction
-        return isLocalOnlyRequest(resolvedIndices)
-            && ResourceSharingDlsUtils.isPluginSearchOfOwnSystemIndices(
-                context.getUser(),
-                threadContext.getTransient(PluginSystemIndexSearch.ALL_DOCUMENTS),
-                localIndexNames
-            );
     }
 
     static boolean isLocalOnlyRequest(OptionallyResolvedIndices resolved) {

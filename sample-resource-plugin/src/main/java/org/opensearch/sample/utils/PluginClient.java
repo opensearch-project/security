@@ -51,9 +51,7 @@ public class PluginClient extends FilterClient {
         Request request,
         ActionListener<Response> listener
     ) {
-        if (subject == null) {
-            throw new IllegalStateException("PluginClient is not initialized.");
-        }
+        requireSubject();
         try (ThreadContext.StoredContext ctx = threadPool().getThreadContext().newStoredContext(false)) {
             subject.runAs(() -> {
                 logger.info("Running transport action with subject: {}", subject.getPrincipal().getName());
@@ -74,9 +72,13 @@ public class PluginClient extends FilterClient {
      * @param listener receives the search response in the caller's context
      */
     public void searchAllDocuments(SearchRequest request, ActionListener<SearchResponse> listener) {
+        PluginSystemIndexSearch.searchAllDocuments(requireSubject(), in(), request, listener);
+    }
+
+    private Subject requireSubject() {
         if (subject == null) {
             throw new IllegalStateException("PluginClient is not initialized.");
         }
-        PluginSystemIndexSearch.searchAllDocuments(subject, in(), request, listener);
+        return subject;
     }
 }

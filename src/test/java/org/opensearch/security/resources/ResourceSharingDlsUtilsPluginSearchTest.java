@@ -8,7 +8,6 @@
 
 package org.opensearch.security.resources;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -16,8 +15,14 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
-import org.opensearch.indices.SystemIndexDescriptor;
-import org.opensearch.indices.SystemIndices;
+import org.opensearch.action.OriginalIndices;
+import org.opensearch.action.support.IndicesOptions;
+import org.opensearch.cluster.metadata.ResolvedIndices;
+import org.opensearch.common.settings.Settings;
+import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.security.spi.resources.PluginSystemIndexSearch;
+import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.SystemIndexTestUtils;
 import org.opensearch.security.user.User;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -35,64 +40,107 @@ public class ResourceSharingDlsUtilsPluginSearchTest {
     private static final String REGULAR_INDEX = "regular-index";
 
     private final User ownerPlugin = new User("plugin:" + OWNER_PLUGIN);
+    private ThreadContext threadContext;
 
     @Before
-    public void registerSystemIndices() {
-        new SystemIndices(
-            Map.of(
-                OWNER_PLUGIN,
-                List.of(new SystemIndexDescriptor(OWN_INDEX + "*", "owner")),
-                OTHER_PLUGIN,
-                List.of(new SystemIndexDescriptor(OTHER_PLUGIN_INDEX, "other"))
-            )
+    public void setUp() {
+        SystemIndexTestUtils.registerPluginIndexPatterns(
+            Map.of(OWNER_PLUGIN, new String[] { OWN_INDEX + "*" }, OTHER_PLUGIN, new String[] { OTHER_PLUGIN_INDEX })
         );
+        threadContext = new ThreadContext(Settings.EMPTY);
     }
 
     @After
-    public void resetSystemIndexRegistry() {
-        new SystemIndices(Map.of());
+    public void tearDown() {
+        SystemIndexTestUtils.reset();
     }
 
     @Test
     public void pluginThatAsksForAllDocumentsOfItsOwnIndicesSkipsRestriction() {
-        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, Boolean.TRUE, OWN_INDEX, OWN_INDEX + "-2"), is(true));
+        askForAllDocuments(Boolean.TRUE);
+
+        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, OWN_INDEX, OWN_INDEX + "-2"), is(true));
     }
 
     @Test
     public void pluginThatDoesNotAskForAllDocumentsKeepsRestriction() {
-        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, null, OWN_INDEX), is(false));
-        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, Boolean.FALSE, OWN_INDEX), is(false));
-        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, "true", OWN_INDEX), is(false));
+        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, OWN_INDEX), is(false));
+        askForAllDocuments(Boolean.FALSE);
+        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, OWN_INDEX), is(false));
+    }
+
+    @Test
+    public void transientThatIsNotBooleanTrueKeepsRestriction() {
+        askForAllDocuments("true");
+
+        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, OWN_INDEX), is(false));
+    }
+
+    @Test
+    public void headerWithTransientNameKeepsRestriction() {
+        threadContext.putHeader(PluginSystemIndexSearch.ALL_DOCUMENTS, "true");
+
+        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, OWN_INDEX), is(false));
+    }
+
+    @Test
+    public void searchThatAlsoReadsRemoteClusterKeepsRestriction() {
+        askForAllDocuments(Boolean.TRUE);
+        ResolvedIndices withRemote = ResolvedIndices.of(OWN_INDEX)
+            .withRemoteIndices(Map.of("remote", new OriginalIndices(new String[] { "any-index" }, IndicesOptions.LENIENT_EXPAND_OPEN)));
+
+        assertThat(
+            ResourceSharingDlsUtils.isPluginSearchOfOwnSystemIndices(ownerPlugin, threadContext, withRemote, Set.of(OWN_INDEX)),
+            is(false)
+        );
     }
 
     @Test
     public void indexOfOtherPluginKeepsRestriction() {
-        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, Boolean.TRUE, OTHER_PLUGIN_INDEX), is(false));
-        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, Boolean.TRUE, OWN_INDEX, OTHER_PLUGIN_INDEX), is(false));
+        askForAllDocuments(Boolean.TRUE);
+
+        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, OTHER_PLUGIN_INDEX), is(false));
+        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, OWN_INDEX, OTHER_PLUGIN_INDEX), is(false));
     }
 
     @Test
     public void indexThatIsNotSystemIndexOfPluginKeepsRestriction() {
-        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, Boolean.TRUE, REGULAR_INDEX), is(false));
-        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, Boolean.TRUE, OWN_INDEX, REGULAR_INDEX), is(false));
-        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, Boolean.TRUE), is(false));
+        askForAllDocuments(Boolean.TRUE);
+
+        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, REGULAR_INDEX), is(false));
+        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin, OWN_INDEX, REGULAR_INDEX), is(false));
+        assertThat(isPluginSearchOfOwnSystemIndices(ownerPlugin), is(false));
     }
 
     @Test
     public void otherPluginSubjectKeepsRestriction() {
-        User otherPlugin = new User("plugin:" + OTHER_PLUGIN);
+        askForAllDocuments(Boolean.TRUE);
 
-        assertThat(isPluginSearchOfOwnSystemIndices(otherPlugin, Boolean.TRUE, OWN_INDEX), is(false));
+        assertThat(isPluginSearchOfOwnSystemIndices(new User("plugin:" + OTHER_PLUGIN), OWN_INDEX), is(false));
     }
 
     @Test
     public void userRequestKeepsRestriction() {
-        assertThat(isPluginSearchOfOwnSystemIndices(new User("resource_user"), Boolean.TRUE, OWN_INDEX), is(false));
-        assertThat(isPluginSearchOfOwnSystemIndices(new User(OWNER_PLUGIN), Boolean.TRUE, OWN_INDEX), is(false));
-        assertThat(isPluginSearchOfOwnSystemIndices(null, Boolean.TRUE, OWN_INDEX), is(false));
+        askForAllDocuments(Boolean.TRUE);
+
+        assertThat(isPluginSearchOfOwnSystemIndices(new User("resource_user"), OWN_INDEX), is(false));
+        assertThat(isPluginSearchOfOwnSystemIndices(new User(OWNER_PLUGIN), OWN_INDEX), is(false));
+        assertThat(isPluginSearchOfOwnSystemIndices(null, OWN_INDEX), is(false));
     }
 
-    private static boolean isPluginSearchOfOwnSystemIndices(User user, Object allDocuments, String... indices) {
-        return ResourceSharingDlsUtils.isPluginSearchOfOwnSystemIndices(user, allDocuments, Set.of(indices));
+    @Test
+    public void userOfRequestDecidesAndNotAuthenticatedUser() {
+        askForAllDocuments(Boolean.TRUE);
+        threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, ownerPlugin);
+
+        assertThat(isPluginSearchOfOwnSystemIndices(new User("resource_user"), OWN_INDEX), is(false));
+    }
+
+    private void askForAllDocuments(Object value) {
+        threadContext.putTransient(PluginSystemIndexSearch.ALL_DOCUMENTS, value);
+    }
+
+    private boolean isPluginSearchOfOwnSystemIndices(User user, String... indices) {
+        return ResourceSharingDlsUtils.isPluginSearchOfOwnSystemIndices(user, threadContext, ResolvedIndices.of(indices), Set.of(indices));
     }
 }

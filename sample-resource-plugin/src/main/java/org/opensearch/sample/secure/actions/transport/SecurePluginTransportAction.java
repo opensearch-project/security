@@ -43,15 +43,13 @@ public class SecurePluginTransportAction extends HandledTransportAction<SecurePl
     private static final Logger log = LogManager.getLogger(SecurePluginTransportAction.class);
 
     /**
-     * Runs a search as the plugin subject that includes every document of the plugin's own system indices. For tests
-     * only: it returns the number of hits to the caller, which a real plugin must not do.
+     * Searches all documents of the plugin's own system index and returns the hit count; test only, a real plugin must not.
      */
     public static final String SEARCH_ALL_DOCUMENTS = "search_all_documents";
 
     /**
-     * Runs a search as the plugin subject that includes every document of the plugin's own system indices, then sends a
-     * second search of the same index from its listener and returns the number of hits of the second search. For tests
-     * only: it shows that the listener runs in the caller's context.
+     * Sends a second search from the listener of an all-documents search and returns its hit count, to show that the
+     * listener runs in the caller's context.
      */
     public static final String SEARCH_FROM_ALL_DOCUMENTS_LISTENER = "search_from_all_documents_listener";
 
@@ -132,10 +130,12 @@ public class SecurePluginTransportAction extends HandledTransportAction<SecurePl
         } else if (SearchAction.NAME.equals(action)) {
             pluginClient.execute(SearchAction.INSTANCE, new SearchRequest(request.getIndex()), hitsListener(listener));
             return;
-        } else if (SEARCH_ALL_DOCUMENTS.equals(action)) {
+        }
+        if (SEARCH_ALL_DOCUMENTS.equals(action)) {
             pluginClient.searchAllDocuments(new SearchRequest(request.getIndex()), hitsListener(listener));
             return;
-        } else if (SEARCH_FROM_ALL_DOCUMENTS_LISTENER.equals(action)) {
+        }
+        if (SEARCH_FROM_ALL_DOCUMENTS_LISTENER.equals(action)) {
             pluginClient.searchAllDocuments(
                 new SearchRequest(request.getIndex()),
                 ActionListener.wrap(
@@ -150,11 +150,9 @@ public class SecurePluginTransportAction extends HandledTransportAction<SecurePl
     }
 
     private static ActionListener<SearchResponse> hitsListener(ActionListener<SecurePluginResponse> listener) {
-        return ActionListener.wrap(
-            searchResponse -> listener.onResponse(
-                new SecurePluginResponse("number_of_hits: " + searchResponse.getHits().getTotalHits().value())
-            ),
-            listener::onFailure
+        return ActionListener.map(
+            listener,
+            searchResponse -> new SecurePluginResponse("number_of_hits: " + searchResponse.getHits().getTotalHits().value())
         );
     }
 }

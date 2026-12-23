@@ -110,7 +110,18 @@ public final class TestUtils {
     public static final String SECURITY_LIST_ENDPOINT = "_plugins/_security/api/resource/list";
 
     public static LocalCluster newCluster(boolean featureEnabled, boolean systemIndexEnabled) {
-        return newCluster(featureEnabled, systemIndexEnabled, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+        return newClusterBuilder(featureEnabled, systemIndexEnabled).build();
+    }
+
+    /**
+     * Returns the builder of the cluster that {@link #newCluster(boolean, boolean)} starts.
+     *
+     * @param featureEnabled whether resource sharing is enabled
+     * @param systemIndexEnabled whether system index protection is enabled
+     * @return the cluster builder
+     */
+    public static LocalCluster.Builder newClusterBuilder(boolean featureEnabled, boolean systemIndexEnabled) {
+        return newClusterBuilder(featureEnabled, systemIndexEnabled, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
     }
 
     public static LocalCluster newCluster(boolean featureEnabled, boolean systemIndexEnabled, List<String> protectedResourceTypes) {
@@ -118,8 +129,7 @@ public final class TestUtils {
     }
 
     /**
-     * Returns the builder of the cluster that {@link #newCluster(boolean, boolean, List)} starts, for a test that
-     * changes more of it.
+     * Returns the builder of the cluster that {@link #newCluster(boolean, boolean, List)} starts.
      *
      * @param featureEnabled whether resource sharing is enabled
      * @param systemIndexEnabled whether system index protection is enabled
@@ -383,6 +393,22 @@ public final class TestUtils {
 
         public ApiHelper(LocalCluster cluster) {
             this.cluster = cluster;
+        }
+
+        /**
+         * Runs an action of the sample plugin's {@code run_action} endpoint, which runs it as the plugin subject.
+         *
+         * @param user the user who calls the endpoint
+         * @param action the action to run
+         * @param index the index of the action, or null for none
+         * @return the response
+         */
+        public TestRestClient.HttpResponse runPluginAction(TestSecurityConfig.User user, String action, String index) {
+            try (TestRestClient client = cluster.getRestClient(user)) {
+                return client.postJson(SAMPLE_RESOURCE_PLUGIN_PREFIX + "/run_action", """
+                    {"action": "%s", "index": %s}
+                    """.formatted(action, index == null ? "null" : "\"" + index + "\""));
+            }
         }
 
         // Wipe out all entries in sample index
