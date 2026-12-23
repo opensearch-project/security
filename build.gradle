@@ -478,9 +478,6 @@ sourceSets {
         resources {
             srcDir file('src/integrationTest/resources')
         }
-        // On the root integration test class path only, not in the source set output that the sample resource plugin's
-        // integration tests load, so it does not shadow that plugin's own plugin-additional-permissions.yml.
-        runtimeClasspath += files('src/integrationTest/plugin-permissions')
         processIntegrationTestResources {
             duplicatesStrategy = DuplicatesStrategy.INCLUDE
         }
@@ -673,6 +670,17 @@ allprojects {
     }
 }
 
+// A plugin on the test class path reads plugin-additional-permissions.yml from the jar or directory of its plugin class,
+// so the test plugin that uses a plugin subject runs from a jar that holds its classes and its file.
+def systemIndexTestPluginJar = tasks.register('systemIndexTestPluginJar', Jar) {
+    archiveBaseName = 'system-index-test-plugin'
+    destinationDirectory = layout.buildDirectory.dir('test-plugins')
+    from(sourceSets.integrationTest.output.classesDirs) {
+        include 'org/opensearch/security/systemindex/sampleplugin/**'
+    }
+    from('src/integrationTest/plugin-permissions')
+}
+
 //add new task that runs integration tests
 tasks.register("integrationTest", Test) {
     filter {
@@ -704,7 +712,8 @@ tasks.register("integrationTest", Test) {
     systemProperty "io.netty.transport.noNative", "true"
     jvmArgs += ["--add-opens", "java.base/java.nio=ALL-UNNAMED"]
     testClassesDirs = sourceSets.integrationTest.output.classesDirs
-    classpath = sourceSets.integrationTest.runtimeClasspath
+    // Before the source set output, so the test plugin classes load from the jar
+    classpath = files(systemIndexTestPluginJar) + sourceSets.integrationTest.runtimeClasspath
     //run the integrationTest task after the test task
     shouldRunAfter test
     jacoco {
