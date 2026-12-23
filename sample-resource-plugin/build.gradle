@@ -53,8 +53,7 @@ sourceSets {
         java {
             srcDir file('src/integrationTest/java')
             compileClasspath += sourceSets.main.output
-            // The plugin jar, not the source set output: plugin-additional-permissions.yml is read from the jar or
-            // directory of the plugin class, and the output keeps classes and resources in separate directories
+            // The jar, because the permissions file is read from the jar or directory of the plugin class
             runtimeClasspath += files(tasks.named('jar'))
         }
         resources {

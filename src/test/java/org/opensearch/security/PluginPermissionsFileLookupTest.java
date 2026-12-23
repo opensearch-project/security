@@ -13,17 +13,17 @@ package org.opensearch.security;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.CodeSource;
 import java.security.ProtectionDomain;
 import java.security.cert.Certificate;
-import java.util.jar.JarEntry;
-import java.util.jar.JarOutputStream;
+import java.util.Map;
 
 import org.junit.Rule;
 import org.junit.Test;
@@ -39,6 +39,7 @@ import static org.junit.Assert.assertNull;
 public class PluginPermissionsFileLookupTest {
 
     private static final String TEST_PLUGIN = TestPlugin.class.getName();
+    private static final String TEST_PLUGIN_PATH = TEST_PLUGIN.replace('.', '/') + ".class";
 
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
@@ -46,10 +47,9 @@ public class PluginPermissionsFileLookupTest {
     @Test
     public void ignoresTheFileOfAnExtendedPlugin() throws Exception {
         try (
-            URLClassLoader extended = new URLClassLoader(new URL[] { dirWithFile("extended", "extended").toUri().toURL() }, null);
-            URLClassLoader plugin = new URLClassLoader(new URL[] { pluginDir("plugin", null).toUri().toURL() }, extended)
+            URLClassLoader extended = loaderWithFile("extended");
+            URLClassLoader plugin = new URLClassLoader(new URL[] { pluginDir(false) }, extended)
         ) {
-            // Shows the parent's file is reachable, so only the lookup itself can return null
             assertNotNull(plugin.getResource(PLUGIN_PERMISSIONS_FILE));
             assertNull(findPluginPermissionsFile(plugin.loadClass(TEST_PLUGIN)));
         }
@@ -58,8 +58,8 @@ public class PluginPermissionsFileLookupTest {
     @Test
     public void findsThePluginsOwnFileWhenTheExtendedPluginHasOne() throws Exception {
         try (
-            URLClassLoader extended = new URLClassLoader(new URL[] { dirWithFile("extended", "extended").toUri().toURL() }, null);
-            URLClassLoader plugin = new URLClassLoader(new URL[] { pluginDir("plugin", "plugin").toUri().toURL() }, extended)
+            URLClassLoader extended = loaderWithFile("extended");
+            URLClassLoader plugin = new URLClassLoader(new URL[] { pluginDir(true) }, extended)
         ) {
             assertEquals(permissions("plugin"), read(findPluginPermissionsFile(plugin.loadClass(TEST_PLUGIN))));
         }
@@ -67,56 +67,56 @@ public class PluginPermissionsFileLookupTest {
 
     @Test
     public void ignoresTheFileOfAnotherPluginOnASharedClassPath() throws Exception {
-        try (URLClassLoader classPath = new URLClassLoader(new URL[] { dirWithFile("other", "other").toUri().toURL() }, null)) {
-            SharedClassPathLoader shared = new SharedClassPathLoader(pluginDir("plugin", null).toUri().toURL(), classPath);
-            // Shows the other plugin's file is reachable, so only the lookup itself can return null
-            assertNotNull(shared.getResource(PLUGIN_PERMISSIONS_FILE));
-            assertNull(findPluginPermissionsFile(shared.loadClass(TEST_PLUGIN)));
-        }
-    }
-
-    @Test
-    public void findsThePluginsOwnDirectoryFileOnASharedClassPath() throws Exception {
-        try (URLClassLoader classPath = new URLClassLoader(new URL[] { dirWithFile("other", "other").toUri().toURL() }, null)) {
-            SharedClassPathLoader shared = new SharedClassPathLoader(pluginDir("plugin", "plugin").toUri().toURL(), classPath);
-            assertEquals(permissions("other"), read(shared.getResource(PLUGIN_PERMISSIONS_FILE)));
-            assertEquals(permissions("plugin"), read(findPluginPermissionsFile(shared.loadClass(TEST_PLUGIN))));
-        }
-    }
-
-    @Test
-    public void findsThePluginsOwnJarFileOnASharedClassPath() throws Exception {
-        try (URLClassLoader classPath = new URLClassLoader(new URL[] { dirWithFile("other", "other").toUri().toURL() }, null)) {
-            SharedClassPathLoader shared = new SharedClassPathLoader(pluginJar("plugin").toUri().toURL(), classPath);
-            assertEquals(permissions("plugin"), read(findPluginPermissionsFile(shared.loadClass(TEST_PLUGIN))));
-        }
+        assertFindsNoFile(codeSource(pluginDir(false)));
     }
 
     @Test
     public void ignoresTheFileOfAnotherPluginWhenThePluginJarHasNone() throws Exception {
-        try (URLClassLoader classPath = new URLClassLoader(new URL[] { dirWithFile("other", "other").toUri().toURL() }, null)) {
-            SharedClassPathLoader shared = new SharedClassPathLoader(pluginJar(null).toUri().toURL(), classPath);
-            assertNotNull(shared.getResource(PLUGIN_PERMISSIONS_FILE));
-            assertNull(findPluginPermissionsFile(shared.loadClass(TEST_PLUGIN)));
-        }
+        assertFindsNoFile(codeSource(pluginJar(false)));
     }
 
     @Test
     public void findsNoFileWithoutACodeSource() throws Exception {
-        try (URLClassLoader classPath = new URLClassLoader(new URL[] { dirWithFile("other", "other").toUri().toURL() }, null)) {
-            SharedClassPathLoader shared = new SharedClassPathLoader((CodeSource) null, classPath);
-            assertNotNull(shared.getResource(PLUGIN_PERMISSIONS_FILE));
-            assertNull(findPluginPermissionsFile(shared.loadClass(TEST_PLUGIN)));
-        }
+        assertFindsNoFile(null);
     }
 
     @Test
     public void findsNoFileWithoutACodeSourceLocation() throws Exception {
-        try (URLClassLoader classPath = new URLClassLoader(new URL[] { dirWithFile("other", "other").toUri().toURL() }, null)) {
-            SharedClassPathLoader shared = new SharedClassPathLoader(new CodeSource(null, (Certificate[]) null), classPath);
-            assertNotNull(shared.getResource(PLUGIN_PERMISSIONS_FILE));
-            assertNull(findPluginPermissionsFile(shared.loadClass(TEST_PLUGIN)));
+        assertFindsNoFile(codeSource(null));
+    }
+
+    @Test
+    public void findsThePluginsOwnDirectoryFileOnASharedClassPath() throws Exception {
+        assertFindsOwnFile(pluginDir(true));
+    }
+
+    @Test
+    public void findsThePluginsOwnJarFileOnASharedClassPath() throws Exception {
+        assertFindsOwnFile(pluginJar(true));
+    }
+
+    private void assertFindsNoFile(CodeSource codeSource) throws Exception {
+        try (URLClassLoader classPath = loaderWithFile("other")) {
+            assertNull(findPluginPermissionsFile(sharedClassPathPlugin(codeSource, classPath)));
         }
+    }
+
+    private void assertFindsOwnFile(URL pluginLocation) throws Exception {
+        try (URLClassLoader classPath = loaderWithFile("other")) {
+            URL file = findPluginPermissionsFile(sharedClassPathPlugin(codeSource(pluginLocation), classPath));
+            assertEquals(permissions("plugin"), read(file));
+        }
+    }
+
+    private static Class<?> sharedClassPathPlugin(CodeSource codeSource, ClassLoader classPath) throws IOException, ClassNotFoundException {
+        SharedClassPathLoader shared = new SharedClassPathLoader(codeSource, classPath);
+        // Shows the other plugin's file is reachable, so only the lookup itself can skip it
+        assertEquals(permissions("other"), read(shared.getResource(PLUGIN_PERMISSIONS_FILE)));
+        return shared.loadClass(TEST_PLUGIN);
+    }
+
+    private static CodeSource codeSource(URL location) {
+        return new CodeSource(location, (Certificate[]) null);
     }
 
     private static String permissions(String name) {
@@ -130,42 +130,43 @@ public class PluginPermissionsFileLookupTest {
     }
 
     private static byte[] testPluginBytes() throws IOException {
-        try (InputStream in = TestPlugin.class.getResourceAsStream("/" + testPluginPath())) {
+        try (InputStream in = TestPlugin.class.getResourceAsStream("/" + TEST_PLUGIN_PATH)) {
             return in.readAllBytes();
         }
     }
 
-    private static String testPluginPath() {
-        return TEST_PLUGIN.replace('.', '/') + ".class";
-    }
-
-    private Path dirWithFile(String name, String permissionsName) throws IOException {
+    private Path dirWithFile(String name) throws IOException {
         Path dir = folder.newFolder(name).toPath();
-        Files.writeString(dir.resolve(PLUGIN_PERMISSIONS_FILE), permissions(permissionsName));
+        Files.writeString(dir.resolve(PLUGIN_PERMISSIONS_FILE), permissions(name));
         return dir;
     }
 
-    /** A directory that holds the plugin class and, if {@code permissionsName} is set, a permissions file. */
-    private Path pluginDir(String name, String permissionsName) throws IOException {
-        Path dir = permissionsName == null ? folder.newFolder(name).toPath() : dirWithFile(name, permissionsName);
-        Path classFile = dir.resolve(testPluginPath());
+    private URLClassLoader loaderWithFile(String name) throws IOException {
+        return new URLClassLoader(new URL[] { dirWithFile(name).toUri().toURL() }, null);
+    }
+
+    /** Writes the plugin class and, if {@code withFile} is set, the plugin's permissions file under {@code root}. */
+    private static void writePlugin(Path root, boolean withFile) throws IOException {
+        Path classFile = root.resolve(TEST_PLUGIN_PATH);
         Files.createDirectories(classFile.getParent());
         Files.write(classFile, testPluginBytes());
-        return dir;
+        if (withFile) {
+            Files.writeString(root.resolve(PLUGIN_PERMISSIONS_FILE), permissions("plugin"));
+        }
     }
 
-    /** A jar that holds the plugin class and, if {@code permissionsName} is set, a permissions file. */
-    private Path pluginJar(String permissionsName) throws IOException {
+    private URL pluginDir(boolean withFile) throws IOException {
+        Path dir = folder.newFolder().toPath();
+        writePlugin(dir, withFile);
+        return dir.toUri().toURL();
+    }
+
+    private URL pluginJar(boolean withFile) throws IOException {
         Path jar = folder.getRoot().toPath().resolve("plugin.jar");
-        try (OutputStream out = Files.newOutputStream(jar); JarOutputStream jarOut = new JarOutputStream(out)) {
-            if (permissionsName != null) {
-                jarOut.putNextEntry(new JarEntry(PLUGIN_PERMISSIONS_FILE));
-                jarOut.write(permissions(permissionsName).getBytes(StandardCharsets.UTF_8));
-            }
-            jarOut.putNextEntry(new JarEntry(testPluginPath()));
-            jarOut.write(testPluginBytes());
+        try (FileSystem jarFs = FileSystems.newFileSystem(jar, Map.of("create", "true"))) {
+            writePlugin(jarFs.getPath("/"), withFile);
         }
-        return jar;
+        return jar.toUri().toURL();
     }
 
     /** Stands in for a plugin class. */
@@ -173,16 +174,11 @@ public class PluginPermissionsFileLookupTest {
 
     /**
      * A class loader that is not a {@link URLClassLoader}, like the application class loader of a test cluster. It
-     * defines the plugin class with the given code source and finds resources on a class path
-     * that holds other plugins.
+     * defines the plugin class with the given code source and finds resources on a class path that holds other plugins.
      */
     private static class SharedClassPathLoader extends ClassLoader {
 
         private final CodeSource codeSource;
-
-        SharedClassPathLoader(URL pluginLocation, ClassLoader classPath) {
-            this(new CodeSource(pluginLocation, (Certificate[]) null), classPath);
-        }
 
         SharedClassPathLoader(CodeSource codeSource, ClassLoader classPath) {
             super(classPath);
@@ -190,21 +186,15 @@ public class PluginPermissionsFileLookupTest {
         }
 
         @Override
-        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        protected Class<?> findClass(String name) throws ClassNotFoundException {
             if (!TEST_PLUGIN.equals(name)) {
-                return super.loadClass(name, resolve);
+                throw new ClassNotFoundException(name);
             }
-            synchronized (getClassLoadingLock(name)) {
-                Class<?> loaded = findLoadedClass(name);
-                if (loaded != null) {
-                    return loaded;
-                }
-                try {
-                    byte[] bytes = testPluginBytes();
-                    return defineClass(name, bytes, 0, bytes.length, new ProtectionDomain(codeSource, null));
-                } catch (IOException e) {
-                    throw new ClassNotFoundException(name, e);
-                }
+            try {
+                byte[] bytes = testPluginBytes();
+                return defineClass(name, bytes, 0, bytes.length, new ProtectionDomain(codeSource, null));
+            } catch (IOException e) {
+                throw new ClassNotFoundException(name, e);
             }
         }
     }

@@ -2963,12 +2963,9 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
     /**
      * Finds the plugin's own {@code plugin-additional-permissions.yml}.
-     * {@code getResource} asks the parent loader first, and a plugin's parent includes the plugins it extends, so it
-     * can return the file of an extended plugin. A plugin loader is a {@link URLClassLoader}, whose
-     * {@code findResource} searches only the plugin's own jars. A plugin on a shared class path, as in a test
-     * cluster, has no class loader of its own, so the lookup searches only the jar or directory of the plugin class.
-     * Plugins that share one jar or directory, or one {@link URLClassLoader}, share its file; no test runner or node
-     * creates a shared {@link URLClassLoader}.
+     * A plugin loader on a node is a {@link URLClassLoader}, and its {@code findResource} searches only the plugin's
+     * own jars, not the plugins it extends. Any other loader, such as the shared class path of a test cluster, is
+     * searched only in the jar or directory of the plugin class.
      *
      * @param pluginClass the class of the plugin
      * @return the file, or null if the plugin has none
@@ -2987,6 +2984,18 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         }
     }
 
+    /** Reads the permissions of the plugin's own file, or empty permissions if it has none. */
+    private RoleV7 loadPluginPermissions(Class<?> pluginClass, String pluginPrincipal) throws IOException {
+        URL resource = findPluginPermissionsFile(pluginClass);
+        if (resource != null) {
+            return RoleV7.fromPluginPermissionsFile(resource);
+        }
+        log.info("plugin-additional-permissions.yml not found for plugin {}, using empty permissions", pluginPrincipal);
+        RoleV7 pluginPermissions = new RoleV7();
+        pluginPermissions.setCluster_permissions(new ArrayList<>());
+        return pluginPermissions;
+    }
+
     @Override
     public PluginSubject getPluginSubject(Plugin plugin) {
         PluginSubject subject = new SecurePluginSubject(threadPool, settings, plugin);
@@ -2994,17 +3003,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             String pluginPrincipal = subject.getPrincipal().getName();
             RoleV7 pluginPermissions;
             try {
-                URL resource = findPluginPermissionsFile(plugin.getClass());
-                if (resource == null) {
-                    log.info(
-                        "plugin-additional-permissions.yml not found in the code source of plugin {}, using empty permissions",
-                        pluginPrincipal
-                    );
-                    pluginPermissions = new RoleV7();
-                    pluginPermissions.setCluster_permissions(new ArrayList<>());
-                } else {
-                    pluginPermissions = RoleV7.fromPluginPermissionsFile(resource);
-                }
+                pluginPermissions = loadPluginPermissions(plugin.getClass(), pluginPrincipal);
             } catch (IOException e) {
                 throw new OpenSearchSecurityException(e.getMessage(), e);
             }
