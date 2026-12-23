@@ -37,10 +37,9 @@ import static org.opensearch.test.framework.TestSecurityConfig.User.USER_ADMIN;
 
 /**
  * Roles that a plugin injects while its plugin subject is the user on the thread decide the access of the request, as
- * they do on a thread with no user. The cluster allows user injection by REST header, so the tests can show that such a
- * header does not reach a plugin subject's request.
+ * they do on a thread with no user.
  * <p>
- * Each subclass starts one cluster with one privileges evaluation type.
+ * Each subclass starts one cluster with one privileges evaluation type, with or without user injection by REST header.
  */
 public abstract class InjectedRolesOverPluginSubjectTests {
 
@@ -84,9 +83,10 @@ public abstract class InjectedRolesOverPluginSubjectTests {
      * Returns a single node cluster with the test plugin installed and system index protection enabled.
      *
      * @param privilegesEvaluationType {@code legacy} or {@code v4}
+     * @param injectUserEnabled whether a REST request can inject a user by header
      * @return the cluster
      */
-    protected static LocalCluster newCluster(String privilegesEvaluationType) {
+    protected static LocalCluster newCluster(String privilegesEvaluationType, boolean injectUserEnabled) {
         return new LocalCluster.Builder().clusterManager(ClusterManager.SINGLENODE)
             .anonymousAuth(false)
             .authc(AUTHC_DOMAIN)
@@ -95,7 +95,7 @@ public abstract class InjectedRolesOverPluginSubjectTests {
             .rolesMapping(new RoleMapping(JOB_OWNER_ROLE.getName()).backendRoles(JOB_OWNER_BACKEND_ROLE))
             .privilegesEvaluationType(privilegesEvaluationType)
             .plugin(SystemIndexPlugin1.class)
-            .nodeSettings(Map.of(SECURITY_SYSTEM_INDICES_ENABLED_KEY, true, SECURITY_UNSUPPORTED_INJECT_USER_ENABLED, true))
+            .nodeSettings(Map.of(SECURITY_SYSTEM_INDICES_ENABLED_KEY, true, SECURITY_UNSUPPORTED_INJECT_USER_ENABLED, injectUserEnabled))
             .build();
     }
 
@@ -140,7 +140,7 @@ public abstract class InjectedRolesOverPluginSubjectTests {
     }
 
     @Test
-    public void injectedUserHeaderDoesNotReachPluginSubject() {
+    public void injectedUserHeaderIsDroppedByPluginSubject() {
         HttpResponse response = get(
             "search-on-system-index/" + JOB_OWNER_INDEX,
             new BasicHeader(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER, "job_owner|" + JOB_OWNER_BACKEND_ROLE)

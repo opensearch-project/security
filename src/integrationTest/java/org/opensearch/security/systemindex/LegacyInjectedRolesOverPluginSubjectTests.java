@@ -21,7 +21,7 @@ public class LegacyInjectedRolesOverPluginSubjectTests extends InjectedRolesOver
      * The cluster under test.
      */
     @ClassRule
-    public static final LocalCluster CLUSTER = newCluster("legacy");
+    public static final LocalCluster CLUSTER = newCluster("legacy", false);
 
     /**
      * Creates the tests for {@link #CLUSTER}.

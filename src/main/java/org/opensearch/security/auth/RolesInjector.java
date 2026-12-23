@@ -32,6 +32,7 @@ import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.security.auditlog.AuditLog;
+import org.opensearch.security.identity.SecurePluginSubject;
 import org.opensearch.security.privileges.RoleMapper;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
@@ -46,7 +47,7 @@ import org.opensearch.threadpool.ThreadPool;
  * User name identifies the simulated user and must not use a reserved prefix. Roles are opendistro-roles.
  */
 final public class RolesInjector {
-    private final Logger log = LogManager.getLogger(RolesInjector.class);
+    private static final Logger log = LogManager.getLogger(RolesInjector.class);
     private final AuditLog auditLog;
 
     public RolesInjector(AuditLog auditLog) {
@@ -54,7 +55,27 @@ final public class RolesInjector {
     }
 
     public Set<String> injectUserAndRoles(final ThreadPool threadPool) {
-        final String injectedUserAndRoles = threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES);
+        final ThreadContext threadContext = threadPool.getThreadContext();
+        final User user = parseInjectedUser(threadContext);
+        if (user == null) {
+            return null;
+        }
+        applyInjectedUser(threadContext, user);
+        if (threadContext.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER) == null) {
+            threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, user);
+        }
+        return user.getSecurityRoles();
+    }
+
+    /**
+     * Reads the user and roles injected into the thread context.
+     *
+     * @param threadContext the thread context of the request
+     * @return the injected user with its roles as security roles, or null if none are injected or the value is malformed
+     * @throws OpenSearchSecurityException if the injected user name has a reserved prefix
+     */
+    public static User parseInjectedUser(final ThreadContext threadContext) {
+        final String injectedUserAndRoles = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES);
         if (injectedUserAndRoles == null) {
             return null;
         }
@@ -86,26 +107,15 @@ final public class RolesInjector {
         }
         Set<String> roles = ImmutableSet.copyOf(strs[1].split(","));
 
-        Map<String, String> customAttributes = threadPool.getThreadContext()
-            .getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER_CUSTOM_ATTRIBUTES);
+        Map<String, String> customAttributes = threadContext.getTransient(
+            ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER_CUSTOM_ATTRIBUTES
+        );
 
-        User user = new User(strs[0]).withSecurityRoles(roles).withAttributes(customAttributes);
-
-        addUser(user, threadPool);
-        return roles;
-    }
-
-    private void addUser(final User user, final ThreadPool threadPool) {
-        final ThreadContext ctx = threadPool.getThreadContext();
-
-        applyInjectedUser(ctx, user);
-        if (ctx.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER) == null) {
-            ctx.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, user);
-        }
+        return new User(strs[0]).withSecurityRoles(roles).withAttributes(customAttributes);
     }
 
     /**
-     * Makes an injected user the user of the request if no user is set yet or if the user set is a plugin subject.
+     * Makes an injected user the user of the request if no user is set yet or if the user set is the plugin subject's.
      * A plugin can always run a block as the injected user after it stashes its context, so this gives the plugin no
      * access that it does not already have. Any other user that is already set stays the user of the request.
      * <p>
@@ -116,10 +126,10 @@ final public class RolesInjector {
      * @param injectedUser the user that the injected values describe
      * @return true if the injected user is now the user of the request
      */
-    public static boolean applyInjectedUser(final ThreadContext threadContext, final User injectedUser) {
+    static boolean applyInjectedUser(final ThreadContext threadContext, final User injectedUser) {
         final User current = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
         if (current != null) {
-            if (!current.isPluginUser()) {
+            if (!SecurePluginSubject.isPluginSubject(threadContext, current)) {
                 return false;
             }
             // A transient cannot be overwritten, so start from the current context without the plugin subject's user

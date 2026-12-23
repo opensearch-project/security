@@ -91,6 +91,7 @@ import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.CompatConfig;
 import org.opensearch.security.configuration.DlsFlsRequestValve;
 import org.opensearch.security.http.XFFResolver;
+import org.opensearch.security.identity.SecurePluginSubject;
 import org.opensearch.security.privileges.PrivilegesConfiguration;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.PrivilegesEvaluator;
@@ -199,8 +200,7 @@ public class SecurityFilter implements ActionFilter {
 
     private static boolean injectionCanReplacePluginUser(ThreadContext threadContext) {
         final User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
-        return user != null
-            && user.isPluginUser()
+        return SecurePluginSubject.isPluginSubject(threadContext, user)
             && (threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES) != null
                 || threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER) != null);
     }
@@ -229,11 +229,9 @@ public class SecurityFilter implements ActionFilter {
             }
             final Set<String> injectedRoles = rolesInjector.injectUserAndRoles(threadPool);
             User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
-            if (user == null || user.isPluginUser()) {
-                UserInjector.Result injectedUser = userInjector.getInjectedUser();
-                if (injectedUser != null && RolesInjector.applyInjectedUser(threadContext, injectedUser.getUser())) {
-                    user = injectedUser.getUser();
-                }
+            final User injectedUser = userInjector.applyInjectedUser();
+            if (injectedUser != null) {
+                user = injectedUser;
             }
             if (user != null && threadContext.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER) == null) {
                 threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, user);

@@ -21,7 +21,7 @@ public class V4InjectedRolesOverPluginSubjectTests extends InjectedRolesOverPlug
      * The cluster under test.
      */
     @ClassRule
-    public static final LocalCluster CLUSTER = newCluster("v4");
+    public static final LocalCluster CLUSTER = newCluster("v4", false);
 
     /**
      * Creates the tests for {@link #CLUSTER}.

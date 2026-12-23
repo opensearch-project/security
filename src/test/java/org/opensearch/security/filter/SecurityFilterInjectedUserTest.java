@@ -10,6 +10,7 @@ package org.opensearch.security.filter;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import com.google.common.collect.ImmutableSet;
@@ -95,6 +96,42 @@ public class SecurityFilterInjectedUserTest {
     }
 
     @Test
+    public void failureOfReplacedRequestRunsInCallerContext() {
+        putPluginUser();
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES, "job_owner|job_owner_role");
+
+        apply(Settings.EMPTY, Completion.FAILURE);
+
+        assertThat(usersInAction, contains("job_owner"));
+        assertThat(usersInListener, contains(PLUGIN_USER.getName()));
+        assertCallerContextUnchanged();
+    }
+
+    @Test
+    public void responseOnOtherThreadRunsInCallerContext() {
+        putPluginUser();
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES, "job_owner|job_owner_role");
+
+        apply(Settings.EMPTY, Completion.RESPONSE_ON_OTHER_THREAD);
+
+        assertThat(usersInAction, contains("job_owner"));
+        assertThat(usersInListener, contains(PLUGIN_USER.getName()));
+        assertCallerContextUnchanged();
+    }
+
+    @Test
+    public void injectedRolesKeepPluginNamedUserThatPluginSubjectDidNotSet() {
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User(PLUGIN_USER.getName()));
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT, PLUGIN_USER_INFO);
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES, "job_owner|job_owner_role");
+
+        apply(Settings.EMPTY);
+
+        assertThat(evaluatedUsers, contains(PLUGIN_USER.getName()));
+        assertThat(usersInAction, contains(PLUGIN_USER.getName()));
+    }
+
+    @Test
     public void injectedUserReplacesPluginUserWhenUserInjectionIsEnabled() {
         putPluginUser();
         threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER, "job_owner|backend_role");
@@ -155,6 +192,7 @@ public class SecurityFilterInjectedUserTest {
 
     private void putPluginUser() {
         threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, PLUGIN_USER);
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_PLUGIN_SUBJECT, PLUGIN_USER);
         threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT, PLUGIN_USER_INFO);
     }
 
@@ -164,8 +202,12 @@ public class SecurityFilterInjectedUserTest {
         assertThat(threadContext.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER), nullValue());
     }
 
-    @SuppressWarnings("unchecked")
     private void apply(Settings settings) {
+        apply(settings, Completion.RESPONSE);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void apply(Settings settings, Completion completion) {
         final PrivilegesEvaluator evaluator = mock(PrivilegesEvaluator.class);
         when(evaluator.createContext(any(), any(), any(), any(), any())).thenAnswer(invocation -> {
             User user = invocation.getArgument(0);
@@ -185,14 +227,16 @@ public class SecurityFilterInjectedUserTest {
         final ActionFilterChain<ActionRequest, ActionResponse> chain = (task, action, request, listener) -> {
             usersInAction.add(threadContext.<User>getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER).getName());
             userInfosInAction.add(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT));
-            listener.onResponse(mock(ActionResponse.class));
+            completion.complete(threadPool, listener);
         };
-        final ActionListener<ActionResponse> listener = ActionListener.wrap(
-            response -> usersInListener.add(threadContext.<User>getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER).getName()),
-            e -> {
-                throw new AssertionError(e);
-            }
-        );
+        final CountDownLatch answered = new CountDownLatch(1);
+        final ActionListener<ActionResponse> listener = ActionListener.wrap(response -> {
+            usersInListener.add(threadContext.<User>getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER).getName());
+            answered.countDown();
+        }, e -> {
+            usersInListener.add(threadContext.<User>getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER).getName());
+            answered.countDown();
+        });
 
         new SecurityFilter(
             settings,
@@ -206,5 +250,38 @@ public class SecurityFilterInjectedUserTest {
             mock(XFFResolver.class),
             mock(ResourceAccessEvaluator.class)
         ).apply(null, ACTION, mock(ActionRequest.class), ActionRequestMetadata.empty(), listener, chain);
+        try {
+            assertThat(answered.await(10, TimeUnit.SECONDS), equalTo(true));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * How the action answers the listener.
+     */
+    private enum Completion {
+        RESPONSE {
+            @Override
+            void complete(ThreadPool threadPool, ActionListener<ActionResponse> listener) {
+                listener.onResponse(mock(ActionResponse.class));
+            }
+        },
+        FAILURE {
+            @Override
+            void complete(ThreadPool threadPool, ActionListener<ActionResponse> listener) {
+                listener.onFailure(new IllegalStateException("action failed"));
+            }
+        },
+        RESPONSE_ON_OTHER_THREAD {
+            @Override
+            void complete(ThreadPool threadPool, ActionListener<ActionResponse> listener) {
+                // The generic pool keeps the action's context for the task, as an action that forks does
+                threadPool.generic().execute(() -> listener.onResponse(mock(ActionResponse.class)));
+            }
+        };
+
+        abstract void complete(ThreadPool threadPool, ActionListener<ActionResponse> listener);
     }
 }

@@ -57,6 +57,7 @@ import org.opensearch.core.transport.TransportResponse;
 import org.opensearch.security.OpenSearchSecurityPlugin;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auth.BackendRegistry;
+import org.opensearch.security.auth.UserInjector;
 import org.opensearch.security.configuration.ClusterInfoHolder;
 import org.opensearch.security.privileges.dlsfls.DlsFlsLegacyHeaders;
 import org.opensearch.security.ssl.SslExceptionHandler;
@@ -90,6 +91,8 @@ public class SecurityInterceptor {
     private final UserFactory userFactory;
     private final RemoteClusterIdentityPolicy remoteClusterIdentityPolicy;
 
+    private final UserInjector userInjector;
+
     public SecurityInterceptor(
         final Settings settings,
         final ThreadPool threadPool,
@@ -116,6 +119,7 @@ public class SecurityInterceptor {
         this.actionTraceEnabled = actionTraceSupplier;
         this.userFactory = userFactory;
         this.remoteClusterIdentityPolicy = remoteClusterIdentityPolicy;
+        this.userInjector = new UserInjector(settings, threadPool, auditLog, null);
     }
 
     @VisibleForTesting
@@ -149,7 +153,7 @@ public class SecurityInterceptor {
         DiscoveryNode localNode
     ) {
         final Map<String, String> origHeaders0 = getThreadContext().getHeaders();
-        final TransportIdentityContext identityContext = TransportIdentityContext.capture(getThreadContext());
+        final TransportIdentityContext identityContext = TransportIdentityContext.capture(getThreadContext(), userInjector);
         final String injectedRolesValidationString = getThreadContext().getTransient(
             ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES_VALIDATION
         );
