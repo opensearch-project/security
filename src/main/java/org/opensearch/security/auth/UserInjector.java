@@ -152,7 +152,8 @@ public class UserInjector {
 
     /**
      * Makes the injected user the user of a transport request if no user is set yet or if the user set is the plugin
-     * subject's, as {@link RolesInjector#injectUserAndRoles} does for injected roles.
+     * subject's, as {@link RolesInjector#injectUserAndRoles} does for injected roles. The caller must restore the context
+     * that it stored before, as {@code SecurityFilter.apply} does.
      *
      * @return the injected user that is now the user of the request, or null if none was applied
      */

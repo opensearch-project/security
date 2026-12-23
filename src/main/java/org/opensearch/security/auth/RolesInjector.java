@@ -54,6 +54,13 @@ final public class RolesInjector {
         this.auditLog = auditLog;
     }
 
+    /**
+     * Makes the injected user and roles the user of the request, by the rule of {@link #applyInjectedUser}. The caller
+     * must restore the context that it stored before, as {@code SecurityFilter.apply} does.
+     *
+     * @param threadPool the thread pool whose context holds the injected values
+     * @return the injected roles, or null if none are injected or the value is malformed
+     */
     public Set<String> injectUserAndRoles(final ThreadPool threadPool) {
         final ThreadContext threadContext = threadPool.getThreadContext();
         final User user = parseInjectedUser(threadContext);

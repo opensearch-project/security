@@ -139,6 +139,10 @@ public abstract class InjectedRolesOverPluginSubjectTests {
         assertThat(jobOwnerIndex.getBody(), jobOwnerIndex.getStatusCode(), equalTo(RestStatus.FORBIDDEN.getStatus()));
     }
 
+    /**
+     * The header can inject a user only on the clusters that enable user injection by REST header, so only those legs
+     * show that the plugin subject drops it. On the other legs the header has no effect at all.
+     */
     @Test
     public void injectedUserHeaderIsDroppedByPluginSubject() {
         HttpResponse response = get(

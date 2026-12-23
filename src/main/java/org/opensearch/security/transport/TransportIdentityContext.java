@@ -72,12 +72,11 @@ final class TransportIdentityContext {
         User pluginSubject = null;
         if (SecurePluginSubject.isPluginSubject(threadContext, user)) {
             pluginSubject = user;
-            if (StringUtils.isNotEmpty(injectedRoles)) {
-                // The receiver applies valid injected roles to a request with no user. Malformed ones keep the plugin user.
-                if (RolesInjector.parseInjectedUser(threadContext) != null) {
-                    user = null;
-                    pluginSubject = null;
-                }
+            // The receiver applies valid injected roles to a request with no user. Otherwise an injected user applies, as
+            // in the action filter, and with neither the plugin user stays.
+            if (StringUtils.isNotEmpty(injectedRoles) && RolesInjector.parseInjectedUser(threadContext) != null) {
+                user = null;
+                pluginSubject = null;
             } else if (userInjector != null) {
                 final UserInjector.Result injected = userInjector.getInjectedUser();
                 if (injected != null) {

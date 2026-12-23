@@ -30,6 +30,7 @@ import org.opensearch.cluster.ClusterName;
 import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.transport.TransportResponse;
 import org.opensearch.extensions.ExtensionsManager;
@@ -350,6 +351,54 @@ public class SecurityInterceptorTests {
         completableRequestDecorate(sender, connection1, action, request, options, handler, localNode);
         // this is also a local request
         completableRequestDecorate(sender, connection2, action, request, options, handler, otherNode);
+    }
+
+    @Test
+    public void testInjectedUserOverPluginSubjectReachesRemoteNode() {
+        Settings injectUserSettings = Settings.builder()
+            .put(settings)
+            .put(ConfigConstants.SECURITY_UNSUPPORTED_INJECT_USER_ENABLED, true)
+            .build();
+        SecurityInterceptor interceptor = new SecurityInterceptor(
+            injectUserSettings,
+            threadPool,
+            backendRegistry,
+            auditLog,
+            principalExtractor,
+            requestEvalProvider,
+            clusterService,
+            sslExceptionHandler,
+            clusterInfoHolder,
+            sslConfig,
+            () -> true,
+            new UserFactory.Simple(),
+            new RemoteClusterIdentityPolicy(false)
+        );
+        AtomicReference<String> sentUser = new AtomicReference<>();
+        AsyncSender capturingSender = new AsyncSender() {
+            @Override
+            public <T extends TransportResponse> void sendRequest(
+                Connection connection,
+                String action,
+                TransportRequest request,
+                TransportRequestOptions options,
+                TransportResponseHandler<T> handler
+            ) {
+                String header = threadPool.getThreadContext().getHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER);
+                sentUser.set(((User) Base64Helper.deserializeObject(header)).getName());
+            }
+        };
+        User pluginUser = new User("plugin:org.opensearch.security.test.JobPlugin");
+        ThreadContext threadContext = threadPool.getThreadContext();
+        try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+            threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, pluginUser);
+            threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_PLUGIN_SUBJECT, pluginUser);
+            threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER, "job_owner|backend_role");
+
+            interceptor.sendRequestDecorate(capturingSender, connection3, action, request, options, handler, localNode);
+        }
+
+        assertThat(sentUser.get(), is("job_owner"));
     }
 
     @Test

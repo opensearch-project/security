@@ -132,6 +132,27 @@ public class TransportIdentityContextPluginSubjectTests {
         assertThat(receiverContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER), equalTo(pluginUser));
     }
 
+    @Test
+    public void malformedInjectedRolesLetInjectedUserReachOtherNode() {
+        putPluginSubject();
+        senderContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES, "job_owner");
+        senderContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER, "job_owner|backend_role");
+
+        ThreadContext receiverContext = sendToOtherNode(TransportIdentityContext.capture(senderContext, userInjector(true)));
+
+        User user = receiverContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+        assertThat(user.getName(), equalTo("job_owner"));
+        assertThat(receiverContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES), is(nullValue()));
+    }
+
+    @Test
+    public void reservedInjectedUserNameFailsTheRequest() {
+        putPluginSubject();
+        senderContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER, "plugin:other|backend_role");
+
+        assertThrows(OpenSearchSecurityException.class, () -> TransportIdentityContext.capture(senderContext, userInjector(true)));
+    }
+
     private void putPluginSubject() {
         senderContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, pluginUser);
         senderContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_PLUGIN_SUBJECT, pluginUser);
