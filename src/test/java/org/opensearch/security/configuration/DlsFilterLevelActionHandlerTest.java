@@ -1416,7 +1416,10 @@ public class DlsFilterLevelActionHandlerTest {
                 assertCallerContext.run();
             }, error -> {
                 if (suggest) {
-                    assertThat(error.getMessage(), is("Suggestions are not supported for hybrid queries with filter-level DLS"));
+                    assertThat(
+                        error.getMessage(),
+                        is("Suggestions are not supported when document-level security is applied at filter level")
+                    );
                 } else {
                     assertThat(fail, is(true));
                     assertThat(error, sameInstance(failure));

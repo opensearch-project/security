@@ -11,7 +11,6 @@
 
 package org.opensearch.security.configuration;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -20,7 +19,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
@@ -48,6 +46,7 @@ import org.opensearch.common.document.DocumentField;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.util.concurrent.ThreadContext.StoredContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexService;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.index.mapper.MapperService;
@@ -70,7 +69,6 @@ import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
 import org.opensearch.security.queries.QueryBuilderTraverser;
 import org.opensearch.security.support.ConfigConstants;
-import org.opensearch.security.support.ReflectiveAttributeAccessors;
 import org.opensearch.security.util.ParentChildrenQueryDetector;
 import org.opensearch.transport.client.Client;
 
@@ -92,11 +90,6 @@ public class DlsFilterLevelActionHandler {
             this.completionHeader = completionHeader;
         }
     }
-
-    private static final Function<SearchRequest, String> LOCAL_CLUSTER_ALIAS_GETTER = ReflectiveAttributeAccessors.protectedObjectAttr(
-        "localClusterAlias",
-        String.class
-    );
 
     public static boolean handle(
         PrivilegesEvaluationContext context,
@@ -137,6 +130,18 @@ public class DlsFilterLevelActionHandler {
             return true;
         }
 
+        if (queryHandling != QueryHandling.HYBRID_WITH_READER_DLS
+            && request instanceof SearchRequest searchRequest
+            && SuggestionUtils.containsSuggestion(searchRequest)) {
+            listener.onFailure(
+                new OpenSearchSecurityException(
+                    "Suggestions are not supported when document-level security is applied at filter level",
+                    RestStatus.FORBIDDEN
+                )
+            );
+            return false;
+        }
+
         return new DlsFilterLevelActionHandler(
             context,
             dlsRestrictionMap,
@@ -160,8 +165,6 @@ public class DlsFilterLevelActionHandler {
     private final IndicesService indicesService;
     private final ThreadContext threadContext;
     private final QueryHandling queryHandling;
-    private BoolQueryBuilder filterLevelQueryBuilder;
-    private DocumentAllowList documentAllowlist;
 
     DlsFilterLevelActionHandler(
         PrivilegesEvaluationContext context,
@@ -198,8 +201,10 @@ public class DlsFilterLevelActionHandler {
 
             threadContext.putHeader(queryHandling.completionHeader, "true");
 
+            final DlsFilter filter;
             try {
-                if (!modifyQuery()) {
+                filter = buildDlsFilter(null);
+                if (filter == null) {
                     return true;
                 }
 
@@ -218,16 +223,12 @@ public class DlsFilterLevelActionHandler {
                 return false;
             }
 
-            if (filterLevelQueryBuilder == null) {
-                return true;
-            }
-
             if (request instanceof SearchRequest) {
-                return handle((SearchRequest) request);
+                return handle((SearchRequest) request, filter);
             } else if (request instanceof GetRequest) {
-                return handle((GetRequest) request);
+                return handle((GetRequest) request, filter);
             } else if (request instanceof MultiGetRequest) {
-                return handle((MultiGetRequest) request);
+                return handle((MultiGetRequest) request, filter);
             } else if (request instanceof ClusterSearchShardsRequest) {
                 return handle((ClusterSearchShardsRequest) request);
             } else {
@@ -242,23 +243,19 @@ public class DlsFilterLevelActionHandler {
         }
     }
 
-    private boolean handle(SearchRequest searchRequest) {
-        if (queryHandling == QueryHandling.HYBRID_FILTER_LEVEL
-            && searchRequest.source() != null
-            && searchRequest.source().suggest() != null) {
-            listener.onFailure(new OpenSearchSecurityException("Suggestions are not supported for hybrid queries with filter-level DLS"));
-            return false;
-        }
+    private boolean handle(SearchRequest searchRequest, DlsFilter filter) {
+        // Core resolves terms lookups when it rewrites the search. Pass the grant through the search's
+        // context so the lookup requests issued during that rewrite can use it.
+        filter.lookupDocuments().applyTo(threadContext);
 
-        if (documentAllowlist != null) {
-            documentAllowlist.applyTo(threadContext);
-        }
-
-        String localClusterAlias = LOCAL_CLUSTER_ALIAS_GETTER.apply(searchRequest);
+        String localClusterAlias = searchRequest.getLocalClusterAlias();
 
         if (localClusterAlias != null) {
             try {
-                modifyQuery(localClusterAlias);
+                DlsFilter scopedFilter = buildDlsFilter(localClusterAlias);
+                if (scopedFilter != null) {
+                    filter = scopedFilter;
+                }
             } catch (Exception e) {
                 log.error("Unable to handle filter level DLS", e);
                 listener.onFailure(new OpenSearchSecurityException("Unable to handle filter level DLS", e));
@@ -275,7 +272,7 @@ public class DlsFilterLevelActionHandler {
             }
         }
 
-        if (!tryApplyFilterLevelDls(searchSource, filterLevelQueryBuilder, queryHandling.injectIntoHybrid, listener)) {
+        if (!tryApplyFilterLevelDls(searchSource, filter.query(), queryHandling.injectIntoHybrid, listener)) {
             return false;
         }
 
@@ -612,15 +609,11 @@ public class DlsFilterLevelActionHandler {
         }
     }
 
-    private boolean handle(GetRequest getRequest) {
-        if (documentAllowlist != null) {
-            documentAllowlist.applyTo(threadContext);
-        }
+    private boolean handle(GetRequest getRequest, DlsFilter filter) {
+        filter.lookupDocuments().applyTo(threadContext);
 
         SearchRequest searchRequest = new SearchRequest(getRequest.indices());
-        BoolQueryBuilder query = QueryBuilders.boolQuery()
-            .must(QueryBuilders.idsQuery().addIds(getRequest.id()))
-            .must(filterLevelQueryBuilder);
+        BoolQueryBuilder query = QueryBuilders.boolQuery().must(QueryBuilders.idsQuery().addIds(getRequest.id())).must(filter.query());
         searchRequest.source(SearchSourceBuilder.searchSource().query(query));
 
         nodeClient.search(searchRequest, new ActionListener<SearchResponse>() {
@@ -670,10 +663,8 @@ public class DlsFilterLevelActionHandler {
 
     }
 
-    private boolean handle(MultiGetRequest multiGetRequest) {
-        if (documentAllowlist != null) {
-            documentAllowlist.applyTo(threadContext);
-        }
+    private boolean handle(MultiGetRequest multiGetRequest, DlsFilter filter) {
+        filter.lookupDocuments().applyTo(threadContext);
 
         Map<String, Set<String>> idsGroupedByIndex = multiGetRequest.getItems()
             .stream()
@@ -687,7 +678,7 @@ public class DlsFilterLevelActionHandler {
             Set<String> ids = idsGroupedByIndex.get(indices.iterator().next());
             query = QueryBuilders.boolQuery()
                 .must(QueryBuilders.idsQuery().addIds(ids.toArray(new String[ids.size()])))
-                .must(filterLevelQueryBuilder);
+                .must(filter.query());
         } else {
             BoolQueryBuilder mgetQuery = QueryBuilders.boolQuery().minimumShouldMatch(1);
 
@@ -699,7 +690,7 @@ public class DlsFilterLevelActionHandler {
                 mgetQuery.should(indexQuery);
             }
 
-            query = QueryBuilders.boolQuery().must(mgetQuery).must(filterLevelQueryBuilder);
+            query = QueryBuilders.boolQuery().must(mgetQuery).must(filter.query());
         }
 
         searchRequest.source(SearchSourceBuilder.searchSource().query(query));
@@ -808,11 +799,7 @@ public class DlsFilterLevelActionHandler {
         );
     }
 
-    private boolean modifyQuery() throws IOException {
-        return modifyQuery(null);
-    }
-
-    private boolean modifyQuery(String localClusterAlias) throws IOException {
+    private DlsFilter buildDlsFilter(String localClusterAlias) {
         Map<String, DlsRestriction> filterLevelQueries = dlsRestrictionMap.getIndexMap();
 
         BoolQueryBuilder dlsQueryBuilder = QueryBuilders.boolQuery().minimumShouldMatch(1);
@@ -876,14 +863,9 @@ public class DlsFilterLevelActionHandler {
 
         }
 
-        if (queryCount == 0) {
-            // Return false to indicate that no query manipulation is necessary
-            return false;
-        } else {
-            this.filterLevelQueryBuilder = dlsQueryBuilder;
-            this.documentAllowlist = documentAllowlist;
-            return true;
-        }
+        return queryCount == 0 ? null : new DlsFilter(dlsQueryBuilder, documentAllowlist);
     }
 
+    private record DlsFilter(BoolQueryBuilder query, DocumentAllowList lookupDocuments) {
+    }
 }

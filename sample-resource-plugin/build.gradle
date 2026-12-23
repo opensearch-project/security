@@ -91,7 +91,7 @@ configurations {
             force libs.jspecify
 
             force "com.google.guava:failureaccess:1.0.3"
-            force "io.projectreactor:reactor-core:3.8.8"
+            force "io.projectreactor:reactor-core:3.9.0"
 
             // Netty version alignment with OpenSearch core
             force "io.netty:netty-buffer:${versions.netty}"
@@ -127,7 +127,6 @@ dependencies {
     // Integration test dependencies
     integrationTestImplementation rootProject.sourceSets.integrationTest.output
     integrationTestImplementation rootProject.sourceSets.main.output
-    integrationTestImplementation "org.opensearch.client:opensearch-rest-high-level-client:${rootProject.ext.opensearch_version}"
     integrationTestImplementation 'org.ldaptive:ldaptive:1.2.3'
     integrationTestImplementation('com.carrotsearch.randomizedtesting:randomizedtesting-runner:2.9.2') {
         exclude(group: 'junit', module: 'junit')
