@@ -2967,6 +2967,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
      * can return the file of an extended plugin. A plugin loader is a {@link URLClassLoader}, whose
      * {@code findResource} searches only the plugin's own jars. A plugin on a shared class path, as in a test
      * cluster, has no class loader of its own, so the lookup searches only the jar or directory of the plugin class.
+     * Plugins that share one jar or directory, or one {@link URLClassLoader}, share its file; no test runner or node
+     * creates a shared {@link URLClassLoader}.
      *
      * @param pluginClass the class of the plugin
      * @return the file, or null if the plugin has none
@@ -2995,7 +2997,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 URL resource = findPluginPermissionsFile(plugin.getClass());
                 if (resource == null) {
                     log.info(
-                        "plugin-additional-permissions.yml not found on classpath for plugin {}, using empty permissions",
+                        "plugin-additional-permissions.yml not found in the code source of plugin {}, using empty permissions",
                         pluginPrincipal
                     );
                     pluginPermissions = new RoleV7();

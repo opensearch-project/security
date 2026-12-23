@@ -92,6 +92,33 @@ public class PluginPermissionsFileLookupTest {
         }
     }
 
+    @Test
+    public void ignoresTheFileOfAnotherPluginWhenThePluginJarHasNone() throws Exception {
+        try (URLClassLoader classPath = new URLClassLoader(new URL[] { dirWithFile("other", "other").toUri().toURL() }, null)) {
+            SharedClassPathLoader shared = new SharedClassPathLoader(pluginJar(null).toUri().toURL(), classPath);
+            assertNotNull(shared.getResource(PLUGIN_PERMISSIONS_FILE));
+            assertNull(findPluginPermissionsFile(shared.loadClass(TEST_PLUGIN)));
+        }
+    }
+
+    @Test
+    public void findsNoFileWithoutACodeSource() throws Exception {
+        try (URLClassLoader classPath = new URLClassLoader(new URL[] { dirWithFile("other", "other").toUri().toURL() }, null)) {
+            SharedClassPathLoader shared = new SharedClassPathLoader((CodeSource) null, classPath);
+            assertNotNull(shared.getResource(PLUGIN_PERMISSIONS_FILE));
+            assertNull(findPluginPermissionsFile(shared.loadClass(TEST_PLUGIN)));
+        }
+    }
+
+    @Test
+    public void findsNoFileWithoutACodeSourceLocation() throws Exception {
+        try (URLClassLoader classPath = new URLClassLoader(new URL[] { dirWithFile("other", "other").toUri().toURL() }, null)) {
+            SharedClassPathLoader shared = new SharedClassPathLoader(new CodeSource(null, (Certificate[]) null), classPath);
+            assertNotNull(shared.getResource(PLUGIN_PERMISSIONS_FILE));
+            assertNull(findPluginPermissionsFile(shared.loadClass(TEST_PLUGIN)));
+        }
+    }
+
     private static String permissions(String name) {
         return "cluster_permissions: [\"" + name + "\"]\n";
     }
@@ -127,12 +154,14 @@ public class PluginPermissionsFileLookupTest {
         return dir;
     }
 
-    /** A jar that holds the plugin class and a permissions file. */
+    /** A jar that holds the plugin class and, if {@code permissionsName} is set, a permissions file. */
     private Path pluginJar(String permissionsName) throws IOException {
         Path jar = folder.getRoot().toPath().resolve("plugin.jar");
         try (OutputStream out = Files.newOutputStream(jar); JarOutputStream jarOut = new JarOutputStream(out)) {
-            jarOut.putNextEntry(new JarEntry(PLUGIN_PERMISSIONS_FILE));
-            jarOut.write(permissions(permissionsName).getBytes(StandardCharsets.UTF_8));
+            if (permissionsName != null) {
+                jarOut.putNextEntry(new JarEntry(PLUGIN_PERMISSIONS_FILE));
+                jarOut.write(permissions(permissionsName).getBytes(StandardCharsets.UTF_8));
+            }
             jarOut.putNextEntry(new JarEntry(testPluginPath()));
             jarOut.write(testPluginBytes());
         }
@@ -144,16 +173,20 @@ public class PluginPermissionsFileLookupTest {
 
     /**
      * A class loader that is not a {@link URLClassLoader}, like the application class loader of a test cluster. It
-     * defines the plugin class with {@code pluginLocation} as its code source and finds resources on a class path
+     * defines the plugin class with the given code source and finds resources on a class path
      * that holds other plugins.
      */
     private static class SharedClassPathLoader extends ClassLoader {
 
-        private final URL pluginLocation;
+        private final CodeSource codeSource;
 
         SharedClassPathLoader(URL pluginLocation, ClassLoader classPath) {
+            this(new CodeSource(pluginLocation, (Certificate[]) null), classPath);
+        }
+
+        SharedClassPathLoader(CodeSource codeSource, ClassLoader classPath) {
             super(classPath);
-            this.pluginLocation = pluginLocation;
+            this.codeSource = codeSource;
         }
 
         @Override
@@ -168,13 +201,7 @@ public class PluginPermissionsFileLookupTest {
                 }
                 try {
                     byte[] bytes = testPluginBytes();
-                    return defineClass(
-                        name,
-                        bytes,
-                        0,
-                        bytes.length,
-                        new ProtectionDomain(new CodeSource(pluginLocation, (Certificate[]) null), null)
-                    );
+                    return defineClass(name, bytes, 0, bytes.length, new ProtectionDomain(codeSource, null));
                 } catch (IOException e) {
                     throw new ClassNotFoundException(name, e);
                 }
