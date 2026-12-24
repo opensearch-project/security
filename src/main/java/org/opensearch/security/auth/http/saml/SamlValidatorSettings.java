@@ -19,6 +19,7 @@ import java.util.TreeSet;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import org.opensearch.common.Nullable;
 import org.opensearch.common.settings.Settings;
 
 import org.opensaml.saml.saml2.core.NameID;
@@ -31,10 +32,24 @@ import org.opensaml.saml.saml2.core.NameID;
  * {@code security.reject_unsolicited_responses_with_inresponseto} the defaults are the values this plugin always passed.
  * Other keys have no effect any more and are reported at startup.
  */
-record SamlValidatorSettings(boolean strict, boolean wantXmlValidation, boolean wantAssertionsSigned, boolean wantMessagesSigned,
-    boolean wantAssertionsEncrypted, boolean wantNameId, boolean wantNameIdEncrypted, boolean rejectUnsolicitedResponsesWithInResponseTo,
-    boolean allowDuplicatedAttributeName, boolean rejectDeprecatedAlgorithm, boolean trimNameIds, boolean trimAttributeValues,
-    String spNameIdFormat, List<String> requestedAuthnContext, String requestedAuthnContextComparison, String uniqueIdPrefix) {
+record SamlValidatorSettings( //
+    boolean strict, //
+    boolean wantXmlValidation, //
+    boolean wantAssertionsSigned, //
+    boolean wantMessagesSigned, //
+    boolean wantAssertionsEncrypted, //
+    boolean wantNameId, //
+    boolean wantNameIdEncrypted, //
+    boolean rejectUnsolicitedResponsesWithInResponseTo, //
+    boolean allowDuplicatedAttributeName, //
+    boolean rejectDeprecatedAlgorithm, //
+    boolean trimNameIds, //
+    boolean trimAttributeValues, //
+    String spNameIdFormat, //
+    List<String> requestedAuthnContext, //
+    String requestedAuthnContextComparison, //
+    @Nullable String uniqueIdPrefix //
+) {
 
     private static final Logger log = LogManager.getLogger(SamlValidatorSettings.class);
 

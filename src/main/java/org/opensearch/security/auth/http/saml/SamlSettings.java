@@ -15,6 +15,8 @@ import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import java.util.List;
 
+import org.opensearch.common.Nullable;
+
 /**
  * The settings of one SAML auth domain, combined from the IdP metadata and the plugin settings.
  *
@@ -27,9 +29,16 @@ import java.util.List;
  * @param spPrivateKey the key that signs requests and decrypts assertions, or null if none is configured
  * @param validator the settings from the {@code validator} section
  */
-record SamlSettings(String idpEntityId, String idpSingleSignOnServiceUrl, String idpSingleLogoutServiceUrl, List<
-    X509Certificate> idpSigningCertificates, String spEntityId, String assertionConsumerServiceUrl, PrivateKey spPrivateKey,
-    SamlValidatorSettings validator) {
+record SamlSettings( //
+    String idpEntityId, //
+    String idpSingleSignOnServiceUrl, //
+    @Nullable String idpSingleLogoutServiceUrl, //
+    List<X509Certificate> idpSigningCertificates, //
+    String spEntityId, //
+    String assertionConsumerServiceUrl, //
+    @Nullable PrivateKey spPrivateKey, //
+    SamlValidatorSettings validator //
+) {
 
     SamlSettings {
         idpSigningCertificates = List.copyOf(idpSigningCertificates);

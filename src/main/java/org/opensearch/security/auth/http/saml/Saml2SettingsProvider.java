@@ -21,6 +21,7 @@ import java.util.List;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import org.opensearch.common.Nullable;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.security.auth.http.jwt.keybyoidc.AuthenticatorUnavailableException;
 import org.opensearch.security.support.PemKeyReader;
@@ -183,6 +184,7 @@ public class Saml2SettingsProvider {
     /**
      * @return the location of the endpoint, or null if the IdP has none for this binding
      */
+    @Nullable
     private String findSingleLogoutServiceUrl(IDPSSODescriptor idpSsoDescriptor, String binding) {
         for (SingleLogoutService singleLogoutService : idpSsoDescriptor.getSingleLogoutServices()) {
             String location = singleLogoutService.getLocation();
