@@ -262,6 +262,7 @@ public class InternalUsersApiAction extends AbstractApiAction {
             public ValidationResult<SecurityConfiguration> onConfigChange(SecurityConfiguration securityConfiguration) throws IOException {
                 // this method will be called only for PATCH
                 return EndpointValidator.super.onConfigChange(securityConfiguration).map(this::validateUserName)
+                    .map(this::applyServiceAccountRules)
                     .map(this::generateHashForPassword)
                     .map(InternalUsersApiAction.this::validateAndUpdatePassword)
                     .map(InternalUsersApiAction.this::validateSecurityRoles);
@@ -271,6 +272,19 @@ public class InternalUsersApiAction extends AbstractApiAction {
                 return UserService.restrictedFromUsername(securityConfiguration.entityName())
                     .<ValidationResult<SecurityConfiguration>>map(m -> ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(m)))
                     .orElseGet(() -> ValidationResult.success(securityConfiguration));
+            }
+
+            private ValidationResult<SecurityConfiguration> applyServiceAccountRules(final SecurityConfiguration securityConfiguration) {
+                try {
+                    userService.applyServiceAccountRulesToPatch(
+                        (ObjectNode) securityConfiguration.requestContent(),
+                        securityConfiguration.entityName(),
+                        securityConfiguration.configuration()
+                    );
+                    return ValidationResult.success(securityConfiguration);
+                } catch (UserServiceException ex) {
+                    return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(ex.getMessage()));
+                }
             }
 
             private ValidationResult<SecurityConfiguration> generateHashForPassword(final SecurityConfiguration securityConfiguration) {

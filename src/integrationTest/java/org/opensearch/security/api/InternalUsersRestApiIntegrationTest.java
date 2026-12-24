@@ -53,12 +53,23 @@ import static org.opensearch.test.framework.matcher.RestMatchers.isCreated;
 import static org.opensearch.test.framework.matcher.RestMatchers.isForbidden;
 import static org.opensearch.test.framework.matcher.RestMatchers.isNotFound;
 import static org.opensearch.test.framework.matcher.RestMatchers.isOk;
+import static org.opensearch.test.framework.matcher.RestMatchers.isUnauthorized;
 
 public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApiIntegrationTest {
 
     final static String REST_API_ADMIN_INTERNAL_USERS_ONLY = "rest_api_admin_iternal_users_only";
 
     private final static String SERVICE_ACCOUNT_USER = "service_account_user";
+
+    private final static String SERVICE_ACCOUNT_PASSWORD_MESSAGE =
+        "A password cannot be provided for a service account. Failed to register service account: ";
+
+    private final static String SERVICE_ACCOUNT_HASH_MESSAGE =
+        "A password hash cannot be provided for service account. Failed to register service account: ";
+
+    private final static ToXContentObject SERVICE_ATTRIBUTES = (builder, params) -> builder.startObject()
+        .field("service", "true")
+        .endObject();
 
     private final static String HIDDEN_ROLE = "hidden-role";
 
@@ -970,6 +981,168 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                 ),
                 isBadRequest()
             );
+        }
+    }
+
+    @Test
+    public void patchCannotSetPasswordOrHashOfServiceAccount() throws Exception {
+        final var serviceUserName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(serviceUserName), serviceUser(true)), isCreated());
+            assertThat(
+                client.patch(apiPath(serviceUserName), patch(addOp("password", password))),
+                isBadRequest().withAttribute("/message", SERVICE_ACCOUNT_PASSWORD_MESSAGE + serviceUserName)
+            );
+            assertThat(
+                client.patch(apiPath(serviceUserName), patch(replaceOp("hash", passwordHasher.hash(password.toCharArray())))),
+                isBadRequest().withAttribute("/message", SERVICE_ACCOUNT_HASH_MESSAGE + serviceUserName)
+            );
+        }
+        assertCannotLogIn(serviceUserName, password);
+    }
+
+    @Test
+    public void bulkPatchCannotSetPasswordOrHashOfServiceAccount() throws Exception {
+        final var serviceUserName = randomAsciiAlphanumOfLength(10);
+        final var newServiceUserName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(serviceUserName), serviceUser(true)), isCreated());
+            assertThat(
+                client.patch(apiPath(), patch(addOp(serviceUserName + "/password", password))),
+                isBadRequest().withAttribute("/message", SERVICE_ACCOUNT_PASSWORD_MESSAGE + serviceUserName)
+            );
+            assertThat(
+                client.patch(apiPath(), patch(replaceOp(serviceUserName + "/hash", passwordHasher.hash(password.toCharArray())))),
+                isBadRequest().withAttribute("/message", SERVICE_ACCOUNT_HASH_MESSAGE + serviceUserName)
+            );
+            assertThat(
+                client.patch(apiPath(), patch(addOp(newServiceUserName, serviceUserWithPassword(true, password)))),
+                isBadRequest().withAttribute("/message", SERVICE_ACCOUNT_PASSWORD_MESSAGE + newServiceUserName)
+            );
+            assertThat(client.get(apiPath(newServiceUserName)), isNotFound());
+            assertThat(
+                client.patch(
+                    apiPath(),
+                    patch(addOp(newServiceUserName, serviceUserWithHash(true, passwordHasher.hash(password.toCharArray()))))
+                ),
+                isBadRequest().withAttribute("/message", SERVICE_ACCOUNT_HASH_MESSAGE + newServiceUserName)
+            );
+            assertThat(client.get(apiPath(newServiceUserName)), isNotFound());
+        }
+        assertCannotLogIn(serviceUserName, password);
+    }
+
+    @Test
+    public void patchThatMakesUserAServiceAccountCannotSetItsHash() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        final var newPassword = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(userName), internalUserWithPassword(password)), isCreated());
+            assertThat(
+                client.patch(
+                    apiPath(userName),
+                    patch(addOp("attributes", SERVICE_ATTRIBUTES), replaceOp("hash", passwordHasher.hash(newPassword.toCharArray())))
+                ),
+                isBadRequest().withAttribute("/message", SERVICE_ACCOUNT_HASH_MESSAGE + userName)
+            );
+        }
+        assertCanLogIn(userName, password);
+        assertCannotLogIn(userName, newPassword);
+    }
+
+    @Test
+    public void patchThatMakesUserAServiceAccountReplacesItsHash() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        final var bulkUserName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(userName), internalUserWithPassword(password)), isCreated());
+            assertThat(client.putJson(apiPath(bulkUserName), internalUserWithPassword(password)), isCreated());
+            assertCanLogIn(userName, password);
+            assertCanLogIn(bulkUserName, password);
+
+            assertThat(client.patch(apiPath(userName), patch(addOp("attributes", SERVICE_ATTRIBUTES))), isOk());
+            assertThat(client.patch(apiPath(), patch(addOp(bulkUserName + "/attributes", SERVICE_ATTRIBUTES))), isOk());
+            final var response = client.get(apiPath(userName));
+            assertThat(response, isOk());
+            assertThat(response.getBody(), response.getBooleanFromJsonBody("/" + userName + "/attributes/service"));
+        }
+        assertCannotLogIn(userName, password);
+        assertCannotLogIn(bulkUserName, password);
+    }
+
+    @Test
+    public void patchCanStillChangePasswordOfInternalUserAndOtherFieldsOfServiceAccount() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        final var bulkUserName = randomAsciiAlphanumOfLength(10);
+        final var newPassword = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(
+                client.putJson(apiPath(userName), internalUserWithPassword(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))),
+                isCreated()
+            );
+            assertThat(
+                client.putJson(apiPath(bulkUserName), internalUserWithPassword(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))),
+                isCreated()
+            );
+            assertThat(client.patch(apiPath(userName), patch(addOp("password", newPassword))), isOk());
+            assertThat(client.patch(apiPath(), patch(addOp(bulkUserName + "/password", newPassword))), isOk());
+            // The service account in the test configuration has a known password; a PATCH that keeps its hash must not change it.
+            assertThat(client.patch(apiPath(SERVICE_ACCOUNT_USER), patch(addOp("backend_roles", configJsonArray("service_role")))), isOk());
+            assertThat(client.patch(apiPath(), patch(addOp(SERVICE_ACCOUNT_USER + "/description", "service account"))), isOk());
+        }
+        assertCanLogIn(userName, newPassword);
+        assertCanLogIn(bulkUserName, newPassword);
+        assertCanLogIn(SERVICE_ACCOUNT_USER, DEFAULT_PASSWORD);
+    }
+
+    @Test
+    public void bulkPatchAddsServiceAccountWithGeneratedHash() throws Exception {
+        final var newServiceUserName = randomAsciiAlphanumOfLength(10);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.patch(apiPath(), patch(addOp(newServiceUserName, serviceUser(true)))), isOk());
+            final var response = client.get(apiPath(newServiceUserName));
+            assertThat(response, isOk());
+            assertThat(response.getBody(), response.getBooleanFromJsonBody("/" + newServiceUserName + "/attributes/service"));
+            // A later PATCH that keeps the hash needs a stored hash, so it shows that one was generated.
+            assertThat(client.patch(apiPath(newServiceUserName), patch(addOp("description", "service account"))), isOk());
+        }
+    }
+
+    @Test
+    public void patchThatTurnsServiceAccountIntoUserAllowsPassword() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        final var twoStepUserName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        final ToXContentObject userAttributes = (builder, params) -> builder.startObject().field("service", "false").endObject();
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(userName), serviceUser(true)), isCreated());
+            assertThat(client.putJson(apiPath(twoStepUserName), serviceUser(true)), isCreated());
+
+            assertThat(
+                client.patch(apiPath(userName), patch(replaceOp("attributes", userAttributes), addOp("password", password))),
+                isOk()
+            );
+
+            assertThat(client.patch(apiPath(twoStepUserName), patch(replaceOp("attributes", userAttributes))), isOk());
+            assertThat(client.patch(apiPath(twoStepUserName), patch(addOp("password", password))), isOk());
+        }
+        assertCanLogIn(userName, password);
+        assertCanLogIn(twoStepUserName, password);
+    }
+
+    private void assertCanLogIn(final String userName, final String password) {
+        try (TestRestClient client = localCluster.getRestClient(userName, password)) {
+            assertThat(client.getAuthInfo(), isOk());
+        }
+    }
+
+    private void assertCannotLogIn(final String userName, final String password) {
+        try (TestRestClient client = localCluster.getRestClient(userName, password)) {
+            assertThat(client.getAuthInfo(), isUnauthorized());
         }
     }
 

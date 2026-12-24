@@ -144,16 +144,10 @@ public class UserService {
 
         SecurityJsonNode attributeNode = securityJsonNode.get("attributes");
 
-        if (!attributeNode.get("service").isNull() && attributeNode.get("service").asString().equalsIgnoreCase("true")) { // If this is a
-                                                                                                                          // service account
-            verifyServiceAccount(securityJsonNode, accountName);
-            char[] password = generatePassword();
-            try {
-                contentAsNode.put("hash", passwordHasher.hash(password));
-                contentAsNode.put("service", "true");
-            } finally {
-                Arrays.fill(password, '\0');
-            }
+        if (isServiceAccount(securityJsonNode)) {
+            verifyServiceAccount(securityJsonNode, accountName, null);
+            contentAsNode.put("hash", generateServiceAccountHash());
+            contentAsNode.put("service", "true");
         } else {
             contentAsNode.put("service", "false");
         }
@@ -209,7 +203,53 @@ public class UserService {
         return internalUsersConfiguration;
     }
 
-    private void verifyServiceAccount(SecurityJsonNode securityJsonNode, String accountName) {
+    /**
+     * Applies the service account rules of {@link #createOrUpdateAccount(ObjectNode)} to an account changed by a PATCH request.
+     * The patch cannot set a password or a new hash on a service account, and an account that becomes a service account gets a
+     * generated hash, as with PUT.
+     *
+     * @param patchedAccount the account content after the patch, updated in place
+     * @param accountName the account name
+     * @param internalUsers the internal users configuration before the patch
+     * @throws UserServiceException if the patch sets a password or a new hash on a service account
+     */
+    public void applyServiceAccountRulesToPatch(
+        final ObjectNode patchedAccount,
+        final String accountName,
+        final SecurityDynamicConfiguration<?> internalUsers
+    ) {
+        final SecurityJsonNode securityJsonNode = new SecurityJsonNode(patchedAccount);
+        if (!isServiceAccount(securityJsonNode)) {
+            return;
+        }
+        final InternalUserV7 existingAccount = (InternalUserV7) internalUsers.getCEntry(accountName);
+        // The patched content always carries the stored hash, so only a hash that differs from it was provided by the request.
+        verifyServiceAccount(securityJsonNode, accountName, existingAccount == null ? null : existingAccount.getHash());
+        // PATCH keeps the hash of an existing service account; only an account that becomes one gets a generated hash.
+        if (existingAccount == null || !isServiceAccount(existingAccount.getAttributes())) {
+            patchedAccount.put("hash", generateServiceAccountHash());
+        }
+    }
+
+    private static boolean isServiceAccount(final SecurityJsonNode account) {
+        return "true".equalsIgnoreCase(account.get("attributes").get("service").asString());
+    }
+
+    private static boolean isServiceAccount(final Map<String, String> attributes) {
+        return attributes != null && "true".equalsIgnoreCase(attributes.get("service"));
+    }
+
+    private String generateServiceAccountHash() {
+        final char[] password = generatePassword();
+        try {
+            return passwordHasher.hash(password);
+        } finally {
+            Arrays.fill(password, '\0');
+        }
+    }
+
+    /** Rejects a password, or a hash other than {@code allowedHash}, on a service account; {@code allowedHash} may be null. */
+    private void verifyServiceAccount(SecurityJsonNode securityJsonNode, String accountName, String allowedHash) {
 
         final String plainTextPassword = securityJsonNode.get("password").asString();
         final String origHash = securityJsonNode.get("hash").asString();
@@ -218,7 +258,7 @@ public class UserService {
             throw new UserServiceException(SERVICE_ACCOUNT_PASSWORD_MESSAGE + accountName);
         }
 
-        if (origHash != null && origHash.length() > 0) {
+        if (origHash != null && origHash.length() > 0 && !origHash.equals(allowedHash)) {
             throw new UserServiceException(SERVICE_ACCOUNT_HASH_MESSAGE + accountName);
         }
     }
@@ -318,11 +358,8 @@ public class UserService {
     ) {
         for (Map.Entry<String, ?> entry : configuration.getCEntries().entrySet()) {
             final InternalUserV7 internalUserEntry = (InternalUserV7) entry.getValue();
-            final Map<String, String> accountAttributes = internalUserEntry.getAttributes();
             final String accountName = entry.getKey();
-            final boolean isServiceAccount = Boolean.parseBoolean(accountAttributes.getOrDefault("service", "false").toString());
-
-            if (isServiceAccount == isServiceAccountRequested) {
+            if (isServiceAccount(internalUserEntry.getAttributes()) == isServiceAccountRequested) {
                 toBeRemoved.add(accountName);
             }
         }
