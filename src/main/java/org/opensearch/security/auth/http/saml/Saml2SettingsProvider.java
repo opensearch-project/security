@@ -79,16 +79,10 @@ public class Saml2SettingsProvider {
                 );
             }
 
-            SingleSignOnService singleSignOnService = this.findSingleSignOnService(
-                idpSsoDescriptor,
-                SAMLConstants.SAML2_REDIRECT_BINDING_URI
-            );
-            SingleLogoutService singleLogoutService = this.findSingleLogoutService(
-                idpSsoDescriptor,
-                SAMLConstants.SAML2_REDIRECT_BINDING_URI
-            );
+            String singleSignOnServiceUrl = this.findSingleSignOnServiceUrl(idpSsoDescriptor, SAMLConstants.SAML2_REDIRECT_BINDING_URI);
+            String singleLogoutServiceUrl = this.findSingleLogoutServiceUrl(idpSsoDescriptor, SAMLConstants.SAML2_REDIRECT_BINDING_URI);
 
-            if (singleLogoutService == null) {
+            if (singleLogoutServiceUrl == null) {
                 log.warn(
                     "The IdP does not provide a Single Logout Service. In order to ensure that users have to re-enter their password after logging out, OpenSearch Security will issue all SAML authentication requests with a mandatory password input (ForceAuthn=true)"
                 );
@@ -96,8 +90,8 @@ public class Saml2SettingsProvider {
 
             return new SamlSettings(
                 this.idpEntityId,
-                singleSignOnService.getLocation(),
-                singleLogoutService == null ? null : singleLogoutService.getLocation(),
+                singleSignOnServiceUrl,
+                singleLogoutServiceUrl,
                 this.idpSigningCertificates(idpSsoDescriptor),
                 this.opensearchSettings.get("sp.entity_id"),
                 this.buildAssertionConsumerEndpoint(this.opensearchSettings.get("kibana_url")),
@@ -169,10 +163,12 @@ public class Saml2SettingsProvider {
         return certificates;
     }
 
-    private SingleSignOnService findSingleSignOnService(IDPSSODescriptor idpSsoDescriptor, String binding) throws SamlConfigException {
+    private String findSingleSignOnServiceUrl(IDPSSODescriptor idpSsoDescriptor, String binding) throws SamlConfigException {
         for (SingleSignOnService singleSignOnService : idpSsoDescriptor.getSingleSignOnServices()) {
-            if (binding.equals(singleSignOnService.getBinding())) {
-                return singleSignOnService;
+            String location = singleSignOnService.getLocation();
+            boolean hasLocation = location != null && !location.isBlank();
+            if (binding.equals(singleSignOnService.getBinding()) && hasLocation) {
+                return location.trim();
             }
         }
 
@@ -184,10 +180,15 @@ public class Saml2SettingsProvider {
         );
     }
 
-    private SingleLogoutService findSingleLogoutService(IDPSSODescriptor idpSsoDescriptor, String binding) {
+    /**
+     * @return the location of the endpoint, or null if the IdP has none for this binding
+     */
+    private String findSingleLogoutServiceUrl(IDPSSODescriptor idpSsoDescriptor, String binding) {
         for (SingleLogoutService singleLogoutService : idpSsoDescriptor.getSingleLogoutServices()) {
-            if (binding.equals(singleLogoutService.getBinding())) {
-                return singleLogoutService;
+            String location = singleLogoutService.getLocation();
+            boolean hasLocation = location != null && !location.isBlank();
+            if (binding.equals(singleLogoutService.getBinding()) && hasLocation) {
+                return location.trim();
             }
         }
 

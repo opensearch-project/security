@@ -15,6 +15,7 @@ import java.io.StringReader;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import java.util.stream.Collectors;
 
 import org.junit.BeforeClass;
@@ -31,11 +32,15 @@ import org.w3c.dom.Element;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.Assert.assertThrows;
 
 public class Saml2SettingsProviderTest {
 
     private static final String IDP_ENTITY_ID = "https://idp.example.com";
+    private static final String SSO_URL = "https://idp.example.com/sso";
+    private static final String SLO_URL = "https://idp.example.com/slo";
     private static final String BROKEN_CERTIFICATE = Base64.getEncoder().encodeToString("no certificate".getBytes());
 
     @ClassRule
@@ -77,7 +82,42 @@ public class Saml2SettingsProviderTest {
         assertThat(e.getMessage(), containsString(IDP_ENTITY_ID));
     }
 
+    @Test
+    public void trimsIdpLocations() throws Exception {
+        SamlSettings settings = settingsForLocations("Location=\" " + SSO_URL + " \"", "Location=\" " + SLO_URL + " \"");
+
+        assertThat(settings.idpSingleSignOnServiceUrl(), is(SSO_URL));
+        assertThat(settings.idpSingleLogoutServiceUrl(), is(SLO_URL));
+    }
+
+    @Test
+    public void treatsSingleLogoutServiceWithoutLocationAsMissing() throws Exception {
+        for (String missingLocation : List.of("", "Location=\" \"")) {
+            SamlSettings settings = settingsForLocations("Location=\"" + SSO_URL + "\"", missingLocation);
+
+            assertThat(settings.idpSingleLogoutServiceUrl(), nullValue());
+        }
+    }
+
+    @Test
+    public void failsForSingleSignOnServiceWithoutLocation() {
+        for (String missingLocation : List.of("", "Location=\" \"")) {
+            SamlConfigException e = assertThrows(SamlConfigException.class, () -> settingsForLocations(missingLocation, ""));
+
+            assertThat(e.getMessage(), containsString("SingleSignOnService"));
+        }
+    }
+
     private static SamlSettings settingsForCertificates(String... certificates) throws Exception {
+        return settings("Location=\"" + SSO_URL + "\"", "Location=\"" + SLO_URL + "\"", certificates);
+    }
+
+    private static SamlSettings settingsForLocations(String ssoLocationAttribute, String sloLocationAttribute) throws Exception {
+        return settings(ssoLocationAttribute, sloLocationAttribute, base64Certificate);
+    }
+
+    private static SamlSettings settings(String ssoLocationAttribute, String sloLocationAttribute, String... certificates)
+        throws Exception {
         String keyDescriptors = Arrays.stream(certificates)
             .map(
                 value -> "<md:KeyDescriptor use=\"signing\"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>"
@@ -90,10 +130,11 @@ public class Saml2SettingsProviderTest {
                 xmlns:ds="http://www.w3.org/2000/09/xmldsig#" entityID="%s">
               <md:IDPSSODescriptor protocolSupportEnumeration="urn:oasis:names:tc:SAML:2.0:protocol">
                 %s
-                <md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="%s/sso"/>
+                <md:SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" %s/>
+                <md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" %s/>
               </md:IDPSSODescriptor>
             </md:EntityDescriptor>
-            """.formatted(IDP_ENTITY_ID, keyDescriptors, IDP_ENTITY_ID);
+            """.formatted(IDP_ENTITY_ID, keyDescriptors, sloLocationAttribute, ssoLocationAttribute);
         Element element = XMLObjectProviderRegistrySupport.getParserPool().parse(new StringReader(metadata)).getDocumentElement();
         DOMMetadataResolver metadataResolver = new DOMMetadataResolver(element);
         metadataResolver.setId("test");

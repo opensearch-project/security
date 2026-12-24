@@ -13,7 +13,6 @@ package org.opensearch.security.auth.http.saml;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
@@ -201,8 +200,9 @@ final class SamlRequests {
             queryString += "&Signature=" + urlEncode(Base64.getEncoder().encodeToString(sign(queryString, spPrivateKey)));
         }
 
-        String existingQuery = URI.create(idpUrl).getRawQuery();
-        String separator = existingQuery == null || existingQuery.isEmpty() ? "?" : "&";
+        // No URI parsing: java.net.URI rejects characters java-saml accepted in the location, for example a space or "|"
+        boolean hasQuery = idpUrl.contains("?");
+        String separator = hasQuery ? "&" : "?";
         return idpUrl + separator + queryString;
     }
 

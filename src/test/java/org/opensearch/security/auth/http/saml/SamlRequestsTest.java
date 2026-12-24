@@ -174,6 +174,15 @@ public class SamlRequestsTest {
     }
 
     @Test
+    public void acceptsIdpUrlWithCharactersThatAreInvalidInUris() throws Exception {
+        for (String ssoUrl : List.of(SSO_URL + "?app=a|b", SSO_URL + "?app=a b")) {
+            String location = new SamlRequests(settings(ssoUrl, null, Settings.EMPTY), RSA_SHA256).authnRequest(false).location();
+
+            assertThat(location, startsWith(ssoUrl + "&SAMLRequest="));
+        }
+    }
+
+    @Test
     public void rejectsUnknownSignatureAlgorithm() {
         IllegalArgumentException e = assertThrows(
             IllegalArgumentException.class,
