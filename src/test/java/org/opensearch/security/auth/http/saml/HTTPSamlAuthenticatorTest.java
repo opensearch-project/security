@@ -62,9 +62,12 @@ import org.opensaml.saml.saml2.core.NameIDType;
 import tools.jackson.core.type.TypeReference;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.opensearch.security.auth.http.saml.HTTPSamlAuthenticator.IDP_METADATA_CONTENT;
 import static org.opensearch.security.auth.http.saml.HTTPSamlAuthenticator.IDP_METADATA_URL;
+import static org.junit.Assert.assertThrows;
 
 public class HTTPSamlAuthenticatorTest {
     protected MockSamlIdpServer mockSamlIdpServer;
@@ -158,6 +161,46 @@ public class HTTPSamlAuthenticatorTest {
         SignedJWT jwt = SignedJWT.parse(authorization.replaceAll("\\s*bearer\\s*", ""));
 
         assertThat(jwt.getJWTClaimsSet().getClaim("sub"), is("horst"));
+    }
+
+    @Test
+    public void ignoresUnknownSignatureAlgorithmWithoutSigningKey() throws Exception {
+        Settings settings = Settings.builder()
+            .put(IDP_METADATA_URL, mockSamlIdpServer.getMetadataUri())
+            .put("kibana_url", "http://wherever")
+            .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
+            .put("sp.signature_algorithm", "RSA_SHA256")
+            .put("exchange_key", "abc")
+            .put("roles_key", "roles")
+            .put("path.home", ".")
+            .build();
+
+        AuthenticateHeaders authenticateHeaders = getAutenticateHeaders(new HTTPSamlAuthenticator(settings, null));
+
+        assertThat(authenticateHeaders.location, containsString("SAMLRequest="));
+        assertThat(authenticateHeaders.location, not(containsString("SigAlg=")));
+        assertThat(authenticateHeaders.location, not(containsString("Signature=")));
+    }
+
+    @Test
+    public void rejectsUnknownSignatureAlgorithmWithSigningKey() {
+        Settings settings = Settings.builder()
+            .put(IDP_METADATA_URL, mockSamlIdpServer.getMetadataUri())
+            .put("kibana_url", "http://wherever")
+            .put("idp.entity_id", mockSamlIdpServer.getIdpEntityId())
+            .put(
+                "sp.signature_private_key",
+                String.format(PRIVATE_KEY_PATTERN, Base64.getEncoder().encodeToString(spSigningPrivateKey.getEncoded()))
+            )
+            .put("sp.signature_algorithm", "RSA_SHA256")
+            .put("exchange_key", "abc")
+            .put("roles_key", "roles")
+            .put("path.home", ".")
+            .build();
+
+        RuntimeException e = assertThrows(RuntimeException.class, () -> new HTTPSamlAuthenticator(settings, null));
+
+        assertThat(e.getMessage(), containsString("sp.signature_algorithm"));
     }
 
     @Test

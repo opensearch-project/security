@@ -109,8 +109,10 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
             subjectKey = settings.get("subject_key");
             kibanaRootUrl = settings.get("kibana_url");
             spSignatureAlgorithm = settings.get("sp.signature_algorithm", SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256);
-            SamlRequests.requireSignatureAlgorithm(spSignatureAlgorithm);
             spSignaturePrivateKey = getSpSignaturePrivateKey(settings, configPath);
+            if (spSignaturePrivateKey != null) {
+                SamlRequests.requireSignatureAlgorithm(spSignatureAlgorithm);
+            }
             useForceAuthn = settings.getAsBoolean("sp.forceAuthn", null);
 
             if (rolesKey == null || rolesKey.isEmpty()) {
