@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 
+import com.google.common.base.Throwables;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
 import org.junit.Test;
@@ -49,7 +50,6 @@ import org.opensaml.saml.saml2.core.AuthnContext;
 import org.opensaml.saml.saml2.core.AuthnContextClassRef;
 import org.opensaml.saml.saml2.core.AuthnStatement;
 import org.opensaml.saml.saml2.core.Conditions;
-import org.opensaml.saml.saml2.core.EncryptedAssertion;
 import org.opensaml.saml.saml2.core.Issuer;
 import org.opensaml.saml.saml2.core.NameID;
 import org.opensaml.saml.saml2.core.Response;
@@ -343,6 +343,129 @@ public class SamlResponseValidatorTest {
         assertRejected(response.build(), "was not Success, was " + StatusCode.REQUESTER);
     }
 
+    @Test
+    public void rejectsForgedAssertionThatWrapsTheSignedOne() {
+        String xml = decode(new TestResponse().build());
+        String signedAssertion = assertionElement(xml);
+        String forgedAssertion = signedAssertion.replace("_assertion-1", "_forged").replace("horst", "admin");
+        String extensions = "<saml2p:Extensions>" + signedAssertion + "</saml2p:Extensions>";
+        String wrapped = xml.replace(signedAssertion, forgedAssertion).replace("<saml2p:Status>", extensions + "<saml2p:Status>");
+
+        assertRejected(encode(wrapped), "must contain 1 Assertion");
+    }
+
+    @Test
+    public void rejectsForgedAssertionWithSignatureOfAnotherElement() {
+        String forged = decode(new TestResponse().build()).replace("ID=\"_assertion-1\"", "ID=\"_forged\"").replace("horst", "admin");
+
+        assertRejected(encode(forged), "Found an invalid Signed Element");
+    }
+
+    @Test
+    public void readsWholeValuesWithXmlComments() throws Exception {
+        // The signature stays valid because canonicalization drops comments, so an attacker can add them to a signed response
+        String withComments = decode(new TestResponse().build()).replace("horst", "ho<!-- -->rst").replace("reader", "rea<!-- -->der");
+
+        ValidatedResponse validated = validate(encode(withComments));
+
+        assertThat(validated.nameId(), is("horst"));
+        assertThat(validated.attributes().get(ROLES_ATTRIBUTE), equalTo(List.of("admin", "reader")));
+    }
+
+    @Test
+    public void rejectsDoctype() {
+        String xml = decode(new TestResponse().build());
+        String withDoctype = xml.replaceFirst("<saml2p:Response", "<!DOCTYPE Response [<!ENTITY user \"admin\">]><saml2p:Response");
+
+        SamlValidationException e = assertThrows(SamlValidationException.class, () -> validate(encode(withDoctype)));
+        assertThat(Throwables.getRootCause(e).getMessage(), containsString("DOCTYPE"));
+    }
+
+    @Test
+    public void acceptsSignatureByAnyCertificateInMetadata() throws Exception {
+        X509Certificate otherCertificate = otherSigningCredential.getEntityCertificate();
+        SamlSettings settings = settings(Settings.EMPTY, List.of(otherCertificate, idpCertificate));
+
+        assertThat(validate(new TestResponse().build(), REQUEST_ID, settings).nameId(), is("horst"));
+    }
+
+    @Test
+    public void decryptsNameId() throws Exception {
+        TestResponse response = new TestResponse();
+        response.nameIdKeyTransportAlgorithm = EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP;
+
+        ValidatedResponse validated = validate(response.build(), REQUEST_ID, settingsWithSpKey());
+
+        assertThat(validated.nameId(), is("horst"));
+        assertThat(validated.nameIdFormat(), is(NameID.EMAIL));
+    }
+
+    @Test
+    public void rejectsEncryptedNameIdWithoutSpKey() {
+        TestResponse response = new TestResponse();
+        response.nameIdKeyTransportAlgorithm = EncryptionConstants.ALGO_ID_KEYTRANSPORT_RSAOAEP;
+
+        assertRejected(response.build(), "Key is required in order to decrypt the NameID.");
+    }
+
+    @Test
+    public void rejectsConditionsThatAreNotYetValid() {
+        TestResponse response = new TestResponse();
+        response.notBefore = NOW.plus(Duration.ofSeconds(181));
+
+        assertRejected(response.build(), "not yet valid");
+    }
+
+    @Test
+    public void rejectsExpiredSession() {
+        TestResponse response = new TestResponse();
+        response.sessionNotOnOrAfter = NOW.minus(Duration.ofSeconds(181));
+
+        assertRejected(response.build(), "based on the SessionNotOnOrAfter");
+    }
+
+    @Test
+    public void rejectsUnsignedMessageWhenSignedMessagesAreRequired() {
+        assertRejectedWithSetting(
+            "validator.security.want_messages_signed",
+            new TestResponse().build(),
+            "Message of the Response is not signed"
+        );
+    }
+
+    @Test
+    public void rejectsUnencryptedAssertionWhenEncryptedAssertionsAreRequired() {
+        assertRejectedWithSetting(
+            "validator.security.want_assertions_encrypted",
+            new TestResponse().build(),
+            "assertion of the Response is not encrypted"
+        );
+    }
+
+    @Test
+    public void acceptsRsaSha1SignatureForBackwardsCompatibility() throws Exception {
+        TestResponse response = new TestResponse();
+        response.signatureAlgorithm = SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA1;
+
+        assertThat(validate(response.build()).nameId(), is("horst"));
+    }
+
+    @Test
+    public void rejectsRsaSha1SignatureWhenDeprecatedAlgorithmsAreRejected() {
+        // The algorithm is checked before the signature, so the signature does not have to match the changed algorithm
+        String rsaSha1 = decode(new TestResponse().build()).replace(
+            SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256,
+            SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA1
+        );
+
+        assertRejectedWithSetting("validator.security.reject_deprecated_alg", encode(rsaSha1), "Found a deprecated algorithm");
+    }
+
+    private static String assertionElement(String xml) {
+        String endTag = "</saml2:Assertion>";
+        return xml.substring(xml.indexOf("<saml2:Assertion"), xml.indexOf(endTag) + endTag.length());
+    }
+
     private static ValidatedResponse validate(String samlResponse) throws SamlValidationException {
         return validate(samlResponse, REQUEST_ID, defaultSettings());
     }
@@ -360,16 +483,29 @@ public class SamlResponseValidatorTest {
         assertThat(e.getMessage(), containsString(expectedMessage));
     }
 
+    /**
+     * @param enabledSetting the setting that causes the rejection when it is true; the response is valid without it
+     */
+    private static void assertRejectedWithSetting(String enabledSetting, String samlResponse, String expectedMessage) {
+        SamlSettings settings = settings(Settings.builder().put(enabledSetting, "true").build());
+        SamlValidationException e = assertThrows(SamlValidationException.class, () -> validate(samlResponse, REQUEST_ID, settings));
+        assertThat(e.getMessage(), containsString(expectedMessage));
+    }
+
     private static SamlSettings defaultSettings() {
         return settings(Settings.EMPTY);
     }
 
     private static SamlSettings settings(Settings authDomainSettings) {
+        return settings(authDomainSettings, List.of(idpCertificate));
+    }
+
+    private static SamlSettings settings(Settings authDomainSettings, List<X509Certificate> idpSigningCertificates) {
         return new SamlSettings(
             IDP_ENTITY_ID,
             "https://idp.example.com/sso",
             "https://idp.example.com/slo",
-            List.of(idpCertificate),
+            idpSigningCertificates,
             SP_ENTITY_ID,
             ACS_URL,
             null,
@@ -409,12 +545,16 @@ public class SamlResponseValidatorTest {
         String audience = SP_ENTITY_ID;
         String inResponseTo = REQUEST_ID;
         String statusCode = StatusCode.SUCCESS;
+        Instant notBefore = NOW.minus(Duration.ofMinutes(1));
         Instant notOnOrAfter = NOW.plus(Duration.ofMinutes(5));
+        Instant sessionNotOnOrAfter = NOW.plus(Duration.ofHours(8));
         boolean signAssertion = true;
         boolean signResponse = false;
         boolean addSecondAssertion = false;
         boolean duplicateRolesAttribute = false;
+        String signatureAlgorithm = SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256;
         String keyTransportAlgorithm = null;
+        String nameIdKeyTransportAlgorithm = null;
         Credential signingCredential = idpSigningCredential;
 
         String build() {
@@ -437,7 +577,7 @@ public class SamlResponseValidatorTest {
                 }
 
                 if (keyTransportAlgorithm != null) {
-                    response.getEncryptedAssertions().add(encrypt(assertion));
+                    response.getEncryptedAssertions().add(encrypter(keyTransportAlgorithm).encrypt(assertion));
                 } else {
                     response.getAssertions().add(assertion);
                 }
@@ -457,7 +597,7 @@ public class SamlResponseValidatorTest {
             }
         }
 
-        private Assertion assertion(String id) {
+        private Assertion assertion(String id) throws Exception {
             Assertion assertion = createSamlElement(Assertion.class);
             assertion.setID(id);
             assertion.setVersion(SAMLVersion.VERSION_20);
@@ -484,7 +624,7 @@ public class SamlResponseValidatorTest {
             return status;
         }
 
-        private Subject subject() {
+        private Subject subject() throws Exception {
             NameID nameId = createSamlElement(NameID.class);
             nameId.setFormat(NameID.EMAIL);
             nameId.setValue("horst");
@@ -499,7 +639,11 @@ public class SamlResponseValidatorTest {
             subjectConfirmation.setSubjectConfirmationData(data);
 
             Subject subject = createSamlElement(Subject.class);
-            subject.setNameID(nameId);
+            if (nameIdKeyTransportAlgorithm != null) {
+                subject.setEncryptedID(encrypter(nameIdKeyTransportAlgorithm).encrypt(nameId));
+            } else {
+                subject.setNameID(nameId);
+            }
             subject.getSubjectConfirmations().add(subjectConfirmation);
             return subject;
         }
@@ -511,7 +655,7 @@ public class SamlResponseValidatorTest {
             audienceRestriction.getAudiences().add(audienceElement);
 
             Conditions conditions = createSamlElement(Conditions.class);
-            conditions.setNotBefore(NOW.minus(Duration.ofMinutes(1)));
+            conditions.setNotBefore(notBefore);
             conditions.setNotOnOrAfter(notOnOrAfter);
             conditions.getAudienceRestrictions().add(audienceRestriction);
             return conditions;
@@ -526,7 +670,7 @@ public class SamlResponseValidatorTest {
             AuthnStatement authnStatement = createSamlElement(AuthnStatement.class);
             authnStatement.setAuthnInstant(NOW);
             authnStatement.setSessionIndex("session-1");
-            authnStatement.setSessionNotOnOrAfter(NOW.plus(Duration.ofHours(8)));
+            authnStatement.setSessionNotOnOrAfter(sessionNotOnOrAfter);
             authnStatement.setAuthnContext(authnContext);
             return authnStatement;
         }
@@ -556,12 +700,12 @@ public class SamlResponseValidatorTest {
         private Signature signature() {
             Signature signature = createSamlElement(Signature.class);
             signature.setSigningCredential(signingCredential);
-            signature.setSignatureAlgorithm(SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA256);
+            signature.setSignatureAlgorithm(signatureAlgorithm);
             signature.setCanonicalizationAlgorithm(SignatureConstants.ALGO_ID_C14N_EXCL_OMIT_COMMENTS);
             return signature;
         }
 
-        private EncryptedAssertion encrypt(Assertion assertion) throws Exception {
+        private static Encrypter encrypter(String keyTransportAlgorithm) {
             DataEncryptionParameters dataParameters = new DataEncryptionParameters();
             dataParameters.setAlgorithm(EncryptionConstants.ALGO_ID_BLOCKCIPHER_AES128);
             KeyEncryptionParameters keyParameters = new KeyEncryptionParameters();
@@ -569,7 +713,7 @@ public class SamlResponseValidatorTest {
             keyParameters.setAlgorithm(keyTransportAlgorithm);
             Encrypter encrypter = new Encrypter(dataParameters, keyParameters);
             encrypter.setKeyPlacement(Encrypter.KeyPlacement.INLINE);
-            return encrypter.encrypt(assertion);
+            return encrypter;
         }
 
         private static Element marshall(XMLObject object) throws Exception {
