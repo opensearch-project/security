@@ -9,6 +9,14 @@
  * GitHub history for details.
  */
 
+/*
+ * Portions of this file (the response checks, their order and their messages) are based on java-saml 2.9.0,
+ * https://github.com/SAML-Toolkits/java-saml
+ *
+ * Copyright (c) 2010-2016 OneLogin, Inc.
+ * Licensed under the MIT License. See NOTICE.txt for the full license text.
+ */
+
 package org.opensearch.security.auth.http.saml;
 
 import java.io.ByteArrayInputStream;
