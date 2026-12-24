@@ -9,6 +9,7 @@
 package org.opensearch.security.api;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.TreeSet;
 
 import org.junit.ClassRule;
@@ -23,6 +24,7 @@ import org.opensearch.test.framework.testplugins.dummy.dummyaction.DummyAction;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.emptyString;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
@@ -105,26 +107,38 @@ public class PermissionsApiIntegrationTest extends AbstractApiIntegrationTest {
         final var body = response.bodyAsJsonNode();
         assertThat(body.get("scope").asString(), is("node"));
         assertThat(body.get("node_id").asString(), not(emptyString()));
-        assertThat(body.has("cluster_permissions"), is(false));
-        assertThat(body.has("index_permissions"), is(false));
-        final var actions = body.get("registered_actions");
-        assertThat(actions.isArray(), is(true));
-        final var names = new ArrayList<String>();
-        actions.forEach(name -> names.add(name.asString()));
-        assertThat(names, contains(new TreeSet<>(names).toArray(String[]::new)));
+        final var clusterNode = body.get("cluster_permissions");
+        final var indexNode = body.get("index_permissions");
+        final var registeredNode = body.get("registered_actions");
+        assertThat(clusterNode.isArray(), is(true));
+        assertThat(indexNode.isArray(), is(true));
+        assertThat(registeredNode.isArray(), is(true));
+        final var clusterPermissions = new ArrayList<String>();
+        final var indexPermissions = new ArrayList<String>();
+        final var registeredActions = new ArrayList<String>();
+        clusterNode.forEach(name -> clusterPermissions.add(name.asString()));
+        indexNode.forEach(name -> indexPermissions.add(name.asString()));
+        registeredNode.forEach(name -> registeredActions.add(name.asString()));
         assertThat(
-            names,
+            clusterPermissions,
             hasItems(
-                DummyAction.NAME,
                 "cluster:monitor/health",
                 "cluster:admin/opendistro_security/whoami",
-                "indices:data/read/search",
-                "indices:data/read/get",
                 "indices:data/write/bulk",
                 "indices:data/read/mget",
                 "indices:data/read/msearch",
                 "indices:data/read/scroll"
             )
         );
+        assertThat(indexPermissions, hasItems("indices:data/read/search", "indices:data/read/get"));
+        assertThat(Collections.disjoint(clusterPermissions, indexPermissions), is(true));
+        assertThat(clusterPermissions, contains(new TreeSet<>(clusterPermissions).toArray(String[]::new)));
+        assertThat(indexPermissions, contains(new TreeSet<>(indexPermissions).toArray(String[]::new)));
+        assertThat(registeredActions, contains(new TreeSet<>(registeredActions).toArray(String[]::new)));
+        assertThat(registeredActions, hasItem(DummyAction.NAME));
+        final var union = new TreeSet<String>();
+        union.addAll(clusterPermissions);
+        union.addAll(indexPermissions);
+        assertThat(registeredActions, contains(union.toArray(String[]::new)));
     }
 }

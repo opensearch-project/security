@@ -9,7 +9,6 @@
 package org.opensearch.security.dlic.rest.api;
 
 import java.util.Set;
-import java.util.TreeSet;
 
 import org.opensearch.action.ActionModule.DynamicActionRegistry;
 import org.opensearch.common.inject.Inject;
@@ -24,6 +23,6 @@ public class RegisteredActions {
     }
 
     public Set<String> names() {
-        return new TreeSet<>(registry.getRegisteredActionNames());
+        return registry.getRegisteredActionNames();
     }
 }

@@ -8,7 +8,7 @@
 
 package org.opensearch.security.dlic.rest.api;
 
-import java.util.List;
+import java.util.Set;
 
 import org.junit.Test;
 
@@ -23,23 +23,15 @@ import static org.mockito.Mockito.mock;
 
 public class RegisteredActionsTest {
     @Test
-    public void returnsIndependentSortedSnapshotsOfCurrentRoutes() {
+    public void readsCurrentRegistryInsteadOfCachingNames() {
         var registry = new DynamicActionRegistry();
         var actions = new RegisteredActions();
         actions.initialize(registry);
         assertTrue(actions.names().isEmpty());
-
-        var beta = new NamedRoute.Builder().method(Method.GET).path("/beta").uniqueName("beta").build();
-        var alpha = new NamedRoute.Builder().method(Method.GET).path("/alpha").uniqueName("alpha").build();
-        registry.registerDynamicRoute(beta, mock(RestSendToExtensionAction.class));
-        registry.registerDynamicRoute(alpha, mock(RestSendToExtensionAction.class));
-        var snapshot = actions.names();
-        assertEquals(List.of("alpha", "beta"), List.copyOf(snapshot));
-
-        registry.unregisterDynamicRoute(beta);
-        assertEquals(List.of("alpha"), List.copyOf(actions.names()));
-        registry.unregisterDynamicRoute(alpha);
+        var route = new NamedRoute.Builder().method(Method.GET).path("/example").uniqueName("example").build();
+        registry.registerDynamicRoute(route, mock(RestSendToExtensionAction.class));
+        assertEquals(Set.of("example"), actions.names());
+        registry.unregisterDynamicRoute(route);
         assertTrue(actions.names().isEmpty());
-        assertEquals(List.of("alpha", "beta"), List.copyOf(snapshot));
     }
 }
