@@ -120,6 +120,48 @@ public class SamlRequestsTest {
     }
 
     @Test
+    public void appliesAuthnContextComparison() throws Exception {
+        Map<String, AuthnContextComparisonTypeEnumeration> comparisons = Map.of(
+            "exact",
+            AuthnContextComparisonTypeEnumeration.EXACT,
+            "minimum",
+            AuthnContextComparisonTypeEnumeration.MINIMUM,
+            "maximum",
+            AuthnContextComparisonTypeEnumeration.MAXIMUM,
+            "better",
+            AuthnContextComparisonTypeEnumeration.BETTER
+        );
+
+        for (Map.Entry<String, AuthnContextComparisonTypeEnumeration> comparison : comparisons.entrySet()) {
+            SamlRequests requests = new SamlRequests(settings(SSO_URL, null, authnContextComparison(comparison.getKey())), RSA_SHA256);
+            AuthnRequest authnRequest = (AuthnRequest) decode(query(requests.authnRequest(false).location()).get("SAMLRequest"));
+
+            assertThat(authnRequest.getRequestedAuthnContext().getComparison(), is(comparison.getValue()));
+        }
+    }
+
+    @Test
+    public void rejectsUnknownAuthnContextComparison() {
+        SamlSettings settings = settings(SSO_URL, null, authnContextComparison("stronger"));
+
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> new SamlRequests(settings, RSA_SHA256).authnRequest(false)
+        );
+        assertThat(e.getMessage(), containsString("validator.security.requested_authncontextcomparison"));
+    }
+
+    @Test
+    public void requestsEncryptedNameIdWhenRequired() throws Exception {
+        Settings validator = Settings.builder().put("validator.security.want_nameid_encrypted", "true").build();
+
+        String location = new SamlRequests(settings(SSO_URL, null, validator), RSA_SHA256).authnRequest(false).location();
+        AuthnRequest authnRequest = (AuthnRequest) decode(query(location).get("SAMLRequest"));
+
+        assertThat(authnRequest.getNameIDPolicy().getFormat(), is(NameID.ENCRYPTED));
+    }
+
+    @Test
     public void appendsRequestToExistingIdpQuery() throws Exception {
         SamlRequests.AuthnRequestRedirect redirect = new SamlRequests(settings(SSO_URL + "?tenant=a", null, Settings.EMPTY), RSA_SHA256)
             .authnRequest(false);
@@ -164,6 +206,16 @@ public class SamlRequestsTest {
     }
 
     @Test
+    public void usesConfiguredFormatInLogoutRequestWithoutFormat() throws Exception {
+        Settings validator = Settings.builder().put("validator.sp.nameidformat", NameID.PERSISTENT).build();
+
+        String location = new SamlRequests(settings(SSO_URL, null, validator), RSA_SHA256).logoutRequestLocation("horst", null, null);
+        LogoutRequest logoutRequest = (LogoutRequest) decode(query(location).get("SAMLRequest"));
+
+        assertThat(logoutRequest.getNameID().getFormat(), is(NameID.PERSISTENT));
+    }
+
+    @Test
     public void usesIdpEntityIdInLogoutRequestWithoutNameId() throws Exception {
         String location = new SamlRequests(settings(SSO_URL, null, Settings.EMPTY), RSA_SHA256).logoutRequestLocation(null, null, null);
         LogoutRequest logoutRequest = (LogoutRequest) decode(query(location).get("SAMLRequest"));
@@ -189,6 +241,13 @@ public class SamlRequestsTest {
             () -> SamlRequests.requireSignatureAlgorithm("http://example.com/no-such-algorithm")
         );
         assertThat(e.getMessage(), containsString("sp.signature_algorithm"));
+    }
+
+    private static Settings authnContextComparison(String comparison) {
+        return Settings.builder()
+            .put("validator.security.requested_authncontext", "urn:a")
+            .put("validator.security.requested_authncontextcomparison", comparison)
+            .build();
     }
 
     private static SamlSettings settings(String ssoUrl, PrivateKey privateKey, Settings authDomainSettings) {
