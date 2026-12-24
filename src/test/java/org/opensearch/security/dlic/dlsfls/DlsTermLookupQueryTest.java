@@ -12,12 +12,14 @@
 package org.opensearch.security.dlic.dlsfls;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -46,6 +48,7 @@ import org.opensearch.search.aggregations.bucket.terms.Terms;
 import org.opensearch.search.aggregations.bucket.terms.Terms.Bucket;
 import org.opensearch.search.aggregations.metrics.ParsedTopHits;
 import org.opensearch.search.aggregations.metrics.TopHitsAggregationBuilder;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.test.DynamicSecurityConfig;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
@@ -56,12 +59,17 @@ import static org.opensearch.security.dlic.dlsfls.DlsTermsLookupAsserts.assertAc
 
 public class DlsTermLookupQueryTest extends AbstractDlsFlsTest {
 
-    protected String getSecurityConfigName() {
-        return "securityconfig_tlq.yml";
+    @ParametersFactory
+    public static Collection<Object[]> params() {
+        return evaluatorsUnderTest();
+    }
+
+    public DlsTermLookupQueryTest(PrivilegeEvaluationMode evaluatorUnderTest) {
+        super(evaluatorUnderTest);
     }
 
     protected DynamicSecurityConfig tlqSecurityConfig() {
-        return new DynamicSecurityConfig().setConfig(getSecurityConfigName())
+        return new DynamicSecurityConfig().setConfig("securityconfig_tlq.yml")
             .setSecurityInternalUsers("internal_users_tlq.yml")
             .setSecurityRoles("roles_tlq.yml")
             .setSecurityRolesMapping("roles_mapping_tlq.yml");
@@ -611,6 +619,12 @@ public class DlsTermLookupQueryTest extends AbstractDlsFlsTest {
         indicesAndIds.put("tlqdocuments", "18");
         indicesAndIds.put("tlqdummy", "101");
         indicesAndIds.put("user_access_codes", "tlq_1337");
+
+        if (getEvaluatorUnderTest() == PrivilegeEvaluationMode.V4) {
+            // V4 does not remove unauthorized concrete indices from an _mget request
+            assertThat(executeMGetRequest("tlq_1337", "password", indicesAndIds).getStatusCode(), is(403));
+            return;
+        }
 
         MultiGetResponse searchResponse = executeMGet("tlq_1337", "password", indicesAndIds);
 
