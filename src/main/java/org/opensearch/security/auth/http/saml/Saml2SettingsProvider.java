@@ -11,14 +11,11 @@
 
 package org.opensearch.security.auth.http.saml;
 
-import java.io.ByteArrayInputStream;
 import java.security.PrivateKey;
 import java.security.cert.CertificateException;
-import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 
 import org.apache.logging.log4j.LogManager;
@@ -26,6 +23,7 @@ import org.apache.logging.log4j.Logger;
 
 import org.opensearch.common.settings.Settings;
 import org.opensearch.security.auth.http.jwt.keybyoidc.AuthenticatorUnavailableException;
+import org.opensearch.security.support.PemKeyReader;
 
 import net.shibboleth.shared.resolver.CriteriaSet;
 import net.shibboleth.shared.resolver.ResolverException;
@@ -136,32 +134,34 @@ public class Saml2SettingsProvider {
         }
     }
 
+    /**
+     * Skips certificates that cannot be parsed, so a broken entry in the metadata does not disable the valid ones next to it.
+     */
     private List<X509Certificate> idpSigningCertificates(IDPSSODescriptor idpSsoDescriptor) throws SamlConfigException {
         List<X509Certificate> certificates = new ArrayList<>();
+        CertificateException lastFailure = null;
 
         for (KeyDescriptor keyDescriptor : idpSsoDescriptor.getKeyDescriptors()) {
             if (UsageType.SIGNING.equals(keyDescriptor.getUse()) || UsageType.UNSPECIFIED.equals(keyDescriptor.getUse())) {
                 for (X509Data x509data : keyDescriptor.getKeyInfo().getX509Datas()) {
                     for (org.opensaml.xmlsec.signature.X509Certificate x509Certificate : x509data.getX509Certificates()) {
                         try {
-                            certificates.add(decodeCertificate(x509Certificate.getValue()));
-                        } catch (CertificateException | IllegalArgumentException e) {
-                            throw new SamlConfigException("Invalid signing certificate in the metadata of " + this.idpEntityId + ".", e);
+                            // OpenSAML's X509Support needs bcprov, which is not shipped next to BC FIPS
+                            certificates.add(PemKeyReader.loadCertificateFromBase64(x509Certificate.getValue()));
+                        } catch (CertificateException e) {
+                            log.warn("Ignoring an invalid signing certificate in the metadata of {}.", this.idpEntityId, e);
+                            lastFailure = e;
                         }
                     }
                 }
             }
         }
 
-        return certificates;
-    }
+        if (certificates.isEmpty() && lastFailure != null) {
+            throw new SamlConfigException("No valid signing certificate in the metadata of " + this.idpEntityId + ".", lastFailure);
+        }
 
-    /**
-     * Uses the JDK certificate factory: OpenSAML's X509Support needs bcprov, which is not shipped next to BC FIPS.
-     */
-    private static X509Certificate decodeCertificate(String base64Certificate) throws CertificateException {
-        byte[] der = Base64.getMimeDecoder().decode(base64Certificate);
-        return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(der));
+        return certificates;
     }
 
     private SingleSignOnService findSingleSignOnService(IDPSSODescriptor idpSsoDescriptor, String binding) throws SamlConfigException {
