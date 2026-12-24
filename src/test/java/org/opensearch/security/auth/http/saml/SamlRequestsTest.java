@@ -91,7 +91,7 @@ public class SamlRequestsTest {
         assertThat(authnRequest.getProtocolBinding(), is(SAMLConstants.SAML2_POST_BINDING_URI));
         assertThat(authnRequest.getIssuer().getValue(), is(SP_ENTITY_ID));
         assertThat(authnRequest.isForceAuthn(), is(true));
-        assertThat(authnRequest.getNameIDPolicy().getFormat(), is(SamlValidatorSettings.NAMEID_FORMAT_UNSPECIFIED));
+        assertThat(authnRequest.getNameIDPolicy().getFormat(), is(NameID.UNSPECIFIED));
         assertThat(authnRequest.getNameIDPolicy().getAllowCreate(), is(true));
         assertThat(authnRequest.getRequestedAuthnContext(), nullValue());
         assertThat(query.containsKey("Signature"), is(false));
@@ -150,7 +150,7 @@ public class SamlRequestsTest {
     public void buildsLogoutRequestWithoutUnspecifiedFormat() throws Exception {
         String location = new SamlRequests(settings(SSO_URL, null, Settings.EMPTY), RSA_SHA256).logoutRequestLocation(
             "horst",
-            SamlValidatorSettings.NAMEID_FORMAT_UNSPECIFIED,
+            NameID.UNSPECIFIED,
             "session-1"
         );
         LogoutRequest logoutRequest = (LogoutRequest) decode(query(location).get("SAMLRequest"));

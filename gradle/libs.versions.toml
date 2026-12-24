@@ -11,7 +11,6 @@ spring_framework    = "7.1.0"
 
 
 [libraries]
-#OneLogin saml
 #OpenSAML
 opensaml-core-api = { group = "org.opensaml", name = "opensaml-core-api", version.ref = "open_saml" }
 opensaml-core-impl = { group = "org.opensaml", name = "opensaml-core-impl", version.ref = "open_saml" }

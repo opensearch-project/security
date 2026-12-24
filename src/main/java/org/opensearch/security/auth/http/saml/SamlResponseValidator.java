@@ -95,8 +95,6 @@ final class SamlResponseValidator {
     /** java-saml allowed this much clock skew for every time check and offered no setting for it. */
     static final Duration ALLOWED_CLOCK_SKEW = Duration.ofSeconds(180);
 
-    private static final String BEARER = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
-
     /** java-saml logged these and rejected them only with {@code security.reject_deprecated_alg}. */
     private static final Set<String> DEPRECATED_SIGNATURE_ALGORITHMS = Set.of(
         SignatureConstants.ALGO_ID_SIGNATURE_RSA_SHA1,
@@ -578,7 +576,7 @@ final class SamlResponseValidator {
 
         for (int index = 0; index < subjectConfirmations.size(); index++) {
             SubjectConfirmation subjectConfirmation = subjectConfirmations.get(index);
-            if (subjectConfirmation.getMethod() != null && !BEARER.equals(subjectConfirmation.getMethod())) {
+            if (subjectConfirmation.getMethod() != null && !SubjectConfirmation.METHOD_BEARER.equals(subjectConfirmation.getMethod())) {
                 continue;
             }
             SubjectConfirmationData data = subjectConfirmation.getSubjectConfirmationData();

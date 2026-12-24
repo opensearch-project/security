@@ -21,6 +21,8 @@ import org.apache.logging.log4j.Logger;
 
 import org.opensearch.common.settings.Settings;
 
+import org.opensaml.saml.saml2.core.NameID;
+
 /**
  * The keys of the {@code validator} section of a SAML auth domain.
  * <p>
@@ -35,8 +37,6 @@ record SamlValidatorSettings(boolean strict, boolean wantXmlValidation, boolean 
     String spNameIdFormat, List<String> requestedAuthnContext, String requestedAuthnContextComparison, String uniqueIdPrefix) {
 
     private static final Logger log = LogManager.getLogger(SamlValidatorSettings.class);
-
-    static final String NAMEID_FORMAT_UNSPECIFIED = "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified";
 
     static final String STRICT = "strict";
     static final String WANT_XML_VALIDATION = "security.want_xml_validation";
@@ -98,7 +98,7 @@ record SamlValidatorSettings(boolean strict, boolean wantXmlValidation, boolean 
             booleanValue(validator, REJECT_DEPRECATED_ALGORITHM, false),
             booleanValue(validator, TRIM_NAME_IDS, false),
             booleanValue(validator, TRIM_ATTRIBUTE_VALUES, false),
-            stringValue(validator, SP_NAMEID_FORMAT, NAMEID_FORMAT_UNSPECIFIED),
+            stringValue(validator, SP_NAMEID_FORMAT, NameID.UNSPECIFIED),
             listValue(validator, REQUESTED_AUTHN_CONTEXT),
             stringValue(validator, REQUESTED_AUTHN_CONTEXT_COMPARISON, "exact"),
             stringValue(validator, UNIQUE_ID_PREFIX, null)

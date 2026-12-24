@@ -28,6 +28,7 @@ import org.opensearch.security.support.PemKeyReader;
 import net.shibboleth.shared.resolver.CriteriaSet;
 import net.shibboleth.shared.resolver.ResolverException;
 import org.opensaml.core.criterion.EntityIdCriterion;
+import org.opensaml.saml.common.xml.SAMLConstants;
 import org.opensaml.saml.metadata.resolver.MetadataResolver;
 import org.opensaml.saml.metadata.resolver.RefreshableMetadataResolver;
 import org.opensaml.saml.saml2.metadata.EntityDescriptor;
@@ -40,8 +41,6 @@ import org.opensaml.xmlsec.signature.X509Data;
 
 public class Saml2SettingsProvider {
     protected final static Logger log = LogManager.getLogger(Saml2SettingsProvider.class);
-
-    private static final String HTTP_REDIRECT_BINDING = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect";
 
     private final Settings opensearchSettings;
     private final MetadataResolver metadataResolver;
@@ -80,8 +79,14 @@ public class Saml2SettingsProvider {
                 );
             }
 
-            SingleSignOnService singleSignOnService = this.findSingleSignOnService(idpSsoDescriptor, HTTP_REDIRECT_BINDING);
-            SingleLogoutService singleLogoutService = this.findSingleLogoutService(idpSsoDescriptor, HTTP_REDIRECT_BINDING);
+            SingleSignOnService singleSignOnService = this.findSingleSignOnService(
+                idpSsoDescriptor,
+                SAMLConstants.SAML2_REDIRECT_BINDING_URI
+            );
+            SingleLogoutService singleLogoutService = this.findSingleLogoutService(
+                idpSsoDescriptor,
+                SAMLConstants.SAML2_REDIRECT_BINDING_URI
+            );
 
             if (singleLogoutService == null) {
                 log.warn(

@@ -143,11 +143,11 @@ final class SamlRequests {
         } else {
             nameIdElement.setValue(nameId);
             String spNameIdFormat = settings.validator().spNameIdFormat();
-            boolean spFormatIsSpecified = !SamlValidatorSettings.NAMEID_FORMAT_UNSPECIFIED.equals(spNameIdFormat);
+            boolean spFormatIsSpecified = !NameID.UNSPECIFIED.equals(spNameIdFormat);
             format = requestedFormat == null && spFormatIsSpecified ? spNameIdFormat : requestedFormat;
         }
         // java-saml omits the unspecified format
-        if (format != null && !SamlValidatorSettings.NAMEID_FORMAT_UNSPECIFIED.equals(format)) {
+        if (format != null && !NameID.UNSPECIFIED.equals(format)) {
             nameIdElement.setFormat(format);
         }
         return nameIdElement;
