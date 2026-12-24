@@ -124,6 +124,29 @@ public class RoleBasedActionPrivilegesTest {
         }
 
         @Test
+        public void knnFullAccessCanPageThroughTheTrainingIndex() throws Exception {
+            var roles = SecurityDynamicConfiguration.fromNode(
+                DefaultObjectMapper.yamlMapper().readTree(Path.of("../../../config/roles.yml").toFile()),
+                CType.ROLES,
+                2,
+                0,
+                0
+            );
+            var subject = createSubject(roles, FlattenedActionGroups.EMPTY, Settings.EMPTY);
+            var fullAccess = ctx().roles("knn_full_access").get();
+            var readAccess = ctx().roles("knn_read_access").get();
+
+            for (String action : List.of(
+                "cluster:admin/knn_training_job_router_action",
+                "indices:data/read/scroll",
+                "indices:data/read/scroll/clear"
+            )) {
+                assertThat(subject.hasClusterPrivilege(fullAccess, action), isAllowed());
+                assertThat(subject.hasClusterPrivilege(readAccess, action), isForbidden());
+            }
+        }
+
+        @Test
         public void wellKnown() throws Exception {
             SecurityDynamicConfiguration<RoleV7> roles = SecurityDynamicConfiguration.fromYaml("test_role:\n" + //
                 "  cluster_permissions:\n" + //
