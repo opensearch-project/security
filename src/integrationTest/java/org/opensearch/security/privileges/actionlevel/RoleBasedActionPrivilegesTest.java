@@ -124,6 +124,31 @@ public class RoleBasedActionPrivilegesTest {
         }
 
         @Test
+        public void knnFullAccessCanPageThroughTheTrainingIndex() throws Exception {
+            SecurityDynamicConfiguration<RoleV7> roles = SecurityDynamicConfiguration.fromNode(
+                DefaultObjectMapper.yamlMapper().readTree(Path.of("../../../config/roles.yml").toFile()),
+                CType.ROLES,
+                2,
+                0,
+                0
+            );
+            RoleBasedActionPrivileges subject = createSubject(roles, FlattenedActionGroups.EMPTY, Settings.EMPTY);
+            PrivilegesEvaluationContext fullAccess = ctx().roles("knn_full_access").get();
+            PrivilegesEvaluationContext readAccess = ctx().roles("knn_read_access").get();
+
+            for (String action : List.of(
+                "cluster:admin/knn_training_job_router_action",
+                "indices:data/read/scroll",
+                "indices:data/read/scroll/clear"
+            )) {
+                assertThat(subject.hasClusterPrivilege(fullAccess, action), isAllowed());
+                assertThat(subject.hasClusterPrivilege(readAccess, action), isForbidden());
+            }
+            // The scroll grants do not widen the role to other cluster level read actions.
+            assertThat(subject.hasClusterPrivilege(fullAccess, "indices:data/read/mget"), isForbidden());
+        }
+
+        @Test
         public void wellKnown() throws Exception {
             SecurityDynamicConfiguration<RoleV7> roles = SecurityDynamicConfiguration.fromYaml("test_role:\n" + //
                 "  cluster_permissions:\n" + //
