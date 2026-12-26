@@ -170,6 +170,7 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
         final Client client,
         final SecurityDynamicConfiguration<?> configuration,
         final String entityName,
+        final String[] affectedEntityNames,
         final String successMessage,
         final RestStatus successStatus
     ) {
@@ -200,7 +201,8 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
             cType.toLCString(),
             description,
             successMessage,
-            successStatus
+            successStatus,
+            internalUserCacheInvalidationNames(cType, affectedEntityNames)
         );
 
         // Persist the eventual task result in .tasks so callers can retrieve it via
@@ -449,7 +451,7 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
                         configuration.getSeqNo(),
                         configuration.getPrimaryTerm()
                     )
-                )
+                ).withAffectedEntityNames(patchEntityNames(patchContent).toArray(new String[0]))
             );
         }));
     }
@@ -579,6 +581,21 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
         final OnSucessActionListener<IndexResponse> onSucessActionListener
     ) {
         saveAndUpdateConfigsAsync(securityApiDependencies, client, getConfigType(), configuration, onSucessActionListener);
+    }
+
+    final void saveOrUpdateConfiguration(
+        final Client client,
+        final SecurityConfiguration securityConfiguration,
+        final OnSucessActionListener<IndexResponse> onSucessActionListener
+    ) {
+        saveAndUpdateConfigsAsync(
+            securityApiDependencies,
+            client,
+            getConfigType(),
+            securityConfiguration.configuration(),
+            securityConfiguration.affectedEntityNames(),
+            onSucessActionListener
+        );
     }
 
     protected final String nameParam(final RestRequest request) {
@@ -764,8 +781,34 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
         final SecurityDynamicConfiguration<?> configuration,
         final ActionListener<IndexResponse> actionListener
     ) {
+        saveAndUpdateConfigsAsync(dependencies, client, cType, configuration, null, actionListener);
+    }
+
+    public static void saveAndUpdateConfigsAsync(
+        final SecurityApiDependencies dependencies,
+        final Client client,
+        final CType<?> cType,
+        final SecurityDynamicConfiguration<?> configuration,
+        final String[] affectedEntityNames,
+        final ActionListener<IndexResponse> actionListener
+    ) {
         final var ir = createIndexRequestForConfig(dependencies, cType, configuration);
-        client.index(ir, new ConfigUpdatingActionListener<>(new String[] { cType.toLCString() }, client, actionListener));
+        client.index(
+            ir,
+            new ConfigUpdatingActionListener<>(
+                new String[] { cType.toLCString() },
+                internalUserCacheInvalidationNames(cType, affectedEntityNames),
+                client,
+                actionListener
+            )
+        );
+    }
+
+    static String[] internalUserCacheInvalidationNames(final CType<?> cType, final String[] entityNames) {
+        if (cType != CType.INTERNALUSERS || entityNames == null || entityNames.length == 0) {
+            return null;
+        }
+        return entityNames;
     }
 
     /**
@@ -802,11 +845,17 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
      */
     public static class ConfigUpdatingActionListener<Response> implements ActionListener<Response> {
         private final String[] cTypes;
+        private final String[] entityNames;
         private final Client client;
         private final ActionListener<Response> delegate;
 
         public ConfigUpdatingActionListener(String[] cTypes, Client client, ActionListener<Response> delegate) {
+            this(cTypes, null, client, delegate);
+        }
+
+        public ConfigUpdatingActionListener(String[] cTypes, String[] entityNames, Client client, ActionListener<Response> delegate) {
             this.cTypes = Objects.requireNonNull(cTypes, "cTypes must not be null");
+            this.entityNames = entityNames;
             this.client = Objects.requireNonNull(client, "client must not be null");
             this.delegate = Objects.requireNonNull(delegate, "delegate must not be null");
         }
@@ -814,7 +863,9 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
         @Override
         public void onResponse(Response response) {
 
-            final ConfigUpdateRequest cur = new ConfigUpdateRequest(cTypes);
+            final ConfigUpdateRequest cur = entityNames == null || entityNames.length == 0
+                ? new ConfigUpdateRequest(cTypes)
+                : new ConfigUpdateRequest(cTypes, entityNames);
 
             client.execute(ConfigUpdateAction.INSTANCE, cur, new ActionListener<ConfigUpdateResponse>() {
                 @Override
