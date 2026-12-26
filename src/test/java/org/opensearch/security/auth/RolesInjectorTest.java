@@ -44,6 +44,8 @@ import static org.mockito.Mockito.mock;
 
 public class RolesInjectorTest {
 
+    private static final String PLUGIN_USER_NAME = "plugin:org.opensearch.security.test.JobPlugin";
+
     private AuditLog auditLog;
 
     private ThreadPool threadPool;
@@ -115,5 +117,96 @@ public class RolesInjectorTest {
             assertThat(user, is(nullValue()));
             threadPool.getThreadContext().stashContext(); // to remove transient headers
         });
+    }
+
+    @Test
+    public void testInjectedReplacesPluginUser() {
+        ThreadContext threadContext = threadPool.getThreadContext();
+        User pluginUser = new User(PLUGIN_USER_NAME);
+        try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+            putPluginSubject(threadContext, pluginUser);
+            threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT, pluginUser.getName() + "|||");
+            threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, pluginUser);
+            threadContext.putTransient(OPENDISTRO_SECURITY_INJECTED_ROLES, "user1|role_1");
+
+            Set<String> roles = new RolesInjector(auditLog).injectUserAndRoles(threadPool);
+
+            User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+            assertThat(user.getName(), is("user1"));
+            assertThat(user.getSecurityRoles(), is(Set.of("role_1")));
+            assertThat(roles, is(Set.of("role_1")));
+            assertNull(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT));
+            // A persistent header cannot be replaced, so the authenticated user stays the one the request started with
+            assertThat(threadContext.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER), is(pluginUser));
+        }
+    }
+
+    @Test
+    public void testInjectedOverPluginSubjectSetsAuthenticatedUserWhenNoneIsSet() {
+        ThreadContext threadContext = threadPool.getThreadContext();
+        try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+            putPluginSubject(threadContext, new User(PLUGIN_USER_NAME));
+            threadContext.putTransient(OPENDISTRO_SECURITY_INJECTED_ROLES, "user1|role_1");
+
+            new RolesInjector(auditLog).injectUserAndRoles(threadPool);
+
+            User authenticatedUser = (User) threadContext.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER);
+            assertThat(authenticatedUser.getName(), is("user1"));
+        }
+    }
+
+    @Test
+    public void testInjectedKeepsUserThatIsNotPluginSubject() {
+        ThreadContext threadContext = threadPool.getThreadContext();
+        for (User user : Arrays.asList(new User("rest_user"), new User(PLUGIN_USER_NAME))) {
+            try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+                // A user with the name of a plugin subject that the plugin subject did not set is not the plugin subject
+                threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, user);
+                threadContext.putTransient(OPENDISTRO_SECURITY_INJECTED_ROLES, "user1|role_1");
+
+                new RolesInjector(auditLog).injectUserAndRoles(threadPool);
+
+                assertThat(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER), is(user));
+            }
+        }
+    }
+
+    @Test
+    public void testCorruptedInjectionKeepsPluginUser() {
+        ThreadContext threadContext = threadPool.getThreadContext();
+        User pluginUser = new User(PLUGIN_USER_NAME);
+        for (String injected : Arrays.asList("invalid", "|role_1")) {
+            try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+                putPluginSubject(threadContext, pluginUser);
+                threadContext.putTransient(OPENDISTRO_SECURITY_INJECTED_ROLES, injected);
+
+                assertThat(new RolesInjector(auditLog).injectUserAndRoles(threadPool), is(nullValue()));
+
+                assertThat(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER), is(pluginUser));
+            }
+        }
+    }
+
+    @Test
+    public void testReservedUsernameKeepsPluginUser() {
+        ThreadContext threadContext = threadPool.getThreadContext();
+        User pluginUser = new User(PLUGIN_USER_NAME);
+        try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+            putPluginSubject(threadContext, pluginUser);
+            threadContext.putTransient(OPENDISTRO_SECURITY_INJECTED_ROLES, "plugin:other|role_1");
+
+            OpenSearchSecurityException exception = assertThrows(
+                OpenSearchSecurityException.class,
+                () -> new RolesInjector(auditLog).injectUserAndRoles(threadPool)
+            );
+
+            assertEquals(RestStatus.FORBIDDEN, exception.status());
+            assertThat(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER), is(pluginUser));
+        }
+    }
+
+    private static void putPluginSubject(ThreadContext threadContext, User pluginUser) {
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, pluginUser);
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_PLUGIN_SUBJECT, pluginUser);
     }
 }

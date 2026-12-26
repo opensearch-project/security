@@ -40,11 +40,13 @@ import org.apache.logging.log4j.Logger;
 
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.filter.SecurityRequestChannel;
 import org.opensearch.security.http.XFFResolver;
+import org.opensearch.security.identity.SecurePluginSubject;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
@@ -146,6 +148,26 @@ public class UserInjector {
         }
 
         return new Result(injectedUser, transportAddress);
+    }
+
+    /**
+     * Makes the injected user the user of a transport request if no user is set yet or if the user set is the plugin
+     * subject's, as {@link RolesInjector#injectUserAndRoles} does for injected roles. The caller must restore the context
+     * that it stored before, as {@code SecurityFilter.apply} does.
+     *
+     * @return the injected user that is now the user of the request, or null if none was applied
+     */
+    public User applyInjectedUser() {
+        final ThreadContext threadContext = threadPool.getThreadContext();
+        final User current = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+        if (current != null && !SecurePluginSubject.isPluginSubject(threadContext, current)) {
+            return null;
+        }
+        final Result injectedUser = getInjectedUser();
+        if (injectedUser == null || !RolesInjector.applyInjectedUser(threadContext, injectedUser.getUser())) {
+            return null;
+        }
+        return injectedUser.getUser();
     }
 
     public TransportAddress parseTransportAddress(String addr) throws UnknownHostException, IllegalArgumentException {

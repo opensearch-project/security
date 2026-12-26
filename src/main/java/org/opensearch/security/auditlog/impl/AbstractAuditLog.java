@@ -74,6 +74,7 @@ import org.opensearch.security.auth.AuthDomain;
 import org.opensearch.security.compliance.ComplianceConfig;
 import org.opensearch.security.dlic.rest.support.Utils;
 import org.opensearch.security.filter.SecurityRequest;
+import org.opensearch.security.identity.SecurePluginSubject;
 import org.opensearch.security.securityconf.DynamicConfigModel;
 import org.opensearch.security.support.Base64Helper;
 import org.opensearch.security.support.ConfigConstants;
@@ -309,7 +310,7 @@ public abstract class AbstractAuditLog implements AuditLog {
             privilege,
             getUser(),
             null,
-            null,
+            getInitiatingUser(),
             getTenant(),
             remoteAddress,
             request,
@@ -349,7 +350,7 @@ public abstract class AbstractAuditLog implements AuditLog {
             privilege,
             getUser(),
             null,
-            null,
+            getInitiatingUser(),
             getTenant(),
             remoteAddress,
             request,
@@ -390,7 +391,7 @@ public abstract class AbstractAuditLog implements AuditLog {
             privilege,
             getUser(),
             null,
-            null,
+            getInitiatingUser(),
             getTenant(),
             remoteAddress,
             request,
@@ -616,7 +617,7 @@ public abstract class AbstractAuditLog implements AuditLog {
             null,
             getUser(),
             null,
-            null,
+            getInitiatingUser(),
             getTenant(),
             remoteAddress,
             request,
@@ -670,7 +671,7 @@ public abstract class AbstractAuditLog implements AuditLog {
             null,
             getUser(),
             false,
-            null,
+            getInitiatingUser(),
             getTenant(),
             remoteAddress,
             request,
@@ -710,7 +711,7 @@ public abstract class AbstractAuditLog implements AuditLog {
             null,
             getUser(),
             false,
-            null,
+            getInitiatingUser(),
             getTenant(),
             remoteAddress,
             request,
@@ -1288,6 +1289,14 @@ public abstract class AbstractAuditLog implements AuditLog {
     private String getUser() {
         User user = resolveUser();
         return user == null ? null : user.getName();
+    }
+
+    /**
+     * Returns the plugin subject whose request runs as an injected user, as the user that started the request.
+     */
+    private String getInitiatingUser() {
+        User pluginSubject = SecurePluginSubject.replacedPluginSubject(threadPool.getThreadContext());
+        return pluginSubject == null ? null : pluginSubject.getName();
     }
 
     private String getTenant() {
