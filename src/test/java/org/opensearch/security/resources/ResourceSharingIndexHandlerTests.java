@@ -1778,4 +1778,50 @@ public class ResourceSharingIndexHandlerTests {
         when(getResult.getPrimaryTerm()).thenReturn(1L);
         return getResult;
     }
+
+    // ---------- provisional records ----------------------------------------------------------------
+
+    /** A marked record is replaced only while the document still has the version the replacement was built from. */
+    @Test
+    public void replaceProvisionalRecord_keepsTheRecordWhenTheDocumentChangedSinceTheScan() {
+        stubGets(() -> getResult("{}", 11L), () -> getResult(markedRecord(), 5L));
+        IndexRequestBuilder indexBuilder = mock(IndexRequestBuilder.class, Answers.RETURNS_SELF);
+        when(client.prepareIndex(anyString())).thenReturn(indexBuilder);
+
+        List<Boolean> replaced = new ArrayList<>();
+        handler.replaceProvisionalRecord(
+            RESOURCE_INDEX,
+            ResourceSharing.builder().resourceId("res-1").resourceType("t").createdBy(new CreatedBy("owner")).build(),
+            new ResourceVersion(10L, 1L),
+            false,
+            ActionListener.wrap(replaced::add, e -> fail(e.toString()))
+        );
+
+        assertEquals(List.of(false), replaced);
+        verify(client, never()).index(any(IndexRequest.class), any());
+    }
+
+    /** A record without the mark is never replaced, also when the document did not change. */
+    @Test
+    public void replaceProvisionalRecord_leavesARecordWithoutTheMark() {
+        stubGets(() -> getResult("{}", 10L), () -> getResult("{\"resource_id\":\"res-1\",\"created_by\":{\"user\":\"owner\"}}", 5L));
+
+        List<Boolean> replaced = new ArrayList<>();
+        handler.replaceProvisionalRecord(
+            RESOURCE_INDEX,
+            ResourceSharing.builder().resourceId("res-1").resourceType("t").createdBy(new CreatedBy("owner")).build(),
+            new ResourceVersion(10L, 1L),
+            false,
+            ActionListener.wrap(replaced::add, e -> fail(e.toString()))
+        );
+
+        assertEquals(List.of(false), replaced);
+        verify(client, never()).index(any(IndexRequest.class), any());
+    }
+
+    private static String markedRecord() {
+        return "{\"resource_id\":\"res-1\",\"created_by\":{\"user\":\"owner\"},\""
+            + ResourceSharingIndexHandler.PROVISIONAL_FIELD
+            + "\":true}";
+    }
 }

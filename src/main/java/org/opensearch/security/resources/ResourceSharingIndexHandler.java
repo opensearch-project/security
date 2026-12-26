@@ -63,6 +63,7 @@ import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.common.xcontent.support.XContentMapValues;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
+import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContent;
@@ -888,6 +889,23 @@ public class ResourceSharingIndexHandler {
         ResourceVersion version,
         ActionListener<ResourceSharing> callerListener
     ) throws IOException {
+        indexResourceSharing(resourceIndex, sharingInfo, version, false, callerListener);
+    }
+
+    /**
+     * As {@link #indexResourceSharing(String, ResourceSharing, ResourceVersion, ActionListener)}, and marks the record
+     * when {@code provisional} is set. The migrate API writes provisional records for a type that is not protected yet,
+     * because nothing keeps such a record current; see {@link #replaceProvisionalRecord}.
+     *
+     * @param provisional whether to mark the record with {@value #PROVISIONAL_FIELD}
+     */
+    public void indexResourceSharing(
+        String resourceIndex,
+        ResourceSharing sharingInfo,
+        ResourceVersion version,
+        boolean provisional,
+        ActionListener<ResourceSharing> callerListener
+    ) throws IOException {
         final ActionListener<ResourceSharing> listener = ActionListener.notifyOnce(callerListener);
         String resourceId = sharingInfo.getResourceId();
         // TODO: Once stashContext is replaced with switchContext this call will have to be modified
@@ -895,7 +913,7 @@ public class ResourceSharingIndexHandler {
         try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
             IndexRequest ir = client.prepareIndex(resourceSharingIndex)
                 .setRefreshPolicy(RECORD_WRITE_REFRESH)
-                .setSource(sharingInfo.toXContent(jsonBuilder(), ToXContent.EMPTY_PARAMS))
+                .setSource(recordSource(sharingInfo, provisional))
                 .setOpType(DocWriteRequest.OpType.CREATE) // only create if an entry doesn't exist
                 .setId(resourceId)
                 .request();
@@ -934,6 +952,191 @@ public class ResourceSharingIndexHandler {
                 LOGGER.error("Failed to create [{}] for resource [{}]", resourceSharingIndex, resourceId, e);
                 listener.onFailure(e);
             }));
+        }
+    }
+
+    /**
+     * Marks a record that the migrate API wrote for a type that was not protected. The share, revoke and patch APIs
+     * rewrite the whole record, which removes the mark, so a marked record holds only what migrate wrote.
+     */
+    public static final String PROVISIONAL_FIELD = "migrated_while_unprotected";
+
+    private static Map<String, Object> recordSource(ResourceSharing sharingInfo, boolean provisional) throws IOException {
+        Map<String, Object> source = XContentHelper.convertToMap(
+            BytesReference.bytes(sharingInfo.toXContent(jsonBuilder(), ToXContent.EMPTY_PARAMS)),
+            false,
+            XContentType.JSON
+        ).v2();
+        if (provisional) {
+            source.put(PROVISIONAL_FIELD, true);
+        }
+        return source;
+    }
+
+    /**
+     * Rewrites a record that carries {@value #PROVISIONAL_FIELD} from {@code sharingInfo}, so that changes to the resource
+     * since the last migrate call are in it, then brings the resource's principals in step. A record without the mark
+     * is left as it is: it was created by the index listener, or changed through the share API.
+     *
+     * The record is replaced only while the resource document still has {@code documentVersion}, the version the
+     * record was built from, so a change the index listener applied since then is never overwritten.
+     *
+     * @param documentVersion the version of the resource document that {@code sharingInfo} was built from
+     * @param provisional     whether the new record keeps the mark, because the type is still not protected
+     * @param listener        {@code true} if the record was rewritten, {@code false} if it has no mark, does not exist,
+     *                        or the document changed since {@code documentVersion}
+     */
+    public void replaceProvisionalRecord(
+        String resourceIndex,
+        ResourceSharing sharingInfo,
+        ResourceVersion documentVersion,
+        boolean provisional,
+        ActionListener<Boolean> listener
+    ) {
+        String resourceSharingIndex = getSharingIndex(resourceIndex);
+        String resourceId = sharingInfo.getResourceId();
+        try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
+            client.get(new GetRequest(resourceSharingIndex).id(resourceId), ActionListener.wrap(record -> {
+                if (!record.isExists()
+                    || !Boolean.TRUE.equals(record.getSourceAsMap().get(PROVISIONAL_FIELD))
+                    || !documentVersion.isKnown()) {
+                    ctx.restore();
+                    listener.onResponse(false);
+                    return;
+                }
+                GetRequest documentRead = new GetRequest(resourceIndex).id(resourceId)
+                    .fetchSourceContext(FetchSourceContext.DO_NOT_FETCH_SOURCE);
+                client.get(documentRead, ActionListener.wrap(document -> {
+                    if (!document.isExists() || document.getSeqNo() != documentVersion.seqNo()) {
+                        // The document changed after migrate read it, so the record is replaced on the next run
+                        ctx.restore();
+                        listener.onResponse(false);
+                        return;
+                    }
+                    Map<String, Object> source = recordSource(sharingInfo, provisional);
+                    // The record now holds the document's workspaces at this version, so an older reconcile cannot apply
+                    source.put(WORKSPACES_SEQ_NO_FIELD, documentVersion.seqNo());
+                    IndexRequest ir = client.prepareIndex(resourceSharingIndex)
+                        .setRefreshPolicy(RECORD_WRITE_REFRESH)
+                        .setSource(source)
+                        .setId(resourceId)
+                        .setIfSeqNo(record.getSeqNo())
+                        .setIfPrimaryTerm(record.getPrimaryTerm())
+                        .request();
+                    writeReplacement(ctx, ir, resourceIndex, resourceId, listener);
+                }, e -> {
+                    ctx.restore();
+                    listener.onFailure(e);
+                }));
+            }, e -> {
+                ctx.restore();
+                if (isIndexMissing(e)) {
+                    listener.onResponse(false);
+                } else {
+                    listener.onFailure(e);
+                }
+            }));
+        }
+    }
+
+    /** Writes a replacement record, then brings the resource's principals in step with it. */
+    private void writeReplacement(
+        ThreadContext.StoredContext ctx,
+        IndexRequest ir,
+        String resourceIndex,
+        String resourceId,
+        ActionListener<Boolean> listener
+    ) {
+        client.index(ir, ActionListener.wrap(indexed -> {
+            ctx.restore();
+            syncResourceVisibility(resourceId, resourceIndex, ResourceVersion.UNKNOWN, ActionListener.wrap(written -> {
+                if (written) {
+                    listener.onResponse(true);
+                } else {
+                    listener.onFailure(visibilityUpdateFailed(resourceId, RETRY_REPAIRS, null));
+                }
+            }, listener::onFailure));
+        }, e -> {
+            ctx.restore();
+            if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException) {
+                // The record changed between the read and this write, so it is no longer migrate's to replace
+                listener.onResponse(false);
+            } else {
+                listener.onFailure(e);
+            }
+        }));
+    }
+
+    /**
+     * Deletes the records that carry {@value #PROVISIONAL_FIELD} and whose resource is not in {@code resourceIds}, so a
+     * resource deleted since the last migrate call does not leave a record that a new resource with its id would take.
+     *
+     * @param resourceIds the ids of every resource document in {@code resourceIndex}
+     * @return the ids of the deleted records; a record is kept when its resource exists again or the record changed since
+     *         the scan
+     */
+    public List<String> deleteProvisionalRecordsNotIn(String resourceIndex, Set<String> resourceIds) throws IOException {
+        String resourceSharingIndex = getSharingIndex(resourceIndex);
+        List<SearchHit> stale = new ArrayList<>();
+        try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
+            SearchRequest search = new SearchRequest(resourceSharingIndex).allowPartialSearchResults(false)
+                .scroll(TimeValue.timeValueMinutes(1L))
+                .source(
+                    new SearchSourceBuilder().query(QueryBuilders.termQuery(PROVISIONAL_FIELD, true))
+                        .fetchSource(false)
+                        .seqNoAndPrimaryTerm(true)
+                        .size(1_000)
+                );
+            SearchResponse page;
+            try {
+                page = client.search(search).actionGet();
+            } catch (Exception e) {
+                if (isIndexMissing(e)) {
+                    return List.of();
+                }
+                throw new IOException("Failed to read the provisional records of " + resourceIndex, e);
+            }
+            String scrollId = page.getScrollId();
+            try {
+                while (page.getHits().getHits().length > 0) {
+                    if (page.getFailedShards() > 0) {
+                        throw new IOException("Failed to read the provisional records of " + resourceIndex + ": shards failed");
+                    }
+                    for (SearchHit hit : page.getHits().getHits()) {
+                        if (!resourceIds.contains(hit.getId())) {
+                            stale.add(hit);
+                        }
+                    }
+                    page = client.searchScroll(new SearchScrollRequest(scrollId).scroll(TimeValue.timeValueMinutes(1L))).actionGet();
+                    scrollId = page.getScrollId();
+                }
+            } finally {
+                ClearScrollRequest clear = new ClearScrollRequest();
+                clear.addScrollId(scrollId);
+                client.clearScroll(clear).actionGet();
+            }
+            List<String> deleted = new ArrayList<>();
+            for (SearchHit hit : stale) {
+                // A resource created with the id since the scan takes the record, so the record stays
+                GetRequest documentRead = new GetRequest(resourceIndex).id(hit.getId())
+                    .fetchSourceContext(FetchSourceContext.DO_NOT_FETCH_SOURCE);
+                if (client.get(documentRead).actionGet().isExists()) {
+                    continue;
+                }
+                DeleteRequest delete = new DeleteRequest(resourceSharingIndex, hit.getId()).setIfSeqNo(hit.getSeqNo())
+                    .setIfPrimaryTerm(hit.getPrimaryTerm())
+                    .setRefreshPolicy(RECORD_WRITE_REFRESH);
+                try {
+                    client.delete(delete).actionGet();
+                    deleted.add(hit.getId());
+                } catch (Exception e) {
+                    // A write to the record since the scan, for example by another migrate call, keeps it
+                    if (!(ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException)) {
+                        throw e;
+                    }
+                }
+            }
+            return deleted;
         }
     }
 
