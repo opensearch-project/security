@@ -144,6 +144,8 @@ public class RoleBasedActionPrivilegesTest {
                 assertThat(subject.hasClusterPrivilege(fullAccess, action), isAllowed());
                 assertThat(subject.hasClusterPrivilege(readAccess, action), isForbidden());
             }
+            // The scroll grants do not widen the role to other cluster level read actions.
+            assertThat(subject.hasClusterPrivilege(fullAccess, "indices:data/read/mget"), isForbidden());
         }
 
         @Test
