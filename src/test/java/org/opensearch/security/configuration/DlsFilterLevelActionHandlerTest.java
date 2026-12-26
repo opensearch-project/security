@@ -1086,6 +1086,7 @@ public class DlsFilterLevelActionHandlerTest {
         when(context.getAction()).thenReturn("indices:data/read/search");
         when(context.getRequest()).thenReturn(searchRequest);
         when(context.getResolvedIndices()).thenReturn(resolved);
+        when(context.clusterState()).thenReturn(ClusterState.EMPTY_STATE);
         when(clusterService.state()).thenReturn(mock(ClusterState.class));
         when(restrictions.getIndexMap()).thenAnswer(invocation -> {
             assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is("true"));
@@ -1134,6 +1135,7 @@ public class DlsFilterLevelActionHandlerTest {
         when(context.getAction()).thenReturn("indices:data/read/search");
         when(context.getRequest()).thenReturn(searchRequest);
         when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+        when(context.clusterState()).thenReturn(ClusterState.EMPTY_STATE);
         when(clusterService.state()).thenReturn(mock(ClusterState.class));
         doAnswer(invocation -> {
             assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
@@ -1188,6 +1190,7 @@ public class DlsFilterLevelActionHandlerTest {
         when(context.getAction()).thenReturn("indices:data/read/search");
         when(context.getRequest()).thenReturn(searchRequest);
         when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+        when(context.clusterState()).thenReturn(ClusterState.EMPTY_STATE);
         when(clusterService.state()).thenReturn(mock(ClusterState.class));
 
         boolean result = DlsFilterLevelActionHandler.handle(
@@ -1275,6 +1278,7 @@ public class DlsFilterLevelActionHandlerTest {
             when(context.getAction()).thenReturn("indices:data/read/test");
             when(context.getRequest()).thenReturn(request);
             when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+            when(context.clusterState()).thenReturn(ClusterState.EMPTY_STATE);
             DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
             when(rule.getQueryBuilder()).thenReturn(QueryBuilders.termQuery("tenant", "allowed"));
             IndexToRuleMap<DlsRestriction> restrictions = new IndexToRuleMap<>(ImmutableMap.of("index", new DlsRestriction(List.of(rule))));
@@ -1335,6 +1339,7 @@ public class DlsFilterLevelActionHandlerTest {
         when(context.getAction()).thenReturn("indices:data/read/search");
         when(context.getRequest()).thenReturn(request);
         when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+        when(context.clusterState()).thenReturn(ClusterState.EMPTY_STATE);
         DocumentPrivileges.RenderedDlsQuery rule = mock(DocumentPrivileges.RenderedDlsQuery.class);
         QueryBuilder dls = QueryBuilders.termQuery("tenant", "allowed");
         when(rule.getQueryBuilder()).thenReturn(dls);
@@ -1386,6 +1391,7 @@ public class DlsFilterLevelActionHandlerTest {
             when(context.getAction()).thenReturn("indices:data/read/search");
             when(context.getRequest()).thenReturn(request);
             when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of("index"));
+            when(context.clusterState()).thenReturn(ClusterState.EMPTY_STATE);
             ClusterService clusterService = mock(ClusterService.class);
             when(clusterService.state()).thenReturn(mock(ClusterState.class));
             Client client = mock(Client.class);

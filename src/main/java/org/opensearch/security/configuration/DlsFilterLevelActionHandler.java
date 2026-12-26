@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -38,6 +39,7 @@ import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchScrollAction;
 import org.opensearch.action.support.ContextPreservingActionListener;
+import org.opensearch.cluster.ClusterState;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.metadata.OptionallyResolvedIndices;
 import org.opensearch.cluster.metadata.ResolvedIndices;
@@ -159,6 +161,7 @@ public class DlsFilterLevelActionHandler {
     private final ActionListener<?> listener;
     private final IndexToRuleMap<DlsRestriction> dlsRestrictionMap;
     private final OptionallyResolvedIndices resolved;
+    private final Set<String> indices;
     private final boolean requiresIndexScoping;
     private final Client nodeClient;
     private final ClusterService clusterService;
@@ -187,9 +190,23 @@ public class DlsFilterLevelActionHandler {
         this.threadContext = threadContext;
         this.queryHandling = queryHandling;
 
-        this.requiresIndexScoping = resolved instanceof ResolvedIndices resolvedIndices
-            ? resolvedIndices.local().names().size() != 1
-            : true;
+        this.indices = indexNames(resolved, context.clusterState());
+        this.requiresIndexScoping = !(resolved instanceof ResolvedIndices) || indices.size() != 1;
+    }
+
+    /**
+     * Returns the names of the indices that the request reads. DLS rules are looked up and applied per index, so an alias
+     * or a data stream is replaced by its member indices.
+     *
+     * @param resolved the indices of the request
+     * @param clusterState the cluster state used to look up aliases and data streams
+     * @return the concrete index names; for indices that could not be resolved, every name in the cluster, including
+     *         alias and data stream names
+     */
+    static Set<String> indexNames(OptionallyResolvedIndices resolved, ClusterState clusterState) {
+        return resolved instanceof ResolvedIndices resolvedIndices
+            ? resolvedIndices.local().namesOfIndices(clusterState)
+            : resolved.local().names(clusterState);
     }
 
     private boolean handle() {
@@ -805,65 +822,62 @@ public class DlsFilterLevelActionHandler {
         BoolQueryBuilder dlsQueryBuilder = QueryBuilders.boolQuery().minimumShouldMatch(1);
         DocumentAllowList documentAllowlist = new DocumentAllowList();
 
-        int queryCount = 0;
-
-        Set<String> indices = resolved.local().names(clusterService.state());
+        // Indices are grouped by their DLS query, so the filter has one clause per distinct query and stays within the boolean
+        // clause limit for searches over many indices.
+        List<String> unrestrictedIndices = new ArrayList<>();
+        Map<String, DocumentPrivileges.RenderedDlsQuery> queriesBySource = new LinkedHashMap<>();
+        Map<String, List<String>> indicesBySource = new HashMap<>();
 
         for (String index : indices) {
-            String prefixedIndex;
-
-            if (localClusterAlias != null) {
-                prefixedIndex = localClusterAlias + ":" + index;
-            } else {
-                prefixedIndex = index;
-            }
-
+            String prefixedIndex = localClusterAlias != null ? localClusterAlias + ":" + index : index;
             DlsRestriction dlsRestriction = filterLevelQueries.get(index);
 
             if (dlsRestriction == null || dlsRestriction.isUnrestricted()) {
-                if (requiresIndexScoping) {
-                    // This index has no DLS configured, thus it is unrestricted.
-                    // To allow the index in a complex query, we need to add the query below to let the index pass.
-                    dlsQueryBuilder.should(QueryBuilders.termQuery("_index", prefixedIndex));
-                }
+                unrestrictedIndices.add(prefixedIndex);
                 continue;
             }
 
             for (DocumentPrivileges.RenderedDlsQuery parsedDlsQuery : dlsRestriction.getQueries()) {
-                queryCount++;
-
-                if (!requiresIndexScoping) {
-                    dlsQueryBuilder.should(parsedDlsQuery.getQueryBuilder());
-                } else {
-                    // The original request referred to several indices. That's why we have to scope each query to the index it is meant for
-                    dlsQueryBuilder.should(
-                        QueryBuilders.boolQuery()
-                            .must(QueryBuilders.termQuery("_index", prefixedIndex))
-                            .must(parsedDlsQuery.getQueryBuilder())
-                    );
-                }
-
-                Set<QueryBuilder> queryBuilders = QueryBuilderTraverser.findAll(
-                    parsedDlsQuery.getQueryBuilder(),
-                    (q) -> (q instanceof TermsQueryBuilder) && ((TermsQueryBuilder) q).termsLookup() != null
-                );
-
-                for (QueryBuilder queryBuilder : queryBuilders) {
-                    TermsQueryBuilder termsQueryBuilder = (TermsQueryBuilder) queryBuilder;
-                    final var lookupIndex = termsQueryBuilder.termsLookup().index();
-                    final var lookupId = termsQueryBuilder.termsLookup().id();
-
-                    if (lookupId != null) {
-                        documentAllowlist.add(lookupIndex, lookupId);
-                    } else {
-                        documentAllowlist.add(lookupIndex, DocumentAllowList.ANY_DOCUMENT_ID);
-                    }
-                }
+                queriesBySource.putIfAbsent(parsedDlsQuery.getRenderedSource(), parsedDlsQuery);
+                indicesBySource.computeIfAbsent(parsedDlsQuery.getRenderedSource(), source -> new ArrayList<>()).add(prefixedIndex);
             }
-
         }
 
-        return queryCount == 0 ? null : new DlsFilter(dlsQueryBuilder, documentAllowlist);
+        for (Map.Entry<String, DocumentPrivileges.RenderedDlsQuery> entry : queriesBySource.entrySet()) {
+            QueryBuilder dlsQuery = entry.getValue().getQueryBuilder();
+
+            if (!requiresIndexScoping) {
+                dlsQueryBuilder.should(dlsQuery);
+            } else {
+                // The request reads several indices, so each query is scoped to the indices it is meant for.
+                dlsQueryBuilder.should(
+                    QueryBuilders.boolQuery().must(QueryBuilders.termsQuery("_index", indicesBySource.get(entry.getKey()))).must(dlsQuery)
+                );
+            }
+
+            Set<QueryBuilder> queryBuilders = QueryBuilderTraverser.findAll(
+                dlsQuery,
+                (q) -> (q instanceof TermsQueryBuilder) && ((TermsQueryBuilder) q).termsLookup() != null
+            );
+
+            for (QueryBuilder queryBuilder : queryBuilders) {
+                TermsQueryBuilder termsQueryBuilder = (TermsQueryBuilder) queryBuilder;
+                final var lookupIndex = termsQueryBuilder.termsLookup().index();
+                final var lookupId = termsQueryBuilder.termsLookup().id();
+
+                if (lookupId != null) {
+                    documentAllowlist.add(lookupIndex, lookupId);
+                } else {
+                    documentAllowlist.add(lookupIndex, DocumentAllowList.ANY_DOCUMENT_ID);
+                }
+            }
+        }
+
+        if (requiresIndexScoping && !unrestrictedIndices.isEmpty()) {
+            dlsQueryBuilder.should(QueryBuilders.termsQuery("_index", unrestrictedIndices));
+        }
+
+        return queriesBySource.isEmpty() ? null : new DlsFilter(dlsQueryBuilder, documentAllowlist);
     }
 
     private record DlsFilter(BoolQueryBuilder query, DocumentAllowList lookupDocuments) {

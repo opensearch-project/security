@@ -222,16 +222,12 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
         DocumentAllowList documentAllowList = DocumentAllowList.get(threadContext);
 
-        if (resolved instanceof ResolvedIndices resolvedIndices
-            && resolvedIndices.local()
-                .namesOfIndices(context.clusterState())
-                .stream()
-                .anyMatch(index -> documentAllowList.isAllowed(index, DocumentAllowList.ANY_DOCUMENT_ID))) {
+        if (resolved instanceof ResolvedIndices resolvedIndices) {
+            Set<String> indices = resolvedIndices.local().namesOfIndices(context.clusterState());
             // The documentAllowList is needed here for Dashboards multi tenancy which can redirect index accesses to indices for which no
             // normal index privileges are present
             // If we would not use the documentAllowList here, the index would appear to be protected
-
-            if (resolvedIndices.local().names().size() == 1) {
+            if (documentAllowList.isAllowedForAllIndices(indices)) {
                 return true;
             }
         }
@@ -273,12 +269,14 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
             if (mode == Mode.FILTER_LEVEL) {
                 doFilterLevelDls = true;
-                dlsRestrictionMap = config.getDocumentPrivileges().getRestrictions(context, resolved.local().names(context.clusterState()));
+                dlsRestrictionMap = config.getDocumentPrivileges()
+                    .getRestrictions(context, DlsFilterLevelActionHandler.indexNames(resolved, context.clusterState()));
             } else if (mode == Mode.LUCENE_LEVEL) {
                 doFilterLevelDls = false;
             } else { // mode == Mode.ADAPTIVE
                 Mode modeByHeader = getDlsModeHeader();
-                dlsRestrictionMap = config.getDocumentPrivileges().getRestrictions(context, resolved.local().names(context.clusterState()));
+                dlsRestrictionMap = config.getDocumentPrivileges()
+                    .getRestrictions(context, DlsFilterLevelActionHandler.indexNames(resolved, context.clusterState()));
 
                 if (modeByHeader == Mode.FILTER_LEVEL) {
                     doFilterLevelDls = true;
