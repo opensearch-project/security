@@ -123,11 +123,15 @@ public class BackendRegistry {
     private Cache<RoleCacheKey, Set<String>> restRoleCache; //
 
     /**
-     * Key of {@link #restRoleCache}: the user name and the backend roles the user had before the authorizers ran.
-     * Authenticators such as JWT, OIDC and proxy authentication take backend roles from the request, so they can differ
-     * between requests of the same user, and the roles resolved for one request must not be reused for another.
+     * Key of {@link #restRoleCache}: the auth domain that authenticated the user, the user name, and the backend roles the
+     * user had before the authorizers ran. Authenticators such as JWT, OIDC and proxy authentication take backend roles
+     * from the request, so they can differ between requests of the same user. The authorizers can also resolve different
+     * roles for the same name in different auth domains: LDAP authorization searches by the DN an LDAP authentication
+     * backend found, and its skip_users setting can skip a user that another domain authenticated. Roles resolved for one
+     * request must not be reused for another. Auth domains compare by identity; all caches are invalidated when the
+     * security configuration, and with it the auth domains, change.
      */
-    private record RoleCacheKey(String username, ImmutableSet<String> backendRoles) {
+    private record RoleCacheKey(AuthDomain authDomain, String username, ImmutableSet<String> backendRoles) {
     }
 
     private void createCaches() {
@@ -528,7 +532,7 @@ public class BackendRegistry {
             Populates associated roles for the authenticated user.
              */
             try {
-                authenticatedUser = authcz(userCache, restRoleCache, ac, authDomain.getBackend(), restAuthorizers);
+                authenticatedUser = authcz(userCache, restRoleCache, ac, authDomain, restAuthorizers);
             } catch (AuthBackendThrottledException e) {
                 if (isDebugEnabled) {
                     log.debug(
@@ -844,8 +848,8 @@ public class BackendRegistry {
                     Optional<User> impersonatedUser = impersonationBackend.impersonate(user);
                     if (impersonatedUser.isPresent()) {
                         AuthenticationContext context = new AuthenticationContext(new AuthCredentials(user.getName()));
-                        return authz(context, impersonatedUser.get(), null, authorizers); // no role cache because no miss here in case of
-                                                                                          // noop
+                        return authz(context, impersonatedUser.get(), null, null, authorizers); // no role cache because no miss here in
+                                                                                                // case of noop
                     }
 
                     if (isDebugEnabled) {
@@ -866,6 +870,7 @@ public class BackendRegistry {
         AuthenticationContext context,
         User authenticatedUser,
         Cache<RoleCacheKey, Set<String>> roleCache,
+        final AuthDomain authDomain,
         final Set<AuthorizationBackend> authorizers
     ) {
 
@@ -876,7 +881,7 @@ public class BackendRegistry {
         // the key holds the roles from authentication, before the authorizers add theirs
         final RoleCacheKey roleCacheKey = roleCache == null
             ? null
-            : new RoleCacheKey(authenticatedUser.getName(), authenticatedUser.getRoles());
+            : new RoleCacheKey(authDomain, authenticatedUser.getName(), authenticatedUser.getRoles());
 
         if (roleCache != null) {
 
@@ -928,13 +933,14 @@ public class BackendRegistry {
         final Cache<AuthCredentials, User> cache,
         Cache<RoleCacheKey, Set<String>> roleCache,
         final AuthCredentials ac,
-        final AuthenticationBackend authBackend,
+        final AuthDomain authDomain,
         final Set<AuthorizationBackend> authorizers
     ) {
         if (ac == null) {
             return null;
         }
 
+        final AuthenticationBackend authBackend = authDomain.getBackend();
         AuthenticationContext context = new AuthenticationContext(ac);
 
         try {
@@ -961,7 +967,7 @@ public class BackendRegistry {
                             );
                         }
                         final User authenticatedUser = authBackend.authenticate(context);
-                        return authz(context, authenticatedUser, roleCache, authorizers);
+                        return authz(context, authenticatedUser, roleCache, authDomain, authorizers);
                     }
                 });
             } catch (UncheckedExecutionException e) {

@@ -38,8 +38,11 @@ import org.opensearch.security.user.AuthCredentials;
 import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
 
+import org.ldaptive.LdapEntry;
+
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -48,8 +51,9 @@ import static org.mockito.Mockito.when;
 
 /**
  * Backend roles cached by {@link BackendRegistry} after the authorizers ran. Authenticators such as JWT, OIDC and proxy
- * authentication take backend roles from the request, so roles resolved for one request must not be reused for a request
- * of the same user that brings other roles.
+ * authentication take backend roles from the request, and authorizers can resolve different roles for the same name in
+ * different auth domains, so roles resolved for one request must not be reused for a request of the same user that brings
+ * other roles or comes through another auth domain.
  */
 public class BackendRegistryRoleCacheTest {
 
@@ -162,6 +166,36 @@ public class BackendRegistryRoleCacheTest {
     }
 
     @Test
+    public void ldapLoginDoesNotGiveItsDirectoryGroupsToATokenLoginOfTheSameName() {
+        BackendRegistry registry = registry(List.of(tokenDomain(), ldapDomain()), dnOnlyAuthorizer());
+
+        assertThat(login(registry, basic("spock")).getRoles(), containsInAnyOrder(DIRECTORY_GROUP));
+        assertThat(login(registry, token("spock", "group_a")).getRoles(), containsInAnyOrder("group_a"));
+        assertThat(login(registry, token("spock")).getRoles(), is(empty()));
+    }
+
+    @Test
+    public void tokenLoginDoesNotHideTheDirectoryGroupsOfAnLdapLoginOfTheSameName() {
+        BackendRegistry registry = registry(List.of(tokenDomain(), ldapDomain()), dnOnlyAuthorizer());
+
+        assertThat(login(registry, token("spock")).getRoles(), is(empty()));
+        assertThat(login(registry, basic("spock")).getRoles(), containsInAnyOrder(DIRECTORY_GROUP));
+    }
+
+    @Test
+    public void eachAuthDomainResolvesAndCachesItsOwnRoles() {
+        BackendRegistry registry = registry(List.of(tokenDomain(), ldapDomain()), dnOnlyAuthorizer());
+
+        // both logins bring no backend roles, so only the auth domain tells them apart
+        login(registry, token("spock"));
+        login(registry, basic("spock"));
+        login(registry, token("spock"));
+
+        // one resolution per auth domain; the second token login is served from the cache
+        assertThat(authorizerCalls.get(), is(2));
+    }
+
+    @Test
     public void passwordLoginsKeepUsingTheUserCache() {
         AtomicInteger authentications = new AtomicInteger();
         BackendRegistry registry = registry(basicDomain(authentications), directoryAuthorizer());
@@ -174,6 +208,10 @@ public class BackendRegistryRoleCacheTest {
     }
 
     private BackendRegistry registry(AuthDomain domain, AuthorizationBackend authorizer) {
+        return registry(List.of(domain), authorizer);
+    }
+
+    private BackendRegistry registry(List<AuthDomain> domains, AuthorizationBackend authorizer) {
         BackendRegistry registry = new BackendRegistry(
             Settings.EMPTY,
             adminDns,
@@ -185,7 +223,7 @@ public class BackendRegistryRoleCacheTest {
         );
         DynamicConfigModel dcm = mock(DynamicConfigModel.class);
         when(dcm.isAnonymousAuthenticationEnabled()).thenReturn(false);
-        when(dcm.getRestAuthDomains()).thenReturn(new TreeSet<>(List.of(domain)));
+        when(dcm.getRestAuthDomains()).thenReturn(new TreeSet<>(domains));
         when(dcm.getRestAuthorizers()).thenReturn(Set.of(authorizer));
         when(dcm.getIpAuthFailureListeners()).thenReturn(List.of());
         when(dcm.getAuthBackendFailureListeners()).thenReturn(ImmutableMultimap.of());
@@ -202,18 +240,38 @@ public class BackendRegistryRoleCacheTest {
         when(authenticator.getType()).thenReturn("jwt");
         when(authenticator.extractCredentials(any(), any())).thenAnswer(invocation -> {
             TestRequest request = invocation.getArgument(0);
-            return new AuthCredentials(request.user, request.roles).markComplete();
+            return request.withPassword ? null : new AuthCredentials(request.user, request.roles).markComplete();
         });
         return new AuthDomain(new NoOpAuthenticationBackend(Settings.EMPTY, null), authenticator, false, 0);
     }
 
-    private static AuthDomain basicDomain(AtomicInteger authentications) {
+    private static HTTPAuthenticator basicAuthenticator() {
         HTTPAuthenticator authenticator = mock(HTTPAuthenticator.class);
         when(authenticator.getType()).thenReturn("basic");
         when(authenticator.extractCredentials(any(), any())).thenAnswer(invocation -> {
             TestRequest request = invocation.getArgument(0);
-            return new AuthCredentials(request.user, "secret".getBytes(StandardCharsets.UTF_8)).markComplete();
+            return request.withPassword
+                ? new AuthCredentials(request.user, "secret".getBytes(StandardCharsets.UTF_8)).markComplete()
+                : null;
         });
+        return authenticator;
+    }
+
+    /** Like the LDAP authentication backends: passes the LDAP entry it found to the authorizers. */
+    private static AuthDomain ldapDomain() {
+        AuthenticationBackend backend = mock(AuthenticationBackend.class);
+        when(backend.getType()).thenReturn("ldap");
+        when(backend.authenticate(any())).thenAnswer(invocation -> {
+            AuthenticationContext context = invocation.getArgument(0);
+            String username = context.getCredentials().getUsername();
+            context.addContextData(LdapEntry.class, new LdapEntry("cn=" + username + ",ou=people,o=test.org"));
+            return new User(username);
+        });
+        return new AuthDomain(backend, basicAuthenticator(), false, 1);
+    }
+
+    private static AuthDomain basicDomain(AtomicInteger authentications) {
+        HTTPAuthenticator authenticator = basicAuthenticator();
         AuthenticationBackend backend = mock(AuthenticationBackend.class);
         when(backend.getType()).thenReturn("internal");
         when(backend.authenticate(any())).thenAnswer(invocation -> {
@@ -231,6 +289,22 @@ public class BackendRegistryRoleCacheTest {
         when(authorizer.addRoles(any(), any())).thenAnswer(invocation -> {
             authorizerCalls.incrementAndGet();
             return invocation.getArgument(0);
+        });
+        return authorizer;
+    }
+
+    /**
+     * Like LDAP authorization with skip_users matching only names that are not DNs: it adds its group for a user an LDAP
+     * authentication backend found, and skips users of other auth domains.
+     */
+    private AuthorizationBackend dnOnlyAuthorizer() {
+        AuthorizationBackend authorizer = mock(AuthorizationBackend.class);
+        when(authorizer.getType()).thenReturn("ldap2");
+        when(authorizer.addRoles(any(), any())).thenAnswer(invocation -> {
+            authorizerCalls.incrementAndGet();
+            User user = invocation.getArgument(0);
+            AuthenticationContext context = invocation.getArgument(1);
+            return context.getContextData(LdapEntry.class).isPresent() ? user.withRoles(DIRECTORY_GROUP) : user;
         });
         return authorizer;
     }
@@ -256,21 +330,23 @@ public class BackendRegistryRoleCacheTest {
     }
 
     private static TestRequest token(String user, String... roles) {
-        return new TestRequest(user, roles);
+        return new TestRequest(user, false, roles);
     }
 
     private static TestRequest basic(String user) {
-        return new TestRequest(user);
+        return new TestRequest(user, true);
     }
 
     private static final class TestRequest implements SecurityRequestChannel {
 
         private final String user;
+        private final boolean withPassword;
         private final String[] roles;
         private SecurityResponse queued;
 
-        private TestRequest(String user, String... roles) {
+        private TestRequest(String user, boolean withPassword, String... roles) {
             this.user = user;
+            this.withPassword = withPassword;
             this.roles = roles;
         }
 
