@@ -41,10 +41,13 @@ public class ConfigurationRepositoryReloadThreadTest {
         Set<CType<?>> requestedConfigTypes = Set.of(CType.INTERNALUSERS, CType.ROLES);
         AtomicInteger reloadCounter = new AtomicInteger(0);
         Set<CType<?>> reloadedConfigTypes = Collections.synchronizedSet(new HashSet<>());
-        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(settings, (configTypes) -> {
-            reloadCounter.incrementAndGet();
-            reloadedConfigTypes.addAll(configTypes);
-        });
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes, userCacheInvalidationUsers) -> {
+                reloadCounter.incrementAndGet();
+                reloadedConfigTypes.addAll(configTypes);
+            }
+        );
         subject.start();
         subject.requestReload(requestedConfigTypes, null);
 
@@ -57,10 +60,13 @@ public class ConfigurationRepositoryReloadThreadTest {
     public void twoRequestsBeforeStart() {
         AtomicInteger reloadCounter = new AtomicInteger(0);
         Set<CType<?>> reloadedConfigTypes = Collections.synchronizedSet(new HashSet<>());
-        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(settings, (configTypes) -> {
-            reloadCounter.incrementAndGet();
-            reloadedConfigTypes.addAll(configTypes);
-        });
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes, userCacheInvalidationUsers) -> {
+                reloadCounter.incrementAndGet();
+                reloadedConfigTypes.addAll(configTypes);
+            }
+        );
         subject.requestReload(Set.of(CType.INTERNALUSERS), null);
         subject.requestReload(Set.of(CType.ROLES), null);
         subject.start();
@@ -81,11 +87,14 @@ public class ConfigurationRepositoryReloadThreadTest {
         // avoid using Thread.sleep() calls.
         AtomicBoolean reloadContinueCondition = new AtomicBoolean(false);
         Set<CType<?>> reloadedConfigTypes = Collections.synchronizedSet(new HashSet<>());
-        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(settings, (configTypes) -> {
-            reloadCounter.incrementAndGet();
-            reloadedConfigTypes.addAll(configTypes);
-            await().until(reloadContinueCondition::get);
-        });
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes, userCacheInvalidationUsers) -> {
+                reloadCounter.incrementAndGet();
+                reloadedConfigTypes.addAll(configTypes);
+                await().until(reloadContinueCondition::get);
+            }
+        );
         subject.start();
         subject.requestReload(Set.of(CType.INTERNALUSERS), null);
         await().until(subject::queueIsEmpty);
@@ -111,11 +120,14 @@ public class ConfigurationRepositoryReloadThreadTest {
         // avoid using Thread.sleep() calls.
         AtomicBoolean reloadContinueCondition = new AtomicBoolean(false);
         Set<CType<?>> reloadedConfigTypes = Collections.synchronizedSet(new HashSet<>());
-        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(settings, (configTypes) -> {
-            reloadCounter.incrementAndGet();
-            reloadedConfigTypes.addAll(configTypes);
-            await().until(reloadContinueCondition::get);
-        });
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes, userCacheInvalidationUsers) -> {
+                reloadCounter.incrementAndGet();
+                reloadedConfigTypes.addAll(configTypes);
+                await().until(reloadContinueCondition::get);
+            }
+        );
         subject.start();
         subject.requestReload(Set.of(CType.INTERNALUSERS), null);
         await().until(subject::queueIsEmpty);
@@ -142,11 +154,14 @@ public class ConfigurationRepositoryReloadThreadTest {
         // avoid using Thread.sleep() calls.
         AtomicBoolean reloadContinueCondition = new AtomicBoolean(false);
         Set<CType<?>> reloadedConfigTypes = Collections.synchronizedSet(new HashSet<>());
-        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(settings, (configTypes) -> {
-            reloadCounter.incrementAndGet();
-            reloadedConfigTypes.addAll(configTypes);
-            await().until(reloadContinueCondition::get);
-        });
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes, userCacheInvalidationUsers) -> {
+                reloadCounter.incrementAndGet();
+                reloadedConfigTypes.addAll(configTypes);
+                await().until(reloadContinueCondition::get);
+            }
+        );
         subject.start();
         subject.requestReload(Set.of(CType.INTERNALUSERS), null);
         await().until(subject::queueIsEmpty);
@@ -170,14 +185,17 @@ public class ConfigurationRepositoryReloadThreadTest {
     public void threadContinuesDespiteException() {
         AtomicInteger reloadCounter = new AtomicInteger(0);
         Set<CType<?>> reloadedConfigTypes = Collections.synchronizedSet(new HashSet<>());
-        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(settings, (configTypes) -> {
-            reloadCounter.incrementAndGet();
-            reloadedConfigTypes.addAll(configTypes);
-            if (configTypes.contains(CType.AUDIT)) {
-                // We use the config type AUDIT to request an exception for testing
-                throw new RuntimeException("Throwing exception, as requested");
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes, userCacheInvalidationUsers) -> {
+                reloadCounter.incrementAndGet();
+                reloadedConfigTypes.addAll(configTypes);
+                if (configTypes.contains(CType.AUDIT)) {
+                    // We use the config type AUDIT to request an exception for testing
+                    throw new RuntimeException("Throwing exception, as requested");
+                }
             }
-        });
+        );
         subject.start();
         subject.requestReload(Set.of(CType.AUDIT), null);
         await().until(subject::queueIsEmpty);
@@ -191,7 +209,10 @@ public class ConfigurationRepositoryReloadThreadTest {
 
     @Test
     public void stopTerminatesIdleThread() {
-        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(settings, (configTypes) -> {});
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes, userCacheInvalidationUsers) -> {}
+        );
         subject.start();
         subject.requestReload(Set.of(CType.ROLES), null);
         await().until(subject::isIdle);
@@ -205,15 +226,18 @@ public class ConfigurationRepositoryReloadThreadTest {
     @Test
     public void stopTerminatesThreadDuringReload() {
         AtomicBoolean reloadStarted = new AtomicBoolean(false);
-        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(settings, (configTypes) -> {
-            reloadStarted.set(true);
-            try {
-                new CountDownLatch(1).await();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException(e);
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes, userCacheInvalidationUsers) -> {
+                reloadStarted.set(true);
+                try {
+                    new CountDownLatch(1).await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(e);
+                }
             }
-        });
+        );
         subject.start();
         subject.requestReload(Set.of(CType.ROLES), null);
         await().until(reloadStarted::get);
@@ -229,7 +253,7 @@ public class ConfigurationRepositoryReloadThreadTest {
         AtomicReference<Exception> failure = new AtomicReference<>();
         ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
             settings,
-            (configTypes) -> reloadCounter.incrementAndGet()
+            (configTypes, userCacheInvalidationUsers) -> reloadCounter.incrementAndGet()
         );
         subject.requestReload(Set.of(CType.ROLES), ActionListener.wrap(response -> {}, failure::set));
 
@@ -247,7 +271,7 @@ public class ConfigurationRepositoryReloadThreadTest {
         AtomicReference<Exception> failure = new AtomicReference<>();
         ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
             settings,
-            (configTypes) -> reloadCounter.incrementAndGet()
+            (configTypes, userCacheInvalidationUsers) -> reloadCounter.incrementAndGet()
         );
         subject.start();
         subject.stop();
@@ -258,6 +282,36 @@ public class ConfigurationRepositoryReloadThreadTest {
         assertNotNull("The request after stop was notified with a failure", failure.get());
         assertTrue("Nothing is queued after stop", subject.isIdle());
         assertEquals("No reload has been performed", 0, reloadCounter.get());
+    }
+
+    @Test
+    public void coalescesInternalUserInvalidationNames() {
+        AtomicReference<String[]> invalidatedUsers = new AtomicReference<>();
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes, userCacheInvalidationUsers) -> invalidatedUsers.set(userCacheInvalidationUsers)
+        );
+        subject.requestReload(Set.of(CType.INTERNALUSERS), new String[] { "alice" }, null);
+        subject.requestReload(Set.of(CType.INTERNALUSERS), new String[] { "bob" }, null);
+        subject.start();
+
+        await().until(subject::isIdle);
+        assertEquals(Set.of("alice", "bob"), Set.of(invalidatedUsers.get()));
+    }
+
+    @Test
+    public void fallsBackToFullInvalidationWhenReloadTypesMix() {
+        AtomicReference<String[]> invalidatedUsers = new AtomicReference<>(new String[] { "sentinel" });
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes, userCacheInvalidationUsers) -> invalidatedUsers.set(userCacheInvalidationUsers)
+        );
+        subject.requestReload(Set.of(CType.INTERNALUSERS), new String[] { "alice" }, null);
+        subject.requestReload(Set.of(CType.ROLES), null, null);
+        subject.start();
+
+        await().until(subject::isIdle);
+        assertEquals(null, invalidatedUsers.get());
     }
 
 }

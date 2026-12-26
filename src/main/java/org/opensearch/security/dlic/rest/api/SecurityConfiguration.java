@@ -28,16 +28,29 @@ public class SecurityConfiguration {
 
     private final SecurityDynamicConfiguration<?> configuration;
 
+    private final String[] affectedEntityNames;
+
     private SecurityConfiguration(
         final String entityName,
         final boolean entityExists,
         final JsonNode requestContent,
         final SecurityDynamicConfiguration<?> configuration
     ) {
+        this(entityName, entityExists, requestContent, configuration, null);
+    }
+
+    private SecurityConfiguration(
+        final String entityName,
+        final boolean entityExists,
+        final JsonNode requestContent,
+        final SecurityDynamicConfiguration<?> configuration,
+        final String[] affectedEntityNames
+    ) {
         this.entityName = entityName;
         this.entityExists = entityExists;
         this.requestContent = requestContent;
         this.configuration = configuration;
+        this.affectedEntityNames = affectedEntityNames;
     }
 
     private SecurityConfiguration(
@@ -66,6 +79,21 @@ public class SecurityConfiguration {
 
     public String entityName() {
         return maybeEntityName().orElse("empty");
+    }
+
+    /**
+     * Entity names touched by this write. Single-entity requests return that name;
+     * multi-entity patches return every patched name. {@code null} means the set is unknown.
+     */
+    public String[] affectedEntityNames() {
+        if (affectedEntityNames != null && affectedEntityNames.length > 0) {
+            return affectedEntityNames;
+        }
+        return maybeEntityName().map(name -> new String[] { name }).orElse(null);
+    }
+
+    public SecurityConfiguration withAffectedEntityNames(final String[] affectedEntityNames) {
+        return new SecurityConfiguration(entityName, entityExists, requestContent, configuration, affectedEntityNames);
     }
 
     public static SecurityConfiguration of(final String entityName, final SecurityDynamicConfiguration<?> configuration) {

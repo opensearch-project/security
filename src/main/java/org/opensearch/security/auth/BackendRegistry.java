@@ -251,7 +251,7 @@ public class BackendRegistry {
     @Subscribe
     public void onDynamicConfigModelChanged(DynamicConfigModel dcm) {
 
-        invalidateCache();
+        invalidateUserCacheAfterConfigChange(dcm);
         anonymousAuthEnabled = dcm.isAnonymousAuthenticationEnabled()// config.dynamic.http.anonymous_auth_enabled
             && !opensearchSettings.getAsBoolean(ConfigConstants.SECURITY_COMPLIANCE_DISABLE_ANONYMOUS_AUTHENTICATION, false);
 
@@ -266,6 +266,15 @@ public class BackendRegistry {
 
         // OpenSearch Security no default authc
         initialized = !restAuthDomains.isEmpty() || anonymousAuthEnabled || injectedUserEnabled;
+    }
+
+    private void invalidateUserCacheAfterConfigChange(final DynamicConfigModel dcm) {
+        final String[] users = dcm.getUserCacheInvalidationUsers();
+        if (users != null && users.length > 0) {
+            invalidateUserCache(users);
+        } else {
+            invalidateCache();
+        }
     }
 
     /**
