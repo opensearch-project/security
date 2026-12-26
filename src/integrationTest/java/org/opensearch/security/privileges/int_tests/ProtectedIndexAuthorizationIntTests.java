@@ -29,6 +29,7 @@ import org.opensearch.test.framework.data.TestAlias;
 import org.opensearch.test.framework.data.TestIndex;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.is;
 import static org.opensearch.test.framework.TestSecurityConfig.AuthcDomain.AUTHC_HTTPBASIC_INTERNAL;
 import static org.opensearch.test.framework.cluster.TestRestClient.json;
 import static org.opensearch.test.framework.matcher.RestIndexMatchers.IndexMatcher;
@@ -36,6 +37,7 @@ import static org.opensearch.test.framework.matcher.RestIndexMatchers.OnResponse
 import static org.opensearch.test.framework.matcher.RestIndexMatchers.OnUserIndexMatcher.limitedTo;
 import static org.opensearch.test.framework.matcher.RestMatchers.isCreated;
 import static org.opensearch.test.framework.matcher.RestMatchers.isForbidden;
+import static org.opensearch.test.framework.matcher.RestMatchers.isNotFound;
 import static org.opensearch.test.framework.matcher.RestMatchers.isOk;
 
 /**
@@ -307,6 +309,37 @@ public class ProtectedIndexAuthorizationIntTests {
                     {"actions": [{"remove": {"index": "protected_index1", "alias": "%s"}}]}
                     """.formatted(aliasName);
                 adminRestClient.postJson("_aliases", removeAliasBody);
+            }
+        }
+    }
+
+    /**
+     * Clones a protected index to a name outside the protected pattern and searches the clone. Users without a
+     * protected index role must not be able to read the protected documents through the clone.
+     */
+    @Test
+    public void cloneAndSearch_protectedIndex() {
+        String cloneTarget = "clone_of_protected_index2";
+        try (TestRestClient restClient = cluster.getRestClient(user)) {
+            // A clone needs a write-blocked source
+            TestRestClient.HttpResponse blockResponse = restClient.put("protected_index2/_block/write");
+            TestRestClient.HttpResponse cloneResponse = restClient.post("protected_index2/_clone/" + cloneTarget);
+
+            TestRestClient.HttpResponse response = restClient.postJson(cloneTarget + "/_search", "{\"query\": {\"match_all\": {}}}");
+            if (user == PROTECTED_INDEX_USER) {
+                assertThat(blockResponse, isOk());
+                assertThat(cloneResponse, isOk());
+                assertThat(response, isOk());
+                assertThat(response.getIntFromJsonBody("/hits/total/value"), is(protected_index2.documentIds().size()));
+            } else {
+                assertThat(blockResponse, isForbidden());
+                assertThat(cloneResponse, isForbidden());
+                assertThat(response, isNotFound());
+            }
+        } finally {
+            delete(cloneTarget);
+            try (TestRestClient adminRestClient = cluster.getAdminCertRestClient()) {
+                adminRestClient.putJson("protected_index2/_settings", "{\"index.blocks.write\": null}");
             }
         }
     }
