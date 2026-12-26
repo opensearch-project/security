@@ -34,10 +34,13 @@ import org.opensearch.action.get.MultiGetItemResponse;
 import org.opensearch.action.get.MultiGetRequest;
 import org.opensearch.action.get.MultiGetResponse;
 import org.opensearch.action.search.MultiSearchRequest;
+import org.opensearch.action.search.SearchContextId;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchScrollAction;
 import org.opensearch.action.support.ContextPreservingActionListener;
+import org.opensearch.cluster.ClusterState;
+import org.opensearch.cluster.metadata.AliasMetadata;
 import org.opensearch.cluster.metadata.IndexMetadata;
 import org.opensearch.cluster.metadata.OptionallyResolvedIndices;
 import org.opensearch.cluster.metadata.ResolvedIndices;
@@ -46,6 +49,7 @@ import org.opensearch.common.document.DocumentField;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.util.concurrent.ThreadContext.StoredContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.common.io.stream.NamedWriteableRegistry;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexService;
 import org.opensearch.index.get.GetResult;
@@ -61,7 +65,10 @@ import org.opensearch.indices.IndicesService;
 import org.opensearch.script.mustache.MultiSearchTemplateAction;
 import org.opensearch.script.mustache.SearchTemplateAction;
 import org.opensearch.search.SearchHit;
+import org.opensearch.search.builder.PointInTimeBuilder;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.internal.AliasFilter;
+import org.opensearch.search.internal.VisibleSubsetQueryBuilder;
 import org.opensearch.security.privileges.DocumentAllowList;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
@@ -75,6 +82,19 @@ import org.opensearch.transport.client.Client;
 public class DlsFilterLevelActionHandler {
     private static final Logger log = LogManager.getLogger(DlsFilterLevelActionHandler.class);
     private static final String HYBRID_QUERY_NAME = "hybrid";
+    /** The alias scoring mode that declares the alias filter as the population for relevance statistics. */
+    // A string, not the core enum constant: a core without filtered_stats aliases must still compile this class.
+    static final String FILTERED_STATS_SCORING_MODE = "filtered_stats";
+
+    /** Whether a filter-level DLS search may declare its DLS query as the population for its relevance statistics. */
+    enum VisibleSubsetStatistics {
+        /** The setting is off. */
+        OFF,
+        /** The setting is on, but core cannot read the declaration. */
+        CORE_FEATURE_OFF,
+        /** The setting is on. */
+        ON
+    }
 
     /** Query shape and reader protection are independent: term lookup requires filter-level completion. */
     enum QueryHandling {
@@ -100,6 +120,41 @@ public class DlsFilterLevelActionHandler {
         IndicesService indicesService,
         ThreadContext threadContext,
         QueryHandling queryHandling
+    ) {
+        return handle(
+            context,
+            dlsRestrictionMap,
+            listener,
+            nodeClient,
+            clusterService,
+            indicesService,
+            threadContext,
+            queryHandling,
+            VisibleSubsetStatistics.OFF,
+            null
+        );
+    }
+
+    /**
+     * As {@link #handle(PrivilegesEvaluationContext, IndexToRuleMap, ActionListener, Client, ClusterService, IndicesService,
+     * ThreadContext, QueryHandling)}, and declares the DLS query of a search as the population for its relevance statistics
+     * when the search allows it.
+     *
+     * @param visibleSubsetStatistics the state of the visible subset statistics setting
+     * @param namedWriteableRegistry reads the point-in-time id of a search; not read when the setting is off
+     * @return false when the request was dispatched again or failed
+     */
+    static boolean handle(
+        PrivilegesEvaluationContext context,
+        IndexToRuleMap<DlsRestriction> dlsRestrictionMap,
+        ActionListener<?> listener,
+        Client nodeClient,
+        ClusterService clusterService,
+        IndicesService indicesService,
+        ThreadContext threadContext,
+        QueryHandling queryHandling,
+        VisibleSubsetStatistics visibleSubsetStatistics,
+        NamedWriteableRegistry namedWriteableRegistry
     ) {
 
         if (threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null
@@ -150,7 +205,9 @@ public class DlsFilterLevelActionHandler {
             clusterService,
             indicesService,
             threadContext,
-            queryHandling
+            queryHandling,
+            visibleSubsetStatistics,
+            namedWriteableRegistry
         ).handle();
     }
 
@@ -165,6 +222,8 @@ public class DlsFilterLevelActionHandler {
     private final IndicesService indicesService;
     private final ThreadContext threadContext;
     private final QueryHandling queryHandling;
+    private final VisibleSubsetStatistics visibleSubsetStatistics;
+    private final NamedWriteableRegistry namedWriteableRegistry;
 
     DlsFilterLevelActionHandler(
         PrivilegesEvaluationContext context,
@@ -174,7 +233,9 @@ public class DlsFilterLevelActionHandler {
         ClusterService clusterService,
         IndicesService indicesService,
         ThreadContext threadContext,
-        QueryHandling queryHandling
+        QueryHandling queryHandling,
+        VisibleSubsetStatistics visibleSubsetStatistics,
+        NamedWriteableRegistry namedWriteableRegistry
     ) {
         this.action = context.getAction();
         this.request = context.getRequest();
@@ -186,6 +247,8 @@ public class DlsFilterLevelActionHandler {
         this.indicesService = indicesService;
         this.threadContext = threadContext;
         this.queryHandling = queryHandling;
+        this.visibleSubsetStatistics = visibleSubsetStatistics;
+        this.namedWriteableRegistry = namedWriteableRegistry;
 
         this.requiresIndexScoping = resolved instanceof ResolvedIndices resolvedIndices
             ? resolvedIndices.local().names().size() != 1
@@ -272,7 +335,16 @@ public class DlsFilterLevelActionHandler {
             }
         }
 
-        if (!tryApplyFilterLevelDls(searchSource, filter.query(), queryHandling.injectIntoHybrid, listener)) {
+        BoolQueryBuilder dlsQuery = filter.query();
+        if (canDeclareVisibleSubset(searchRequest, localClusterAlias, query)) {
+            // Only the DLS query goes in the marker. As a FILTER clause it also stops adding to the score.
+            dlsQuery = QueryBuilders.boolQuery().filter(new VisibleSubsetQueryBuilder(dlsQuery));
+            if (query == null) {
+                searchSource.query(QueryBuilders.matchAllQuery());
+            }
+        }
+
+        if (!tryApplyFilterLevelDls(searchSource, dlsQuery, queryHandling.injectIntoHybrid, listener)) {
             return false;
         }
 
@@ -295,6 +367,94 @@ public class DlsFilterLevelActionHandler {
             }
         });
 
+        return false;
+    }
+
+    /**
+     * Whether to declare the DLS query of this search as the population for its relevance statistics. A search across
+     * clusters keeps whole-shard statistics on every cluster, as do hybrid queries. A search through a
+     * {@code filtered_stats} alias, or of a point in time created through one, keeps the statistics of the alias filter,
+     * and whole-shard statistics on its other indices, because all shards of a search share one query.
+     *
+     * @param searchRequest the search
+     * @param localClusterAlias the alias of this cluster when it runs the search for another cluster's coordinator
+     * @param query the query of the search
+     */
+    private boolean canDeclareVisibleSubset(SearchRequest searchRequest, String localClusterAlias, QueryBuilder query) {
+        if (visibleSubsetStatistics == VisibleSubsetStatistics.OFF) {
+            return false;
+        }
+        String skipReason = visibleSubsetSkipReason(searchRequest.pointInTimeBuilder(), localClusterAlias, query);
+        if (skipReason != null) {
+            log.debug("Keeping whole-shard relevance statistics for a filter-level DLS search: {}", skipReason);
+            return false;
+        }
+        return true;
+    }
+
+    /** Why the search cannot declare its DLS query as the population for its relevance statistics, or null if it can. */
+    private String visibleSubsetSkipReason(PointInTimeBuilder pointInTime, String localClusterAlias, QueryBuilder query) {
+        if (visibleSubsetStatistics == VisibleSubsetStatistics.CORE_FEATURE_OFF) {
+            return "the core feature is not enabled";
+        }
+        if (localClusterAlias != null) {
+            return "a remote cluster runs the search";
+        }
+        if (!DlsFlsValveImpl.isLocalOnlyRequest(resolved)) {
+            return "the search reads remote indices";
+        }
+        if (isHybridQuery(query)) {
+            return "the search has a hybrid query";
+        }
+        if (pointInTime != null) {
+            // The resolved indices of a point-in-time search are concrete, so read its alias filters from the id.
+            try {
+                return pointInTimeHasFilteredStatsAlias(namedWriteableRegistry, pointInTime.getId())
+                    ? "the point in time is on a filtered_stats alias"
+                    : null;
+            } catch (RuntimeException e) {
+                // Core reads the same id when it runs the search and reports the error.
+                return "the point-in-time id cannot be read";
+            }
+        }
+        return targetsFilteredStatsAlias(((ResolvedIndices) resolved).local(), clusterService.state())
+            ? "the search reaches an index through a filtered_stats alias"
+            : null;
+    }
+
+    /**
+     * Whether the point in time has an alias filter with the {@code filtered_stats} scoring mode. Core declares that
+     * filter on each shard that a search of the point in time reads through the alias.
+     *
+     * @throws RuntimeException if the id cannot be read
+     */
+    static boolean pointInTimeHasFilteredStatsAlias(NamedWriteableRegistry namedWriteableRegistry, String pointInTimeId) {
+        for (AliasFilter aliasFilter : SearchContextId.decode(namedWriteableRegistry, pointInTimeId).aliasFilter().values()) {
+            if (aliasFilter.getQueryBuilder() != null && FILTERED_STATS_SCORING_MODE.equals(aliasFilter.getScoringMode().value())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the search reaches an index through a filtering alias with the {@code filtered_stats} scoring mode. Core
+     * declares the filter of such an alias as the subset of the shard and accepts one declaration per search, so DLS
+     * does not add a second. A search that names the index itself has no alias filter on that index.
+     */
+    static boolean targetsFilteredStatsAlias(ResolvedIndices.Local local, ClusterState state) {
+        Set<String> names = local.names();
+        for (String index : local.namesOfIndices(state)) {
+            IndexMetadata indexMetadata = state.metadata().index(index);
+            if (indexMetadata == null || names.contains(index)) {
+                continue;
+            }
+            for (AliasMetadata alias : indexMetadata.getAliases().values()) {
+                if (names.contains(alias.alias()) && alias.filteringRequired() && FILTERED_STATS_SCORING_MODE.equals(alias.scoringMode())) {
+                    return true;
+                }
+            }
+        }
         return false;
     }
 
