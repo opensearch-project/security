@@ -131,6 +131,35 @@ abstract class AbstractRuleBasedPrivileges<SingleRule, JoinedRule extends Abstra
     }
 
     /**
+     * Returns true if a role of the user identified in the PrivilegesEvaluationContext defines a rule for any index.
+     *
+     * <p>If this returns false, the user is unrestricted for every index they are allowed to read. This only uses the
+     * static role configuration, so it does not depend on the indices of a request.
+     *
+     * <p>Like {@link #isUnrestricted(PrivilegesEvaluationContext, OptionallyResolvedIndices)}, this treats a user
+     * without mapped roles as restricted.
+     */
+    public boolean hasAnyRestrictedRules(PrivilegesEvaluationContext context) {
+        if (context.getMappedRoles().isEmpty()) {
+            return true;
+        }
+
+        if (isUniversallyUnrestricted(context)) {
+            return false;
+        }
+
+        for (String role : context.getMappedRoles()) {
+            if (this.staticRules.roleWithIndexWildcardToRule.containsKey(role)
+                || this.staticRules.rolesToStaticIndexPatternToRule.containsKey(role)
+                || this.staticRules.rolesToDynamicIndexPatternToRule.containsKey(role)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Returns true if the user identified in the PrivilegesEvaluationContext does not have any restrictions for the
      * given resolved indices.
      *
