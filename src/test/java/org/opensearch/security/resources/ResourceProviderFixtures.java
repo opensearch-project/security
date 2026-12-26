@@ -32,7 +32,7 @@ public final class ResourceProviderFixtures {
      * @return the provider
      */
     public static ResourceProvider provider(String type, String index, String typeField) {
-        return new Provider(type, index, typeField, null);
+        return new Provider(type, index, typeField, null, null);
     }
 
     /**
@@ -41,12 +41,26 @@ public final class ResourceProviderFixtures {
      * @return the provider
      */
     public static ResourceProvider provider(String type, String index, String typeField, String storedValue) {
-        return new Provider(type, index, typeField, storedValue);
+        return new Provider(type, index, typeField, storedValue, null);
     }
 
-    private record Provider(String resourceType, String resourceIndexName, String typeField, String storedValue)
+    /**
+     * An untyped provider whose resources are children of {@code parentType}, with the parent id in {@code parent_id}.
+     *
+     * @return the provider
+     */
+    public static ResourceProvider childProvider(String type, String index, String parentType) {
+        return new Provider(type, index, null, null, parentType);
+    }
+
+    private record Provider(String resourceType, String resourceIndexName, String typeField, String storedValue, String parentType)
         implements
             ResourceProvider {
+        @Override
+        public String parentIdField() {
+            return parentType == null ? null : "parent_id";
+        }
+
         @Override
         public boolean matchesResource(Function<String, String> fieldValue) {
             return storedValue == null

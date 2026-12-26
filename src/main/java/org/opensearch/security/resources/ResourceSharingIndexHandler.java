@@ -174,7 +174,8 @@ public class ResourceSharingIndexHandler {
      *         has a sharing record
      */
     private static boolean isIndexMissing(final Exception e) {
-        return ExceptionsHelper.unwrapCause(e) instanceof IndexNotFoundException;
+        // A multi-get item reports a missing index as a NoShardAvailableActionException caused by it
+        return ExceptionsHelper.unwrap(e, IndexNotFoundException.class) != null;
     }
 
     public static String getSharingIndex(String resourceIndex) {
@@ -1223,6 +1224,32 @@ public class ResourceSharingIndexHandler {
         Collection<String> resourceIds,
         ActionListener<Map<String, ResourceSharing>> listener
     ) {
+        fetchSharingInfoForIds(resourceIndex, resourceIds, false, listener);
+    }
+
+    /**
+     * Fetches the resource-sharing records for {@code resourceIds} in one multi-get, like
+     * {@link #fetchSharingInfoForIds(String, Collection, ActionListener)}, but fails when a record cannot be read. A
+     * record that does not exist, or a sharing index that does not exist, is absent from the result.
+     *
+     * @param resourceIndex the source resource index whose sharing index should be queried
+     * @param resourceIds   the ids of the sharing records to fetch
+     * @param listener      notified with the records that exist, or with the first read or parse failure
+     */
+    public void fetchExistingSharingInfoForIds(
+        String resourceIndex,
+        Collection<String> resourceIds,
+        ActionListener<Map<String, ResourceSharing>> listener
+    ) {
+        fetchSharingInfoForIds(resourceIndex, resourceIds, true, listener);
+    }
+
+    private void fetchSharingInfoForIds(
+        String resourceIndex,
+        Collection<String> resourceIds,
+        boolean failOnUnreadable,
+        ActionListener<Map<String, ResourceSharing>> listener
+    ) {
         if (StringUtils.isBlank(resourceIndex) || resourceIds == null || resourceIds.isEmpty()) {
             listener.onResponse(Collections.emptyMap());
             return;
@@ -1239,12 +1266,23 @@ public class ResourceSharingIndexHandler {
                 ctx.restore();
                 Map<String, ResourceSharing> records = new HashMap<>();
                 for (MultiGetItemResponse item : mres.getResponses()) {
-                    if (item == null || item.isFailed()) continue;
+                    if (item == null) continue;
+                    if (item.isFailed()) {
+                        if (failOnUnreadable && !isIndexMissing(item.getFailure().getFailure())) {
+                            listener.onFailure(item.getFailure().getFailure());
+                            return;
+                        }
+                        continue;
+                    }
                     final GetResponse gr = item.getResponse();
                     if (gr == null || !gr.isExists()) continue;
                     try {
                         records.put(gr.getId(), parseSharingRecord(gr));
                     } catch (Exception ex) {
+                        if (failOnUnreadable) {
+                            listener.onFailure(ex);
+                            return;
+                        }
                         LOGGER.warn("Failed to parse resource-sharing doc id={} from {}", gr.getId(), resourceSharingIndex, ex);
                     }
                 }
