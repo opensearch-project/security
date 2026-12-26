@@ -116,7 +116,22 @@ public abstract class DynamicConfigModel {
 
     public abstract Settings getDynamicOnBehalfOfSettings();
 
+    /**
+     * Usernames whose cached credentials should be dropped after this model is published.
+     * {@code null} means the entire user cache must be invalidated. Only internal-user writes
+     * with a known entity set return a non-null value; every other config change stays full-cache.
+     */
+    public String[] getUserCacheInvalidationUsers() {
+        return userCacheInvalidationUsers;
+    }
+
+    public void setUserCacheInvalidationUsers(final String[] userCacheInvalidationUsers) {
+        this.userCacheInvalidationUsers = userCacheInvalidationUsers;
+    }
+
     protected final Map<String, String> authImplMap = new HashMap<>();
+
+    private String[] userCacheInvalidationUsers;
 
     public DynamicConfigModel() {
         super();

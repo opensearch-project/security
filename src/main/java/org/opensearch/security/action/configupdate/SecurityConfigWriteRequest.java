@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.util.Map;
 import java.util.Objects;
 
+import org.opensearch.Version;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.ActionRequestValidationException;
 import org.opensearch.action.index.IndexRequest;
@@ -41,6 +42,7 @@ public class SecurityConfigWriteRequest extends ActionRequest {
     private final String description;
     private final String successMessage;
     private final RestStatus successStatus;
+    private final String[] entityNames;
 
     public SecurityConfigWriteRequest(
         final IndexRequest indexRequest,
@@ -49,11 +51,23 @@ public class SecurityConfigWriteRequest extends ActionRequest {
         final String successMessage,
         final RestStatus successStatus
     ) {
+        this(indexRequest, cType, description, successMessage, successStatus, null);
+    }
+
+    public SecurityConfigWriteRequest(
+        final IndexRequest indexRequest,
+        final String cType,
+        final String description,
+        final String successMessage,
+        final RestStatus successStatus,
+        final String[] entityNames
+    ) {
         this.indexRequest = Objects.requireNonNull(indexRequest, "indexRequest must not be null");
         this.cType = Objects.requireNonNull(cType, "cType must not be null");
         this.description = description == null ? "" : description;
         this.successMessage = Objects.requireNonNull(successMessage, "successMessage must not be null");
         this.successStatus = Objects.requireNonNull(successStatus, "successStatus must not be null");
+        this.entityNames = entityNames;
     }
 
     public SecurityConfigWriteRequest(final StreamInput in) throws IOException {
@@ -63,6 +77,11 @@ public class SecurityConfigWriteRequest extends ActionRequest {
         this.description = in.readString();
         this.successMessage = in.readString();
         this.successStatus = in.readEnum(RestStatus.class);
+        if (in.getVersion().onOrAfter(Version.V_3_11_0)) {
+            this.entityNames = in.readOptionalStringArray();
+        } else {
+            this.entityNames = null;
+        }
     }
 
     @Override
@@ -75,6 +94,9 @@ public class SecurityConfigWriteRequest extends ActionRequest {
         out.writeString(description);
         out.writeString(successMessage);
         out.writeEnum(successStatus);
+        if (out.getVersion().onOrAfter(Version.V_3_11_0)) {
+            out.writeOptionalStringArray(entityNames);
+        }
     }
 
     @Override
@@ -120,6 +142,10 @@ public class SecurityConfigWriteRequest extends ActionRequest {
 
     public String getCType() {
         return cType;
+    }
+
+    public String[] getEntityNames() {
+        return entityNames;
     }
 
     public String getSuccessMessage() {

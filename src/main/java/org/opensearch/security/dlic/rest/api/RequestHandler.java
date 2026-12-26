@@ -60,11 +60,20 @@ public interface RequestHandler {
             Client client,
             SecurityDynamicConfiguration<?> configuration,
             String entityName,
+            String[] affectedEntityNames,
             String successMessage,
             RestStatus successStatus
         );
 
-        AsyncTaskSubmitter NEVER = (channel, request, client, configuration, entityName, successMessage, successStatus) -> false;
+        AsyncTaskSubmitter NEVER = (
+            channel,
+            request,
+            client,
+            configuration,
+            entityName,
+            affectedEntityNames,
+            successMessage,
+            successStatus) -> false;
     }
 
     final class RequestHandlersBuilder {
@@ -85,7 +94,7 @@ public interface RequestHandler {
 
         private TriConsumer<
             Client,
-            SecurityDynamicConfiguration<?>,
+            SecurityConfiguration,
             AbstractApiAction.OnSucessActionListener<IndexResponse>> saveOrUpdateConfigurationHandler;
 
         private AsyncTaskSubmitter asyncTaskSubmitter = AsyncTaskSubmitter.NEVER;
@@ -144,7 +153,7 @@ public interface RequestHandler {
         RequestHandlersBuilder withSaveOrUpdateConfigurationHandler(
             final TriConsumer<
                 Client,
-                SecurityDynamicConfiguration<?>,
+                SecurityConfiguration,
                 AbstractApiAction.OnSucessActionListener<IndexResponse>> saveOrUpdateConfigurationHandler
         ) {
             this.saveOrUpdateConfigurationHandler = Objects.requireNonNull(
@@ -234,6 +243,7 @@ public interface RequestHandler {
                             client,
                             securityConfiguration.configuration(),
                             entityName,
+                            securityConfiguration.affectedEntityNames(),
                             successMessage,
                             successStatus
                         )) {
@@ -241,7 +251,7 @@ public interface RequestHandler {
                         }
                         saveOrUpdateConfigurationHandler.apply(
                             client,
-                            securityConfiguration.configuration(),
+                            securityConfiguration,
                             new AbstractApiAction.OnSucessActionListener<>(channel) {
                                 @Override
                                 public void onResponse(IndexResponse indexResponse) {
@@ -264,6 +274,7 @@ public interface RequestHandler {
                             client,
                             securityConfiguration.configuration(),
                             entityName.orElse(null),
+                            securityConfiguration.affectedEntityNames(),
                             successMessage,
                             successStatus
                         )) {
@@ -271,7 +282,7 @@ public interface RequestHandler {
                         }
                         saveOrUpdateConfigurationHandler.apply(
                             client,
-                            securityConfiguration.configuration(),
+                            securityConfiguration,
                             new AbstractApiAction.OnSucessActionListener<>(channel) {
                                 @Override
                                 public void onResponse(IndexResponse indexResponse) {
@@ -293,6 +304,7 @@ public interface RequestHandler {
                             client,
                             securityConfiguration.configuration(),
                             entityName,
+                            securityConfiguration.affectedEntityNames(),
                             successMessage,
                             successStatus
                         )) {
@@ -300,7 +312,7 @@ public interface RequestHandler {
                         }
                         saveOrUpdateConfigurationHandler.apply(
                             client,
-                            securityConfiguration.configuration(),
+                            securityConfiguration,
                             new AbstractApiAction.OnSucessActionListener<>(channel) {
                                 @Override
                                 public void onResponse(IndexResponse indexResponse) {

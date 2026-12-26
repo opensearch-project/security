@@ -128,12 +128,13 @@ public class TransportConfigUpdateAction extends TransportNodesAsyncAction<
     @Override
     protected void nodeOperation(NodeConfigUpdateRequest request, ActionListener<ConfigUpdateNodeResponse> listener) {
         final var configupdateRequest = request.request;
-        if (canHandleSelectively(configupdateRequest)) {
+        if (canHandleSelectively(configupdateRequest) && !configupdateRequest.isReloadConfiguration()) {
             backendRegistry.get().invalidateUserCache(configupdateRequest.getEntityNames());
             listener.onResponse(new ConfigUpdateNodeResponse(clusterService.localNode(), configupdateRequest.getConfigTypes(), null));
         } else {
             configurationRepository.reloadConfiguration(
                 CType.fromStringValues((configupdateRequest.getConfigTypes())),
+                selectiveInternalUsersForReload(configupdateRequest),
                 new ActionListener<>() {
                     @Override
                     public void onResponse(ConfigurationRepository.ConfigReloadResponse configReloadResponse) {
@@ -157,6 +158,15 @@ public class TransportConfigUpdateAction extends TransportNodesAsyncAction<
             && request.getConfigTypes().length == 1
             && request.getEntityNames().length > 0
             && SELECTIVE_VALIDATION_TYPES.contains(CType.fromString(request.getConfigTypes()[0]));
+    }
+
+    /**
+     * Internal-user writes still reload configuration. When the written entity names are known,
+     * those names are forwarded so the user cache can drop only the affected entries.
+     * Unknown or empty names, and any other config type, fall back to full cache invalidation.
+     */
+    private String[] selectiveInternalUsersForReload(ConfigUpdateRequest request) {
+        return canHandleSelectively(request) ? request.getEntityNames() : null;
     }
 
     @Override

@@ -61,6 +61,7 @@ public class TransportSecurityConfigWriteAction extends HandledTransportAction<S
             request.getIndexRequest(),
             new AbstractApiAction.ConfigUpdatingActionListener<>(
                 new String[] { request.getCType() },
+                request.getEntityNames(),
                 client,
                 ActionListener.wrap(
                     indexResponse -> listener.onResponse(
