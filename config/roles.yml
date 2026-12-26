@@ -124,6 +124,9 @@ knn_full_access:
     - 'cluster:admin/knn_training_model_action'
     - 'cluster:admin/knn_update_model_graveyard_action'
     - 'cluster:admin/knn_warmup_action'
+    # The train API reads the training index page by page with the permissions of the user who calls it
+    - 'indices:data/read/scroll'
+    - 'indices:data/read/scroll/clear'
 
 # Allow users to execute read only ip2geo datasource action
 ip2geo_datasource_read_access:
