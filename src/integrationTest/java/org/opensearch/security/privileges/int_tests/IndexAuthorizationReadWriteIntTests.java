@@ -822,13 +822,48 @@ public class IndexAuthorizationReadWriteIntTests {
 
             if (clusterConfig.systemIndexPrivilegeEnabled && user.reference(CREATE_INDEX).covers(system_index_plugin_not_existing)) {
                 assertThat(httpResponse, isOk());
-            } else if (user == SUPER_UNLIMITED_USER
-                || (clusterConfig == ClusterConfig.LEGACY_PRIVILEGES_EVALUATION
-                    && (user == UNLIMITED_USER || user == LIMITED_USER_B_SYSTEM_INDEX_MANAGE))) {
-                        assertThat(httpResponse, isOk());
-                    } else {
-                        assertThat(httpResponse, isForbidden());
-                    }
+            } else if (user == SUPER_UNLIMITED_USER) {
+                assertThat(httpResponse, isOk());
+            } else {
+                assertThat(httpResponse, isForbidden());
+            }
+        } finally {
+            delete(system_index_plugin_not_existing);
+        }
+    }
+
+    @Test
+    public void createIndex_systemIndex_bulkAutoCreate() throws Exception {
+        try (TestRestClient restClient = cluster.getRestClient(user)) {
+            // A single-document request is denied by indices:data/write* before auto-create starts, so only
+            // _bulk exercises the auto-create path: the top-level request passes the cluster-level check and
+            // indices:admin/auto_create then decides whether the system index gets created.
+            HttpResponse httpResponse = restClient.putJson("_bulk", """
+                {"index": {"_index": ".system_index_plugin_not_existing", "_id": "bulk_auto_create_test_1"}}
+                {"a": 1}
+                """);
+
+            boolean mayCreateSystemIndex = user == SUPER_UNLIMITED_USER
+                || (clusterConfig.systemIndexPrivilegeEnabled
+                    && user.reference(CREATE_INDEX).covers(system_index_plugin_not_existing)
+                    && user.reference(WRITE).covers(system_index_plugin_not_existing));
+
+            if (mayCreateSystemIndex) {
+                assertThat(
+                    httpResponse,
+                    containsExactly(system_index_plugin_not_existing).at("items[*].index[?(@.result == 'created')]._index")
+                );
+                assertThat(cluster.getAdminCertRestClient().get(".system_index_plugin_not_existing/_search"), isOk());
+            } else if (user == LIMITED_USER_NONE) {
+                assertThat(httpResponse, isForbidden());
+                assertThat(cluster.getAdminCertRestClient().get(".system_index_plugin_not_existing/_search"), isNotFound());
+            } else {
+                // The bulk request itself succeeds; the item is forbidden and, critically, the
+                // auto-create must not have created the system index as a side effect.
+                assertThat(httpResponse, isOk());
+                assertThat(httpResponse, containsExactly().at("items[*].index[?(@.result == 'created')]._index"));
+                assertThat(cluster.getAdminCertRestClient().get(".system_index_plugin_not_existing/_search"), isNotFound());
+            }
         } finally {
             delete(system_index_plugin_not_existing);
         }
