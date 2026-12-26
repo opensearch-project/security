@@ -11,7 +11,14 @@
 
 package org.opensearch.security.dlic.dlsfls;
 
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
+
 public class DlsFlsCrossClusterMinimalRoundtripSearchTests extends DlsFlsCrossClusterSearchTest {
+
+    public DlsFlsCrossClusterMinimalRoundtripSearchTests(PrivilegeEvaluationMode evaluatorUnderTest) {
+        super(evaluatorUnderTest);
+    }
+
     @Override
     protected boolean ccsMinimizeRoundtrips() {
         return true;
