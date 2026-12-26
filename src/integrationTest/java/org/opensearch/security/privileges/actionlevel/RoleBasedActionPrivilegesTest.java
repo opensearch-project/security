@@ -125,16 +125,16 @@ public class RoleBasedActionPrivilegesTest {
 
         @Test
         public void knnFullAccessCanPageThroughTheTrainingIndex() throws Exception {
-            var roles = SecurityDynamicConfiguration.fromNode(
+            SecurityDynamicConfiguration<RoleV7> roles = SecurityDynamicConfiguration.fromNode(
                 DefaultObjectMapper.yamlMapper().readTree(Path.of("../../../config/roles.yml").toFile()),
                 CType.ROLES,
                 2,
                 0,
                 0
             );
-            var subject = createSubject(roles, FlattenedActionGroups.EMPTY, Settings.EMPTY);
-            var fullAccess = ctx().roles("knn_full_access").get();
-            var readAccess = ctx().roles("knn_read_access").get();
+            RoleBasedActionPrivileges subject = createSubject(roles, FlattenedActionGroups.EMPTY, Settings.EMPTY);
+            PrivilegesEvaluationContext fullAccess = ctx().roles("knn_full_access").get();
+            PrivilegesEvaluationContext readAccess = ctx().roles("knn_read_access").get();
 
             for (String action : List.of(
                 "cluster:admin/knn_training_job_router_action",
