@@ -16,6 +16,7 @@ import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Map;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -32,7 +33,9 @@ import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.hasher.PasswordHasherFactory;
 import org.opensearch.security.securityconf.InternalUsersModel;
+import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.user.AuthCredentials;
+import org.opensearch.security.user.User;
 
 import org.mockito.Mockito;
 
@@ -101,6 +104,51 @@ public class InternalAuthBackendTests {
         buf.get(array);
         Arrays.fill(password, (byte) 0);
         return array;
+    }
+
+    @Test
+    public void testSystemAttributesAreNotExposedToTheUser() {
+        when(internalUsersModel.exists("some_user")).thenReturn(true);
+        when(internalUsersModel.getAttributes("some_user")).thenReturn(
+            ImmutableMap.of("department", "engineering", InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, "2026-12-04T22:00:00Z")
+        );
+        when(internalUsersModel.getSecurityRoles("some_user")).thenReturn(ImmutableSet.of());
+        when(internalUsersModel.getBackendRoles("some_user")).thenReturn(ImmutableSet.of());
+
+        final User user = internalAuthenticationBackend.impersonate(new User("some_user")).orElseThrow();
+
+        Assert.assertEquals(Map.of("attr.internal.department", "engineering"), user.getCustomAttributesMap());
+    }
+
+    private void userWithSystemAttribute(final String name) {
+        when(internalUsersModel.exists(name)).thenReturn(true);
+        when(internalUsersModel.getAttributes(name)).thenReturn(
+            ImmutableMap.of("department", "engineering", InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, "2026-12-04T22:00:00Z")
+        );
+        when(internalUsersModel.getSecurityRoles(name)).thenReturn(ImmutableSet.of());
+        when(internalUsersModel.getBackendRoles(name)).thenReturn(ImmutableSet.of());
+    }
+
+    @Test
+    public void testSystemAttributesAreNotExposedWhenAuthenticating() {
+        userWithSystemAttribute("some_user");
+        when(internalUsersModel.getHash("some_user")).thenReturn("$2y$12$NmKhjNssNgSIj8iXT7SYxeXvMA1E95a9tCt4cySY9FrQ4fB18xEc2");
+        doReturn(true).when(internalAuthenticationBackend).passwordMatchesHash(Mockito.any(String.class), Mockito.any(char[].class));
+
+        final User user = internalAuthenticationBackend.authenticate(
+            new AuthenticationContext(new AuthCredentials("some_user", "admin".getBytes()))
+        );
+
+        Assert.assertEquals(Map.of("attr.internal.department", "engineering"), user.getCustomAttributesMap());
+    }
+
+    @Test
+    public void testSystemAttributesAreNotExposedWhenAddingRoles() {
+        userWithSystemAttribute("some_user");
+
+        final User user = internalAuthenticationBackend.addRoles(new User("some_user"), null);
+
+        Assert.assertEquals(Map.of("attr.internal.department", "engineering"), user.getCustomAttributesMap());
     }
 
     @Test

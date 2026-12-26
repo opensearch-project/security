@@ -13,12 +13,14 @@ package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.opensearch.cluster.service.ClusterService;
+import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.core.rest.RestStatus;
@@ -31,6 +33,7 @@ import org.opensearch.security.hasher.PasswordHasherFactory;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.securityconf.impl.v7.RoleV7;
+import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.threadpool.ThreadPool;
 
 import org.mockito.Mock;
@@ -67,6 +70,13 @@ public abstract class AbstractApiActionValidationTest {
     ObjectMapper objectMapper = DefaultObjectMapper.objectMapper();
 
     PasswordHasher passwordHasher;
+
+    /** Makes the cluster settings readable, with the default time stamp format. For tests that stamp internal users. */
+    void withDefaultClusterSettings() {
+        when(clusterService.getClusterSettings()).thenReturn(
+            new ClusterSettings(Settings.EMPTY, Set.of(SecuritySettings.RESTAPI_INTERNAL_USER_TIMESTAMP_FORMAT))
+        );
+    }
 
     @Before
     public void setup() {

@@ -2635,6 +2635,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 )
             );
             settings.add(SecuritySettings.RESTAPI_BULK_MAX_ENTRIES);
+            settings.add(SecuritySettings.RESTAPI_INTERNAL_USER_TIMESTAMP_FORMAT);
 
             // Compliance settings moved outside the gate — see below
 

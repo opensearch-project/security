@@ -154,6 +154,18 @@ public class SecuritySettings {
         Setting.Property.Sensitive
     );
 
+    // Format of the _system.created_at and _system.password_changed_at attributes of an internal user: epoch_seconds (default)
+    // or iso_8601. Dynamic so it can be changed without a rolling restart. It only applies to values written afterwards,
+    // existing values keep the format they were written in.
+    public static final Setting<TimestampFormat> RESTAPI_INTERNAL_USER_TIMESTAMP_FORMAT = new Setting<>(
+        ConfigConstants.SECURITY_RESTAPI_INTERNAL_USER_TIMESTAMP_FORMAT,
+        TimestampFormat.EPOCH_SECONDS.settingValue(),
+        TimestampFormat::fromConfiguration,
+        Setting.Property.NodeScope,
+        Setting.Property.Dynamic,
+        Setting.Property.Sensitive
+    );
+
     // Longest string a Security REST API request body may carry. Dynamic so an operator can change it without a rolling
     // restart; Sensitive so only callers holding a plugins.security.restapi.roles_enabled role may change it.
     public static final Setting<Integer> RESTAPI_MAX_STRING_LENGTH = Setting.intSetting(

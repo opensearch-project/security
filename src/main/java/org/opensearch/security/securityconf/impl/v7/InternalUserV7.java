@@ -28,6 +28,7 @@
 package org.opensearch.security.securityconf.impl.v7;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -39,6 +40,14 @@ import org.opensearch.security.securityconf.Hideable;
 import org.opensearch.security.securityconf.StaticDefinable;
 
 public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
+
+    /**
+     * Prefix of attributes that are managed by the security plugin. Clients cannot set them and they are not exposed as
+     * {@code attr.internal.*} to authentication and DLS/FLS.
+     */
+    public static final String SYSTEM_ATTRIBUTE_PREFIX = "_system.";
+    public static final String CREATED_AT_ATTRIBUTE = SYSTEM_ATTRIBUTE_PREFIX + "created_at";
+    public static final String PASSWORD_CHANGED_AT_ATTRIBUTE = SYSTEM_ATTRIBUTE_PREFIX + "password_changed_at";
 
     private String hash;
     private boolean reserved;
@@ -124,7 +133,8 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
     }
 
     public void setAttributes(Map<String, String> attributes) {
-        this.attributes = attributes;
+        // an empty attributes key in internal_users.yml is parsed as null
+        this.attributes = attributes == null ? Collections.emptyMap() : attributes;
     }
 
     public boolean enabled() {
@@ -162,6 +172,22 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
     @JsonIgnore
     public void clearHash() {
         hash = "";
+    }
+
+    /**
+     * Value of a system managed attribute, see {@link #SYSTEM_ATTRIBUTE_PREFIX}, or null when not set.
+     */
+    public String systemAttribute(final String name) {
+        return attributes == null ? null : attributes.get(name);
+    }
+
+    /**
+     * Sets a single attribute without touching the others. The attributes map of a freshly built user may be immutable.
+     */
+    public void putAttribute(final String name, final String value) {
+        final Map<String, String> updated = attributes == null ? new HashMap<>() : new HashMap<>(attributes);
+        updated.put(name, value);
+        attributes = updated;
     }
 
     public String getDescription() {
