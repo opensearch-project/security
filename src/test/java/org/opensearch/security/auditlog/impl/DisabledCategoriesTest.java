@@ -273,7 +273,8 @@ public class DisabledCategoriesTest {
     /**
      * Filters out categories that logAll() does not generate events for:
      * compliance categories (tested separately), API_TOKEN_WRITE, REQUEST_AUDIT,
-     * TRANSPORT_AUDIT, and RESOURCE_* categories (require resource sharing subsystem).
+     * TRANSPORT_AUDIT, RESOURCE_* categories (require resource sharing subsystem),
+     * and QUERY_COMPLETED (emitted by the PPL task-completion listener, not a direct logAll() call).
      */
     private static final AuditCategory[] filterUntestableCategories(AuditCategory[] cats) {
         List<AuditCategory> retval = new ArrayList<AuditCategory>();
@@ -284,7 +285,8 @@ public class DisabledCategoriesTest {
                 && c != AuditCategory.TRANSPORT_AUDIT
                 && c != AuditCategory.RESOURCE_ACCESS_GRANTED
                 && c != AuditCategory.RESOURCE_ACCESS_DENIED
-                && c != AuditCategory.RESOURCE_SHARING_CHANGED) {
+                && c != AuditCategory.RESOURCE_SHARING_CHANGED
+                && c != AuditCategory.QUERY_COMPLETED) {
                 retval.add(c);
             }
         }

@@ -35,8 +35,12 @@ import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.CompatConfig;
 import org.opensearch.security.privileges.RestLayerPrivilegesEvaluator;
 import org.opensearch.security.ssl.transport.PrincipalExtractor;
+import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.node.NodeClient;
+
+import org.mockito.ArgumentCaptor;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -51,6 +55,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@LuceneTestCase.SuppressSysoutChecks(bugUrl = "QUERY_COMPLETED tests build a real AuditLogImpl, which logs its routing and filter config")
 public class SecurityRestFilterUnitTests extends LuceneTestCase {
 
     SecurityRestFilter sf;
@@ -159,6 +164,114 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
         filterWith(registry).checkAndAuthenticateRequest(request);
 
         verify(registry).authenticate(request);
+    }
+
+    /** Sends one request through the wrapped handler and returns the channel the handler received. */
+    private RestChannel channelPassedToHandler(AuditLog auditLog, String path) throws Exception {
+        threadPool.getThreadContext().putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("pplUser"));
+        SecurityRestFilter filterSpy = spy(
+            new SecurityRestFilter(
+                mock(BackendRegistry.class),
+                mock(RestLayerPrivilegesEvaluator.class),
+                auditLog,
+                threadPool,
+                mock(PrincipalExtractor.class),
+                Settings.EMPTY,
+                mock(Path.class),
+                mock(CompatConfig.class)
+            )
+        );
+        doReturn(false).when(filterSpy).userIsSuperAdmin(any(), any());
+        RestHandler handlerSpy = spy(testRestHandler);
+        RestRequest request = mock(RestRequest.class);
+        when(request.method()).thenReturn(Method.POST);
+        when(request.path()).thenReturn(path);
+
+        filterSpy.wrap(handlerSpy, mock(AdminDNs.class), new HashSet<>())
+            .handleRequest(request, mock(RestChannel.class), mock(NodeClient.class));
+
+        ArgumentCaptor<RestChannel> channel = ArgumentCaptor.forClass(RestChannel.class);
+        verify(handlerSpy).handleRequest(any(), channel.capture(), any());
+        return channel.getValue();
+    }
+
+    @Test
+    public void testShippedAuditConfigWithoutQueryCompletedFlagDoesNotWrapPplChannel() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(null, threadPool);
+        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl") instanceof StatusCapturingRestChannel);
+    }
+
+    @Test
+    public void testQueryCompletedFlagWrapsPplChannel() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
+        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl") instanceof StatusCapturingRestChannel);
+    }
+
+    @Test
+    public void testQueryCompletedFlagDoesNotWrapNonPplChannel() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
+        assertFalse(channelPassedToHandler(auditLog, "/_cat/nodes") instanceof StatusCapturingRestChannel);
+    }
+
+    @Test
+    public void testQueryCompletedFlagDoesNotWrapPplExplainChannel() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
+        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl/_explain") instanceof StatusCapturingRestChannel);
+    }
+
+    @Test
+    public void testQueryCompletedFlagWrapsPplChannelWithTrailingSlash() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
+        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl/") instanceof StatusCapturingRestChannel);
+    }
+
+    @Test
+    public void testQueryCompletedFlagDoesNotWrapOtherPplPrefixedChannels() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
+        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl/stats") instanceof StatusCapturingRestChannel);
+    }
+
+    @Test
+    public void testExistingRequestPathTransientIsKept() throws Exception {
+        threadPool.getThreadContext().putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, "/_plugins/_ppl");
+        assertEquals("/_plugins/_ppl", requestPathTransientAfter(true, "/_plugins/_ppl/_grammar"));
+    }
+
+    @Test
+    public void testQueryCompletedFlagWrapsPplExplainChannelWithTrailingSlash() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
+        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl/_explain/") instanceof StatusCapturingRestChannel);
+    }
+
+    @Test
+    public void testQueryCompletedFlagDoesNotWrapPplGrammarChannel() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
+        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl/_grammar") instanceof StatusCapturingRestChannel);
+    }
+
+    private String requestPathTransientAfter(Boolean enableQueryCompleted, String path) throws Exception {
+        channelPassedToHandler(QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(enableQueryCompleted, threadPool), path);
+        return threadPool.getThreadContext().getTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT);
+    }
+
+    @Test
+    public void testPplQueryRequestCarriesItsPathToTheListener() throws Exception {
+        assertEquals("/_plugins/_ppl", requestPathTransientAfter(true, "/_plugins/_ppl"));
+    }
+
+    @Test
+    public void testPplGrammarRequestCarriesItsPathToTheListener() throws Exception {
+        assertEquals("/_plugins/_ppl/_grammar", requestPathTransientAfter(true, "/_plugins/_ppl/_grammar"));
+    }
+
+    @Test
+    public void testNonPplRequestCarriesNoPath() throws Exception {
+        assertNull(requestPathTransientAfter(true, "/_cat/nodes"));
+    }
+
+    @Test
+    public void testPplRequestCarriesItsPathWhenQueryCompletedIsOff() throws Exception {
+        assertEquals("/_plugins/_ppl/_grammar", requestPathTransientAfter(null, "/_plugins/_ppl/_grammar"));
     }
 
     private SecurityRestFilter filterWith(BackendRegistry registry) {

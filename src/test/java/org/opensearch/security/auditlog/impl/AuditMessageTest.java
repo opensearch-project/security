@@ -47,6 +47,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.opensearch.security.auditlog.impl.AuditMessage.SPLIT_MESSAGE_IDENTIFIER;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -773,5 +774,53 @@ public class AuditMessageTest {
     public void testAddAuthenticationFailureReasonNullIsNoop() {
         message.addAuthenticationFailureReason(null);
         assertNull(message.getAsMap().get(AuditMessage.AUTHENTICATION_FAILURE_REASON));
+    }
+
+    @Test
+    public void testQueryCompletedScalarFields() {
+        message.addResponseStatus(429);
+        message.addRequestResult("failure");
+        message.addRequestDurationMillis(12L);
+        assertThat(message.getAsMap().get(AuditMessage.REST_RESPONSE_STATUS), is(429));
+        assertThat(message.getAsMap().get(AuditMessage.REQUEST_RESULT), is("failure"));
+        assertThat(message.getAsMap().get(AuditMessage.REQUEST_DURATION_MILLIS), is(12L));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testAddQueryFailureDetailsCollapsesWhitespaceAndTruncates() {
+        final String longMessage = "a".repeat(AuditMessage.MAX_FAILURE_MESSAGE_LENGTH + 100);
+        message.addQueryFailureDetails("error", "engine", "  line\n\tone  " + longMessage);
+        final Map<String, Object> details = (Map<String, Object>) message.getAsMap().get(AuditMessage.REQUEST_FAILURE_DETAILS);
+        assertThat(details.get("type"), is("error"));
+        assertThat(details.get("source"), is("engine"));
+        final String recorded = (String) details.get("message");
+        assertThat(recorded.length(), is(AuditMessage.MAX_FAILURE_MESSAGE_LENGTH));
+        assertThat(recorded, containsString("line one"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testAddQueryWlmOmitsNullFields() {
+        message.addQueryWlm("grpA", null, null, null, null, null);
+        final Map<String, Object> wlm = (Map<String, Object>) message.getAsMap().get(AuditMessage.QUERY_WLM);
+        assertThat(wlm.get("workload_group_id"), is("grpA"));
+        assertNull(wlm.get("resource_type"));
+        assertNull(wlm.get("resource_limit"));
+    }
+
+    @Test
+    public void testAddQueryWlmAllNullWritesNothing() {
+        message.addQueryWlm(null, null, null, null, null, null);
+        assertNull(message.getAsMap().get(AuditMessage.QUERY_WLM));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testAddQueryFailureDetailsWhitespaceOnlyMessageHasNoMessageKey() {
+        message.addQueryFailureDetails("error", "engine", "   ");
+        Map<String, Object> details = (Map<String, Object>) message.getAsMap().get(AuditMessage.REQUEST_FAILURE_DETAILS);
+        assertThat(details.get("type"), is("error"));
+        assertFalse(details.containsKey("message"));
     }
 }

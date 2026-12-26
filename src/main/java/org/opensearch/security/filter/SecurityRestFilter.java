@@ -57,6 +57,7 @@ import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.RestRequestFilter;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auditlog.AuditLog.Origin;
+import org.opensearch.security.auditlog.impl.AuditLogImpl;
 import org.opensearch.security.auth.BackendRegistry;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.CompatConfig;
@@ -221,7 +222,7 @@ public class SecurityRestFilter {
                     handleSuperAdminPermissionCheck(channel);
                     return;
                 }
-                delegate.handleRequest(request, channel, client);
+                delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(request, channel, user), client);
                 return;
             }
             if (user != null) {
@@ -241,7 +242,7 @@ public class SecurityRestFilter {
             }
 
             // Caller was authorized, forward the request to the handler
-            delegate.handleRequest(request, channel, client);
+            delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(request, channel, user), client);
         }
 
         private void handleSuperAdminPermissionCheck(RestChannel channel) throws Exception {
@@ -261,6 +262,24 @@ public class SecurityRestFilter {
                 return ((RestRequestFilter) delegate).getFilteredRequest(request);
             }
             return request;
+        }
+
+        // Other requests keep the original channel and skip the audit gate.
+        private RestChannel maybeCaptureStatusForQueryCompletedAudit(RestRequest request, RestChannel channel, User user) {
+            final String path = request.path();
+            if (!StatusCapturingRestChannel.isPplPath(path) || !(auditLog instanceof AuditLogImpl)) {
+                return channel;
+            }
+            // Set before the gate, so a flag turned on mid-request cannot make _grammar or _explain look like a client run.
+            if (threadContext.getTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT) == null) {
+                threadContext.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, path);
+            }
+            final String userName = user == null ? null : user.getName();
+            if (!StatusCapturingRestChannel.isPplQueryResponseRoute(path)
+                || !((AuditLogImpl) auditLog).isQueryCompletedAuditEnabled(userName, true)) {
+                return channel;
+            }
+            return StatusCapturingRestChannel.wrap(channel, threadContext);
         }
     }
 

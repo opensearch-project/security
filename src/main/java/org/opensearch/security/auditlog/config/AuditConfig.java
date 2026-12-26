@@ -158,6 +158,7 @@ public class AuditConfig {
         private volatile boolean logRequestBody;
         private volatile boolean resolveIndices;
         private volatile boolean excludeSensitiveHeaders;
+        private volatile boolean queryCompletedEnabled;
         @JsonProperty("ignore_users")
         private volatile Set<String> ignoredAuditUsers;
         @JsonProperty("ignore_requests")
@@ -226,6 +227,7 @@ public class AuditConfig {
             LOG_REQUEST_BODY("log_request_body", ConfigConstants.OPENDISTRO_SECURITY_AUDIT_LOG_REQUEST_BODY),
             RESOLVE_INDICES("resolve_indices", ConfigConstants.OPENDISTRO_SECURITY_AUDIT_RESOLVE_INDICES),
             EXCLUDE_SENSITIVE_HEADERS("exclude_sensitive_headers", ConfigConstants.OPENDISTRO_SECURITY_AUDIT_EXCLUDE_SENSITIVE_HEADERS),
+            ENABLE_QUERY_COMPLETED("enable_query_completed", ConfigConstants.SECURITY_AUDIT_CONFIG_ENABLE_QUERY_COMPLETED),
             DISABLE_CATEGORIES("disabled_categories", ConfigConstants.SECURITY_AUDIT_CONFIG_DISABLED_CATEGORIES),
             DISABLE_REST_CATEGORIES("disabled_rest_categories", ConfigConstants.OPENDISTRO_SECURITY_AUDIT_CONFIG_DISABLED_REST_CATEGORIES),
             DISABLE_TRANSPORT_CATEGORIES(
@@ -351,6 +353,7 @@ public class AuditConfig {
             );
             filter.setActionGroups(actionGroupsFromConfig);
             filter.setBodyLoggingExclusions(bodyExclusions);
+            filter.queryCompletedEnabled = getOrDefault(properties, FilterEntries.ENABLE_QUERY_COMPLETED.getKey(), false);
             return filter;
 
         }
@@ -422,6 +425,7 @@ public class AuditConfig {
             // during class loading before SecuritySettings fields are initialized).
             List<String> exclusions = settings.getAsList(BODY_LOGGING_EXCLUSIONS_KEY, Collections.emptyList());
             filter.setBodyLoggingExclusions(exclusions);
+            filter.queryCompletedEnabled = fromSettingBoolean(settings, FilterEntries.ENABLE_QUERY_COMPLETED, false);
 
             return filter;
         }
@@ -674,6 +678,16 @@ public class AuditConfig {
             return excludeSensitiveHeaders;
         }
 
+        /**
+         * Checks if QUERY_COMPLETED records are opted in; off unless set to true
+         * @return true/false
+         */
+        @JsonProperty("enable_query_completed")
+        @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+        public boolean isQueryCompletedEnabled() {
+            return queryCompletedEnabled;
+        }
+
         @VisibleForTesting
         WildcardMatcher getIgnoredAuditUsersMatcher() {
             return ignoredAuditUsersMatcher;
@@ -840,6 +854,7 @@ public class AuditConfig {
             logger.info("Bulk requests resolution is {} during request auditing.", resolveBulkRequests ? "enabled" : "disabled");
             logger.info("Index resolution is {} during request auditing.", resolveIndices ? "enabled" : "disabled");
             logger.info("Sensitive headers exclusion from auditing is {}.", excludeSensitiveHeaders ? "enabled" : "disabled");
+            logger.info("Auditing of completed queries is {}.", queryCompletedEnabled ? "enabled" : "disabled");
             logger.info("Auditing requests from {} users is disabled.", ignoredAuditUsersMatcher);
             logger.info("Auditing request headers {} is disabled.", ignoredCustomHeadersMatcher);
             logger.info("Auditing request url params {} is disabled.", ignoredUrlParamsMatcher);
@@ -864,6 +879,8 @@ public class AuditConfig {
                 + resolveIndices
                 + ", excludeSensitiveHeaders="
                 + excludeSensitiveHeaders
+                + ", queryCompletedEnabled="
+                + queryCompletedEnabled
                 + ", ignoredAuditUsers="
                 + ignoredAuditUsersMatcher
                 + ", ignoreAuditRequests="
