@@ -64,6 +64,7 @@ import org.opensaml.core.config.InitializationService;
 import org.opensaml.core.config.Initializer;
 import org.opensaml.saml.metadata.resolver.MetadataResolver;
 import org.opensaml.saml.metadata.resolver.impl.AbstractMetadataResolver;
+import org.opensaml.saml.metadata.resolver.impl.AbstractReloadingMetadataResolver;
 import org.opensaml.saml.metadata.resolver.impl.DOMMetadataResolver;
 import org.opensaml.security.config.GlobalNamedCurveRegistryInitializer;
 import org.opensaml.xmlsec.config.impl.DefaultSecurityConfigurationBootstrap;
@@ -152,6 +153,13 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
 
         } catch (Exception e) {
             log.error("Error creating HTTPSamlAuthenticator. SAML authentication will not work", e);
+            // The metadata resolver may already be running, and this authenticator will never be destroyed otherwise
+            try {
+                destroy();
+            } catch (Exception cleanupFailure) {
+                // Keep the original failure as the cause
+                e.addSuppressed(cleanupFailure);
+            }
             throw new RuntimeException(e);
         }
     }
@@ -277,6 +285,10 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
     @SuppressWarnings("removal")
     // FIXME: This will be removed in OpenSAML 6.0, so it is still unclear what the replacement will be.
     public void destroy() {
+        // Since OpenSAML 5.3 (JSSH-71), destroy() no longer stops the refresh timer of metadata_url and metadata_file resolvers
+        if (this.metadataResolver instanceof AbstractReloadingMetadataResolver reloadingMetadataResolver) {
+            reloadingMetadataResolver.tearDownAbstractDynamicMetadataResolver();
+        }
         if (this.metadataResolver instanceof DestructableComponent) {
             ((DestructableComponent) this.metadataResolver).destroy();
         }

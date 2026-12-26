@@ -42,6 +42,7 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.security.auth.AuthDomain;
 import org.opensearch.security.auth.AuthFailureListener;
 import org.opensearch.security.auth.AuthorizationBackend;
+import org.opensearch.security.auth.Destroyable;
 import org.opensearch.security.auth.blocking.ClientBlockRegistry;
 import org.opensearch.security.auth.http.jwt.keybyjwks.HTTPJwtKeyByJWKSAuthenticator;
 import org.opensearch.security.auth.http.jwt.keybyoidc.HTTPJwtKeyByOpenIdConnectAuthenticator;
@@ -62,7 +63,7 @@ import org.opensearch.security.http.HTTPProxyAuthenticator;
 import org.opensearch.security.http.proxy.HTTPExtendedProxyAuthenticator;
 import org.opensearch.security.securityconf.impl.DashboardSignInOption;
 
-public abstract class DynamicConfigModel {
+public abstract class DynamicConfigModel implements Destroyable {
 
     protected final Logger log = LogManager.getLogger(this.getClass());
 

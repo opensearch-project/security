@@ -67,22 +67,33 @@ public class LDAPAuthenticationBackend2 implements AuthenticationBackend, Impers
         LDAPConnectionFactoryFactory ldapConnectionFactoryFactory = new LDAPConnectionFactoryFactory(settings, configPath);
 
         this.connectionPool = ldapConnectionFactoryFactory.createConnectionPool();
-        this.connectionFactory = ldapConnectionFactoryFactory.createConnectionFactory(this.connectionPool);
+        try {
+            this.connectionFactory = ldapConnectionFactoryFactory.createConnectionFactory(this.connectionPool);
 
-        if (this.connectionPool != null) {
-            this.authConnectionFactory = ldapConnectionFactoryFactory.createBasicConnectionFactory();
-        } else {
-            this.authConnectionFactory = this.connectionFactory;
+            if (this.connectionPool != null) {
+                this.authConnectionFactory = ldapConnectionFactoryFactory.createBasicConnectionFactory();
+            } else {
+                this.authConnectionFactory = this.connectionFactory;
+            }
+
+            this.userSearcher = new LDAPUserSearcher(settings);
+            this.returnAttributes = settings.getAsList(ConfigConstants.LDAP_RETURN_ATTRIBUTES, Arrays.asList(ReturnAttributes.ALL.value()))
+                .toArray(new String[0]);
+            this.shouldFollowReferrals = settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT);
+            customAttrMaxValueLen = settings.getAsInt(ConfigConstants.LDAP_CUSTOM_ATTR_MAXVAL_LEN, 36);
+            allowlistedCustomLdapAttrMatcher = WildcardMatcher.from(
+                settings.getAsList(ConfigConstants.LDAP_CUSTOM_ATTR_WHITELIST, Collections.singletonList("*"))
+            );
+        } catch (Exception e) {
+            // The pool is already open, and this backend will never be destroyed otherwise
+            try {
+                destroy();
+            } catch (Exception cleanupFailure) {
+                // Keep the original failure as the cause
+                e.addSuppressed(cleanupFailure);
+            }
+            throw e;
         }
-
-        this.userSearcher = new LDAPUserSearcher(settings);
-        this.returnAttributes = settings.getAsList(ConfigConstants.LDAP_RETURN_ATTRIBUTES, Arrays.asList(ReturnAttributes.ALL.value()))
-            .toArray(new String[0]);
-        this.shouldFollowReferrals = settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT);
-        customAttrMaxValueLen = settings.getAsInt(ConfigConstants.LDAP_CUSTOM_ATTR_MAXVAL_LEN, 36);
-        allowlistedCustomLdapAttrMatcher = WildcardMatcher.from(
-            settings.getAsList(ConfigConstants.LDAP_CUSTOM_ATTR_WHITELIST, Collections.singletonList("*"))
-        );
     }
 
     @Override

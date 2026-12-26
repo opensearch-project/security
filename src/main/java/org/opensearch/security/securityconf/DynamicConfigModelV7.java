@@ -109,7 +109,13 @@ public class DynamicConfigModelV7 extends DynamicConfigModel {
         this.apiTokenRepository = apiTokenRepository;
         this.oboKeystoreKeys = oboKeystoreKeys;
         this.dynamicConfigSecrets = dynamicConfigSecrets;
-        buildAAA();
+        try {
+            buildAAA();
+        } catch (RuntimeException e) {
+            // This model is never used, so nothing else can release the components it already built
+            destroy();
+            throw e;
+        }
     }
 
     @Override
@@ -244,6 +250,7 @@ public class DynamicConfigModelV7 extends DynamicConfigModel {
         final SortedSet<AuthDomain> restAuthDomains0 = new TreeSet<>();
         final Set<AuthorizationBackend> restAuthorizers0 = new HashSet<>();
         final List<Destroyable> destroyableComponents0 = new LinkedList<>();
+        destroyableComponents = Collections.unmodifiableList(destroyableComponents0);
         final List<AuthFailureListener> ipAuthFailureListeners0 = new ArrayList<>();
         final Multimap<String, AuthFailureListener> authBackendFailureListeners0 = ArrayListMultimap.create();
         final List<ClientBlockRegistry<InetAddress>> ipClientBlockRegistries0 = new ArrayList<>();
@@ -278,9 +285,7 @@ public class DynamicConfigModelV7 extends DynamicConfigModel {
                         restAuthorizers0.add(authorizationBackend);
                     }
 
-                    if (authorizationBackend instanceof Destroyable) {
-                        destroyableComponents0.add((Destroyable) authorizationBackend);
-                    }
+                    addIfDestroyable(destroyableComponents0, authorizationBackend);
                 } catch (final Exception e) {
                     log.error("Unable to initialize AuthorizationBackend {} due to {}", ad, e.toString(), e);
                 }
@@ -309,6 +314,8 @@ public class DynamicConfigModelV7 extends DynamicConfigModel {
                             configPath
                         );
                     }
+                    // Tracked before the HTTP authenticator is built, so the backend is released even if that fails
+                    addIfDestroyable(destroyableComponents0, authenticationBackend);
 
                     String httpAuthenticatorType = ad.getValue().http_authenticator.type; // no default
                     HTTPAuthenticator httpAuthenticator = httpAuthenticatorType == null
@@ -331,13 +338,7 @@ public class DynamicConfigModelV7 extends DynamicConfigModel {
                         restAuthDomains0.add(_ad);
                     }
 
-                    if (httpAuthenticator instanceof Destroyable) {
-                        destroyableComponents0.add((Destroyable) httpAuthenticator);
-                    }
-
-                    if (authenticationBackend instanceof Destroyable) {
-                        destroyableComponents0.add((Destroyable) authenticationBackend);
-                    }
+                    addIfDestroyable(destroyableComponents0, httpAuthenticator);
 
                 } catch (final Exception e) {
                     log.error("Unable to initialize auth domain {} due to {}", ad, e.toString(), e);
@@ -400,18 +401,8 @@ public class DynamicConfigModelV7 extends DynamicConfigModel {
             restAuthDomains0.add(_ad);
         }
 
-        List<Destroyable> originalDestroyableComponents = destroyableComponents;
-
         restAuthDomains = Collections.unmodifiableSortedSet(restAuthDomains0);
         restAuthorizers = Collections.unmodifiableSet(restAuthorizers0);
-
-        destroyableComponents = Collections.unmodifiableList(destroyableComponents0);
-
-        if (originalDestroyableComponents != null) {
-            destroyDestroyables(originalDestroyableComponents);
-        }
-
-        originalDestroyableComponents = null;
 
         createAuthFailureListeners(
             ipAuthFailureListeners0,
@@ -433,13 +424,24 @@ public class DynamicConfigModelV7 extends DynamicConfigModel {
         return Settings.builder().put(opensearchSettings).put(dynamicConfigSecrets.resolve(dynamicSettings)).build();
     }
 
-    private void destroyDestroyables(List<Destroyable> destroyableComponents) {
+    /**
+     * Releases the resources (for example SAML metadata resolvers and LDAP connection pools) held by the
+     * authenticators, backends and auth failure listeners of this model. Call it once this model is no longer used.
+     */
+    @Override
+    public void destroy() {
         for (Destroyable destroyable : destroyableComponents) {
             try {
                 destroyable.destroy();
             } catch (Exception e) {
                 log.error("Error while destroying " + destroyable, e);
             }
+        }
+    }
+
+    private static void addIfDestroyable(final List<Destroyable> destroyableComponents, final Object component) {
+        if (component instanceof Destroyable destroyable) {
+            destroyableComponents.add(destroyable);
         }
     }
 
@@ -530,9 +532,7 @@ public class DynamicConfigModelV7 extends DynamicConfigModel {
                 }
             }
 
-            if (authFailureListener instanceof Destroyable) {
-                destroyableComponents0.add((Destroyable) authFailureListener);
-            }
+            addIfDestroyable(destroyableComponents0, authFailureListener);
         }
 
     }

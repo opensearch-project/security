@@ -31,7 +31,9 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
@@ -40,6 +42,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.action.apitokens.ApiTokenRepository;
@@ -152,6 +155,12 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
     private final DynamicConfigSecrets dynamicConfigSecrets;
 
     SecurityDynamicConfiguration<?> config;
+    private final AtomicReference<DynamicConfigModel> currentDynamicConfigModel = new AtomicReference<>();
+
+    // Logins that already picked the previous auth domains can keep using their LDAP pools and SAML resolvers until then.
+    // Normal logins take milliseconds, so only a login stuck on a very slow LDAP server is cut off.
+    @VisibleForTesting
+    static final TimeValue DESTROY_REPLACED_MODEL_DELAY = TimeValue.timeValueSeconds(30);
 
     public DynamicConfigFactory(
         ConfigurationRepository cr,
@@ -307,7 +316,26 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
 
         log.debug("Dispatched config update notification to different subscribers");
 
+        // The subscribers now use the new model, so the components of the previous model can be released
+        final DynamicConfigModel previousDcm = currentDynamicConfigModel.getAndSet(dcm);
+        if (previousDcm != null) {
+            destroyAfterInFlightRequests(previousDcm);
+        }
+
         initialized.set(true);
+    }
+
+    /**
+     * Requests that started before the reload can still use the authenticators and backends of the replaced model,
+     * so their resources (for example LDAP connection pools) are released only after a delay.
+     */
+    private void destroyAfterInFlightRequests(final DynamicConfigModel replacedDcm) {
+        try {
+            threadPool.schedule(replacedDcm::destroy, DESTROY_REPLACED_MODEL_DELAY, ThreadPool.Names.GENERIC);
+        } catch (RejectedExecutionException e) {
+            // The node is shutting down, so no request will use the replaced model anymore
+            replacedDcm.destroy();
+        }
     }
 
     private static <T> void mergeStaticConfigWithWarning(
