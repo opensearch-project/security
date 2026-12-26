@@ -34,6 +34,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.security.CodeSource;
 import java.security.MessageDigest;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
@@ -2962,18 +2963,37 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
     /**
      * Finds the plugin's own {@code plugin-additional-permissions.yml}.
-     * {@code getResource} asks the parent loader first, and a plugin's parent includes the plugins it extends, so it
-     * can return the file of an extended plugin. A plugin loader is a {@link URLClassLoader}, whose
-     * {@code findResource} searches only the plugin's own jars.
+     * A plugin loader on a node is a {@link URLClassLoader}, and its {@code findResource} searches only the plugin's
+     * own jars, not the plugins it extends. Any other loader, such as the shared class path of a test cluster, is
+     * searched only in the jar or directory of the plugin class.
      *
-     * @param pluginClassLoader the class loader of the plugin
+     * @param pluginClass the class of the plugin
      * @return the file, or null if the plugin has none
+     * @throws IOException if the jar or directory of the plugin class cannot be closed after the lookup
      */
-    static URL findPluginPermissionsFile(ClassLoader pluginClassLoader) {
-        if (pluginClassLoader instanceof URLClassLoader urlClassLoader) {
+    static URL findPluginPermissionsFile(Class<?> pluginClass) throws IOException {
+        if (pluginClass.getClassLoader() instanceof URLClassLoader urlClassLoader) {
             return urlClassLoader.findResource(PLUGIN_PERMISSIONS_FILE);
         }
-        return pluginClassLoader.getResource(PLUGIN_PERMISSIONS_FILE);
+        CodeSource codeSource = pluginClass.getProtectionDomain().getCodeSource();
+        if (codeSource == null || codeSource.getLocation() == null) {
+            return null;
+        }
+        try (URLClassLoader pluginLocation = new URLClassLoader(new URL[] { codeSource.getLocation() }, null)) {
+            return pluginLocation.findResource(PLUGIN_PERMISSIONS_FILE);
+        }
+    }
+
+    /** Reads the permissions of the plugin's own file, or empty permissions if it has none. */
+    private RoleV7 loadPluginPermissions(Class<?> pluginClass, String pluginPrincipal) throws IOException {
+        URL resource = findPluginPermissionsFile(pluginClass);
+        if (resource != null) {
+            return RoleV7.fromPluginPermissionsFile(resource);
+        }
+        log.info("plugin-additional-permissions.yml not found for plugin {}, using empty permissions", pluginPrincipal);
+        RoleV7 pluginPermissions = new RoleV7();
+        pluginPermissions.setCluster_permissions(new ArrayList<>());
+        return pluginPermissions;
     }
 
     @Override
@@ -2981,21 +3001,11 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         PluginSubject subject = new SecurePluginSubject(threadPool, settings, plugin);
         if (!client && !disabled && !sslConfig.isSslOnlyMode()) {
             String pluginPrincipal = subject.getPrincipal().getName();
-            URL resource = findPluginPermissionsFile(plugin.getClass().getClassLoader());
             RoleV7 pluginPermissions;
-            if (resource == null) {
-                log.info(
-                    "plugin-additional-permissions.yml not found on classpath for plugin {}, using empty permissions",
-                    pluginPrincipal
-                );
-                pluginPermissions = new RoleV7();
-                pluginPermissions.setCluster_permissions(new ArrayList<>());
-            } else {
-                try {
-                    pluginPermissions = RoleV7.fromPluginPermissionsFile(resource);
-                } catch (IOException e) {
-                    throw new OpenSearchSecurityException(e.getMessage(), e);
-                }
+            try {
+                pluginPermissions = loadPluginPermissions(plugin.getClass(), pluginPrincipal);
+            } catch (IOException e) {
+                throw new OpenSearchSecurityException(e.getMessage(), e);
             }
             pluginPermissions.getCluster_permissions().add(BulkAction.NAME);
             privilegesConfiguration.updatePluginToActionPrivileges(pluginPrincipal, pluginPermissions);

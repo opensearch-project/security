@@ -478,9 +478,6 @@ sourceSets {
         resources {
             srcDir file('src/integrationTest/resources')
         }
-        // On the root integration test class path only, not in the source set output that the sample resource plugin's
-        // integration tests load, so it does not shadow that plugin's own plugin-additional-permissions.yml.
-        runtimeClasspath += files('src/integrationTest/plugin-permissions')
         processIntegrationTestResources {
             duplicatesStrategy = DuplicatesStrategy.INCLUDE
         }
@@ -673,6 +670,24 @@ allprojects {
     }
 }
 
+// The permissions file is read from the jar or directory of the plugin class, so the test plugin runs from a jar with it
+def testPluginClasses = 'org/opensearch/security/systemindex/sampleplugin/**'
+def systemIndexTestPluginJar = tasks.register('systemIndexTestPluginJar', Jar) {
+    archiveBaseName = 'system-index-test-plugin'
+    destinationDirectory = layout.buildDirectory.dir('test-plugins')
+    from(sourceSets.integrationTest.output.classesDirs) {
+        include testPluginClasses
+    }
+    from('src/integrationTest/plugin-permissions')
+}
+// The other integration test classes, so the class path holds the test plugin classes once
+def integrationTestClassesWithoutTestPlugin = tasks.register('integrationTestClassesWithoutTestPlugin', Sync) {
+    from(sourceSets.integrationTest.output.classesDirs) {
+        exclude testPluginClasses
+    }
+    into layout.buildDirectory.dir('integration-test-classes')
+}
+
 //add new task that runs integration tests
 tasks.register("integrationTest", Test) {
     filter {
@@ -704,7 +719,8 @@ tasks.register("integrationTest", Test) {
     systemProperty "io.netty.transport.noNative", "true"
     jvmArgs += ["--add-opens", "java.base/java.nio=ALL-UNNAMED"]
     testClassesDirs = sourceSets.integrationTest.output.classesDirs
-    classpath = sourceSets.integrationTest.runtimeClasspath
+    classpath = files(systemIndexTestPluginJar, integrationTestClassesWithoutTestPlugin) +
+        (sourceSets.integrationTest.runtimeClasspath - sourceSets.integrationTest.output.classesDirs)
     //run the integrationTest task after the test task
     shouldRunAfter test
     jacoco {
