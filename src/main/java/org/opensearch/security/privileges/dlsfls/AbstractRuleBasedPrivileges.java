@@ -532,7 +532,8 @@ abstract class AbstractRuleBasedPrivileges<SingleRule, JoinedRule extends Abstra
         Map<String, SingleRule> statefulRoleToRule = null;
         boolean statefulRulesEffective;
 
-        if (statefulRules != null) {
+        // A name that is newer than the stateful rules (for example an alias created since they were built) uses the static patterns.
+        if (statefulRules != null && statefulRules.covers(index)) {
             statefulRoleToRule = statefulRules.indexToRoleToRule.get(index);
             statefulRulesEffective = true;
         } else {
