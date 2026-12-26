@@ -48,6 +48,7 @@ import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.privileges.ActionPrivileges;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.PrivilegesEvaluatorResponse;
+import org.opensearch.security.privileges.SpecialIndices;
 import org.opensearch.security.privileges.SystemIndexRestoreEligibilityHelper;
 import org.opensearch.security.privileges.actionlevel.legacy.IndexResolverReplacer.Resolved;
 import org.opensearch.security.support.ConfigConstants;
@@ -191,7 +192,7 @@ public class SystemIndexAccessEvaluator {
         // A realtime get of an unrefreshed document reads the translog, which the security index searcher wrappers do
         // not filter, and the request cache key does not include the user. The wrappers do not filter a plugin's reads
         // of its own system indices unless they are protected, so those reads keep realtime and the request cache.
-        final boolean ownUnprotectedSystemIndicesOnly = containsOnlyPluginSystemIndices(requestedResolved, matchingPluginIndices)
+        final boolean ownUnprotectedSystemIndicesOnly = containsOnlyPluginSystemIndices(user, requestedResolved)
             && !protectedIndexMatcher.matchAny(requestedResolved.getAllIndices());
         if (requestedResolved.isLocalAll()
             || requestedResolved.getAllIndices().contains(securityIndex)
@@ -347,12 +348,12 @@ public class SystemIndexAccessEvaluator {
 
     /**
      * Checks whether every requested index is one of the plugin user's own registered system indices.
+     * @param user the user of the request
      * @param requestedResolved request which contains indices to be matched
-     * @param matchingPluginIndices the requested indices that the plugin user registered as system indices
-     * @return true if the request names at least one index and all of them belong to the plugin
+     * @return true if system index protection is on, the request names at least one index and all of them belong to the plugin
      */
-    private static boolean containsOnlyPluginSystemIndices(final Resolved requestedResolved, final Set<String> matchingPluginIndices) {
-        return !matchingPluginIndices.isEmpty() && requestedResolved.getAllIndices().equals(matchingPluginIndices);
+    private boolean containsOnlyPluginSystemIndices(final User user, final Resolved requestedResolved) {
+        return isSystemIndexEnabled && SpecialIndices.ownsAllSystemIndices(user, requestedResolved.getAllIndices());
     }
 
     /**
@@ -381,7 +382,7 @@ public class SystemIndexAccessEvaluator {
         boolean containsRegularIndex = requestContainsAnyRegularIndices(requestedResolved);
         boolean serviceAccountUser = user.isServiceAccount();
 
-        final boolean containsOnlyPluginSystemIndices = containsOnlyPluginSystemIndices(requestedResolved, matchingPluginIndices);
+        final boolean containsOnlyPluginSystemIndices = containsOnlyPluginSystemIndices(user, requestedResolved);
 
         if (isSystemIndexPermissionEnabled) {
             if (serviceAccountUser && containsRegularIndex) {

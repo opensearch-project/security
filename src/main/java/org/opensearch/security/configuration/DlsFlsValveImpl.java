@@ -194,6 +194,19 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 WildcardMatcher resourceIndicesMatcher = WildcardMatcher.from(protectedIndices);
                 Set<String> resolvedIndexNames = resolvedIndices.local().namesOfIndices(context.clusterState());
                 if (resourceIndicesMatcher.matchAll(resolvedIndexNames)) {
+                    if (ResourceSharingDlsUtils.isPluginSearchOfOwnSystemIndices(
+                        context.getUser(),
+                        threadContext,
+                        resolvedIndices,
+                        resolvedIndexNames
+                    )) {
+                        log.debug(
+                            "{} searches all documents of its own system indices {}",
+                            context.getUser().getName(),
+                            resolvedIndexNames
+                        );
+                        return true;
+                    }
                     IndexToRuleMap<DlsRestriction> sharedResourceMap = ResourceSharingDlsUtils.resourceRestrictions(
                         namedXContentRegistry,
                         resolvedIndexNames,
