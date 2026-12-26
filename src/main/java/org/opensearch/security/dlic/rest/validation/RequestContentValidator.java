@@ -112,11 +112,25 @@ public class RequestContentValidator implements ToXContent {
         private final DataType dataType;
         private final Integer maxLength;
         private final FieldValidator validator;
+        private final boolean opaque;
 
         private FieldConfiguration(DataType dataType, Integer maxLength, FieldValidator validator) {
+            this(dataType, maxLength, validator, false);
+        }
+
+        private FieldConfiguration(DataType dataType, Integer maxLength, FieldValidator validator, boolean opaque) {
             this.dataType = dataType;
             this.maxLength = maxLength;
             this.validator = validator;
+            this.opaque = opaque;
+        }
+
+        /**
+         * An object whose keys are not request fields, such as a query DSL object. Its keys are not checked against the
+         * other fields of the request.
+         */
+        public static FieldConfiguration opaqueObject() {
+            return new FieldConfiguration(DataType.OBJECT, null, null, true);
         }
 
         public static FieldConfiguration of(DataType dataType) {
@@ -339,6 +353,8 @@ public class RequestContentValidator implements ToXContent {
                             case OBJECT:
                                 if (!valueToken.equals(JsonToken.START_OBJECT) && !valueToken.equals(JsonToken.END_OBJECT)) {
                                     wrongDataTypes.put(currentName, "Object expected");
+                                } else if (fieldConfig.opaque) {
+                                    parser.skipChildren();
                                 } else if (fieldConfig != null && fieldConfig.getValidator() != null) {
                                     // Enhanced validation: validate object content
                                     JsonNode objectNode = jsonContent.get(currentName);

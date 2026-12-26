@@ -289,20 +289,29 @@ public class ShareRequest extends ActionRequest implements DocRequest {
          */
         private void rejectSharePermissionOnGeneralAccess(ResourcePluginInfo resourcePluginInfo) {
             if (resourceType == null) return;
-            var actionGroups = resourcePluginInfo.flattenedForType(resourceType);
             // check top-level general_access (PATCH) and share_with.general_access (PUT)
             String putLevel = shareWith != null ? shareWith.getGeneralAccess() : null;
             for (String level : new String[] { generalAccess, putLevel }) {
-                if (level == null) continue;
-                if (actionGroups.resolve(Set.of(level)).contains(ShareAction.NAME)) {
-                    throw new IllegalArgumentException(
-                        "general_access level ['"
-                            + level
-                            + "'] includes share permission, which is not allowed. "
-                            + "general_access controls content access only."
-                    );
+                if (level != null) {
+                    ShareRequest.rejectSharePermissionOnGeneralAccess(resourcePluginInfo, resourceType, level);
                 }
             }
+        }
+    }
+
+    /**
+     * Rejects a general_access level of {@code resourceType} whose actions include share permission.
+     *
+     * @throws IllegalArgumentException if {@code level} includes share permission
+     */
+    public static void rejectSharePermissionOnGeneralAccess(ResourcePluginInfo resourcePluginInfo, String resourceType, String level) {
+        if (resourcePluginInfo.flattenedForType(resourceType).resolve(Set.of(level)).contains(ShareAction.NAME)) {
+            throw new IllegalArgumentException(
+                "general_access level ['"
+                    + level
+                    + "'] includes share permission, which is not allowed. "
+                    + "general_access controls content access only."
+            );
         }
     }
 
