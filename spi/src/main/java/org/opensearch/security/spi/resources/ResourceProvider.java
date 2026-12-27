@@ -97,9 +97,11 @@ public interface ResourceProvider {
 
     /**
      * Field on documents of this type holding the set of workspace IDs the resource belongs to (a resource may belong
-     * to multiple workspaces). Must be mapped as multi-valued {@code keyword}: the read path filters it in DLS with a
-     * {@code terms} query, and the write path stores it on the sharing record for access-level resolution. Defaults to
-     * {@code "workspaces"}; return {@code null} to opt out. A document without the field belongs to no workspace.
+     * to multiple workspaces). Workspace filtering is opt-in: this method defaults to {@code null}, which disables the
+     * workspace DLS clause and write-path stamping for the provider. A plugin that opts in MUST override this method
+     * with a non-blank field name and MUST map that field as a multi-valued {@code keyword} on its resource index.
+     * The read path then filters the field in DLS with a {@code terms} query, and the write path stores it on the
+     * sharing record for access-level resolution. A document without the field belongs to no workspace.
      *
      * <p><b>Trusted-write contract:</b> this field drives authorization, so a provider MUST NOT let a caller change it
      * on an ordinary update — membership changes on an existing resource go through a server-authorized
@@ -108,11 +110,10 @@ public interface ResourceProvider {
      * resource to each requested workspace. See {@link ResourceSharingExtension#resolveWorkspacesForUser} for the
      * matching contract on user membership.
      *
-     * @return the field name containing the resource's workspace IDs (default {@code "workspaces"}), or
-     *         {@code null} to opt out
+     * @return the field name containing the resource's workspace IDs, or {@code null} (the default) to opt out
      */
     default String workspacesField() {
-        return "workspaces";
+        return null;
     }
 
 }

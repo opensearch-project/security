@@ -553,6 +553,48 @@ public class ResourcePluginInfoTests {
     // ---------- workspacesFieldForIndex ------------------------------------------------------------
 
     @Test
+    public void defaultWorkspacesFieldIsNull() {
+        ResourceProvider provider = provider("monitor", ".alerting-config", "monitor.type");
+        assertNull(provider.workspacesField());
+        assertNull(ResourcePluginInfo.declaredWorkspacesField(provider));
+        assertNull(ResourcePluginInfo.declaredWorkspacesField(null));
+    }
+
+    @Test
+    public void workspacesFieldForIndex_returnsNullWhenProviderUsesDefault() {
+        registerProviders(List.of("monitor"), ".alerting-config", "monitor.type");
+
+        assertNull(resourcePluginInfo.workspacesFieldForIndex(".alerting-config"));
+    }
+
+    @Test
+    public void workspacesFieldForIndex_treatsBlankFieldAsUndeclared() {
+        resourcePluginInfo.setResourceSharingExtensions(
+            Set.of(extension(workspacesProvider("dashboard", ".kibana", "  "), workspacesProvider("viz", ".other-index", "")))
+        );
+
+        assertNull(resourcePluginInfo.workspacesFieldForIndex(".kibana"));
+        assertNull(resourcePluginInfo.workspacesFieldForIndex(".other-index"));
+        assertNull(ResourcePluginInfo.declaredWorkspacesField(workspacesProvider("dashboard", ".kibana", "  ")));
+    }
+
+    @Test
+    public void testAllowsBlankWorkspacesFieldAlongsideDeclaredFieldOnSameIndex() {
+        // A blank declaration is an opt-out, so it must not conflict with a sibling that names a real field.
+        resourcePluginInfo.setResourceSharingExtensions(
+            Set.of(
+                extension(
+                    workspacesProvider("a", ".shared-index", "workspaces"),
+                    workspacesProvider("b", ".shared-index", "  "),
+                    workspacesProvider("c", ".shared-index", null)
+                )
+            )
+        );
+
+        assertEquals("workspaces", resourcePluginInfo.workspacesFieldForIndex(".shared-index"));
+    }
+
+    @Test
     public void workspacesFieldForIndex_returnsDeclaredFieldOrNull() {
         ResourceSharingExtension ext = new ResourceSharingExtension() {
             @Override

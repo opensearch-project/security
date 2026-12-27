@@ -58,7 +58,12 @@ public class SampleResourceExtension implements ResourceSharingExtension {
             public String parentIdField() {
                 return "group_id";
             }
-            // workspacesField() defaults to "workspaces" — no override needed.
+
+            @Override
+            public String workspacesField() {
+                // Opt in: sample mappings declare `workspaces` as a keyword field.
+                return "workspaces";
+            }
         });
     }
 

@@ -36,6 +36,12 @@ public class SampleResourceGroupExtension implements ResourceSharingExtension {
             public String typeField() {
                 return "resource_type";
             }
+
+            @Override
+            public String workspacesField() {
+                // Groups share the sample resource index, which maps `workspaces` as keyword.
+                return "workspaces";
+            }
         });
     }
 
