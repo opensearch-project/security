@@ -136,6 +136,9 @@ public class SystemIndexAccessEvaluator {
         securityIndexDeniedActionPatternsList.add("indices:data/write*");
         // Also covers auto-create, which is evaluated as indices:admin/create
         securityIndexDeniedActionPatternsList.add("indices:admin/create");
+        // Rollover and resize (clone/split/shrink) can also create a new system index as the target
+        securityIndexDeniedActionPatternsList.add("indices:admin/rollover");
+        securityIndexDeniedActionPatternsList.add("indices:admin/resize*");
         securityIndexDeniedActionPatternsList.add("indices:admin/delete*");
         securityIndexDeniedActionPatternsList.add("indices:admin/mapping/delete*");
         securityIndexDeniedActionPatternsList.add("indices:admin/mapping/put*");

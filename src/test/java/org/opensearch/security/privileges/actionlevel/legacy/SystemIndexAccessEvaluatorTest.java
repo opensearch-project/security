@@ -95,6 +95,8 @@ public class SystemIndexAccessEvaluatorTest {
     private static final String UNPROTECTED_ACTION = "indices:data/read";
     private static final String PROTECTED_ACTION = "indices:data/write";
     private static final String CREATE_INDEX_ACTION = "indices:admin/create";
+    private static final String ROLLOVER_ACTION = "indices:admin/rollover";
+    private static final String RESIZE_ACTION = "indices:admin/resize";
 
     private static final String TEST_SYSTEM_INDEX = ".test_system_index";
     private static final String TEST_INDEX = ".test";
@@ -635,6 +637,32 @@ public class SystemIndexAccessEvaluatorTest {
         verify(auditLog).logSecurityIndexAttempt(request, CREATE_INDEX_ACTION, task);
         assertThat(response.isAllowed(), is(false));
         verify(log).warn("{} for '{}' index is not allowed for a regular user", CREATE_INDEX_ACTION, TEST_SYSTEM_INDEX);
+    }
+
+    @Test
+    public void testRolloverAndResizeOnSystemIndex_systemIndexPermissionDisabled() {
+        for (String action : List.of(ROLLOVER_ACTION, RESIZE_ACTION)) {
+            setup(true, false, TEST_SYSTEM_INDEX, false);
+            final Resolved resolved = createResolved(TEST_SYSTEM_INDEX);
+
+            PrivilegesEvaluatorResponse response = evaluator.evaluate(request, task, action, resolved, ctx(action), actionPrivileges, user);
+
+            verify(auditLog).logSecurityIndexAttempt(request, action, task);
+            assertThat(action, response.isAllowed(), is(false));
+            verify(log).warn("{} for '{}' index is not allowed for a regular user", action, TEST_SYSTEM_INDEX);
+        }
+    }
+
+    @Test
+    public void testRolloverAndResizeOnRegularIndex_systemIndexPermissionDisabled() {
+        for (String action : List.of(ROLLOVER_ACTION, RESIZE_ACTION)) {
+            setup(true, false, TEST_INDEX, false);
+            final Resolved resolved = createResolved(TEST_INDEX);
+
+            PrivilegesEvaluatorResponse response = evaluator.evaluate(request, task, action, resolved, ctx(action), actionPrivileges, user);
+
+            assertThat(action, response, is(nullValue()));
+        }
     }
 
     @Test
