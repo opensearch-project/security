@@ -128,6 +128,7 @@ import org.opensearch.security.ssl.util.ExceptionUtils;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.support.ConfigHelper;
 import org.opensearch.security.support.FipsMode;
+import org.opensearch.security.support.KeyStoreFactory;
 import org.opensearch.security.support.PemKeyReader;
 import org.opensearch.security.support.SecurityJsonNode;
 import org.opensearch.transport.client.transport.NoNodeAvailableException;
@@ -1761,7 +1762,7 @@ public class SecurityAdmin {
     }
 
     private static KeyStore loadStore(String path, String type, char[] password) throws Exception {
-        KeyStore ks = KeyStore.getInstance(type.toUpperCase());
+        KeyStore ks = KeyStoreFactory.getInstance(type.toUpperCase());
 
         if ("PKCS11".equalsIgnoreCase(type)) {
             ks.load(null, password);

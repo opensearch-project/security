@@ -391,6 +391,7 @@ public class OpenSearchSecuritySSLPluginTest extends AbstractSecurityUnitTest {
             );
 
             assertThat(ExceptionUtils.getStackTrace(e), containsString("BCFKS not found"));
+            assertThat(ExceptionUtils.getStackTrace(e), containsString("Key store type [BCFKS] needs the BCFIPS security provider"));
             assertThat("the plugin does not register BCFIPS itself", Security.getProvider(BC_FIPS_PROVIDER_NAME), nullValue());
         } finally {
             Security.insertProviderAt(bcFips, position);

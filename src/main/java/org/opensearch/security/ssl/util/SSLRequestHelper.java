@@ -54,6 +54,7 @@ import org.opensearch.secure_sm.AccessController;
 import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.ssl.transport.PrincipalExtractor;
 import org.opensearch.security.ssl.transport.PrincipalExtractor.Type;
+import org.opensearch.security.support.KeyStoreFactory;
 
 import static org.opensearch.security.ssl.SecureSSLSettings.SSLSetting.SECURITY_SSL_HTTP_TRUSTSTORE_PASSWORD;
 import static org.opensearch.security.ssl.util.SSLConfigConstants.DEFAULT_STORE_TYPE;
@@ -265,7 +266,7 @@ public class SSLRequestHelper {
             .filter(p -> !p.isEmpty())
             .map(String::toCharArray)
             .orElse(null);
-        final KeyStore ts = KeyStore.getInstance(truststoreType);
+        final KeyStore ts = KeyStoreFactory.getInstance(truststoreType);
         if ("PKCS11".equalsIgnoreCase(truststoreType)) {
             ts.load(null, truststorePassword);
         } else {

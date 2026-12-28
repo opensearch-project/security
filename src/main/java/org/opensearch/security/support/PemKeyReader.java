@@ -170,7 +170,7 @@ public final class PemKeyReader {
         // an empty store, hence the file stream in the else branch.
         if (PKCS11.equalsIgnoreCase(storeType)) {
             try {
-                store = KeyStore.getInstance(storeType);
+                store = KeyStoreFactory.getInstance(storeType);
                 store.load(null, password);
             } catch (Exception e) {
                 throw new OpenSearchException(
@@ -180,7 +180,7 @@ public final class PemKeyReader {
                 );
             }
         } else {
-            store = KeyStore.getInstance(storeType);
+            store = KeyStoreFactory.getInstance(storeType);
             try (final var in = new FileInputStream(storePath)) {
                 store.load(in, password);
             }
@@ -391,7 +391,7 @@ public final class PemKeyReader {
     }
 
     static KeyStore newEmptyStore() throws Exception {
-        var ks = KeyStore.getInstance(DEFAULT_STORE_TYPE);
+        var ks = KeyStoreFactory.getInstance(DEFAULT_STORE_TYPE);
         ks.load(null, null);
         return ks;
     }

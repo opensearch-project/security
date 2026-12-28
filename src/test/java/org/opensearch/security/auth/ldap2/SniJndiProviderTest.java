@@ -184,6 +184,9 @@ public class SniJndiProviderTest {
             });
             try {
                 jndiConnectionFactory(sniProvider(), cc).create().close(null);
+            } catch (LdapException e) {
+                // the server closes the connection right after the TLS handshake; depending on timing, JNDI notices before
+                // create() returns. Irrelevant here: the SNI received proves the socket factory was loaded and used
             } finally {
                 Thread.currentThread().setContextClassLoader(original);
             }
