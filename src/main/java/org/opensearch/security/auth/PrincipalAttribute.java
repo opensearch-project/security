@@ -54,17 +54,14 @@ public enum PrincipalAttribute implements Attribute {
      */
     public static final String BACKEND_ROLE = "backend_role";
     /**
-     * Weights rank the subfields username, then role, then backend_role, for exact matches. Scores are summed per rule
-     * over every request value that matches, and a wildcard match is scaled by how much of the value its prefix covers.
+     * Weights rank the subfields username, then role, then backend_role, for exact matches. A wildcard match is scaled
+     * by how much of the value its prefix covers. Username and role scores are summed per rule over every request
+     * value that matches. A rule's backend_role score is its best single backend_role match, so an exact match beats
+     * a wildcard that matches many backend roles, and it stays below one exact role match. Rules whose best
+     * backend_role matches score the same, or within the resolver's tie margin, tie, even if one matches more of the
+     * user's backend roles, and a tie leaves the request untagged.
      */
-    private static final float ROLE_WEIGHT = 0.09f;
-    private static final Map<String, Float> WEIGHTED_SUBFIELDS = Map.of(USERNAME, 1f, ROLE, ROLE_WEIGHT, BACKEND_ROLE, 0.008f);
-    /**
-     * A rule's summed backend_role score is mapped through s * B / (s + B), with B one exact role match. Users can have
-     * many backend roles (for example LDAP groups) and one wildcard value can match all of them; the mapping keeps the
-     * total below one exact role match while still ranking a rule that matches more higher, so rules don't tie.
-     */
-    private static final float BACKEND_ROLE_SCORE_BOUND = ROLE_WEIGHT;
+    private static final Map<String, Float> WEIGHTED_SUBFIELDS = Map.of(USERNAME, 1f, ROLE, 0.09f, BACKEND_ROLE, 0.008f);
     private final String name;
 
     PrincipalAttribute(String name) {
@@ -167,24 +164,19 @@ public enum PrincipalAttribute implements Attribute {
             float weight = WEIGHTED_SUBFIELDS.get(subField);
             for (MatchLabel<String> entry : matches) {
                 if (BACKEND_ROLE.equals(subField)) {
-                    // Kept apart so the total can be bounded before it's added.
-                    backendRoleScoreMap.merge(entry.getFeatureValue(), entry.getMatchScore() * weight, Float::sum);
+                    backendRoleScoreMap.merge(entry.getFeatureValue(), entry.getMatchScore() * weight, Math::max);
                 } else {
                     scoreMap.merge(entry.getFeatureValue(), entry.getMatchScore() * weight, Float::sum);
                 }
             }
         }
-        backendRoleScoreMap.forEach((label, score) -> scoreMap.merge(label, boundBackendRoleScore(score), Float::sum));
+        backendRoleScoreMap.forEach((label, score) -> scoreMap.merge(label, score, Float::sum));
 
         return scoreMap.entrySet()
             .stream()
             .map(e -> new MatchLabel<>(e.getKey(), e.getValue()))
             .sorted((a, b) -> Float.compare(b.getMatchScore(), a.getMatchScore()))
             .collect(Collectors.toList());
-    }
-
-    private static float boundBackendRoleScore(float score) {
-        return score * BACKEND_ROLE_SCORE_BOUND / (score + BACKEND_ROLE_SCORE_BOUND);
     }
 
     private String[] parsePrincipalValue(String principalValue) {

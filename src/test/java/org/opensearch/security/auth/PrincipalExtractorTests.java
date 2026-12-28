@@ -93,12 +93,59 @@ public class PrincipalExtractorTests {
     }
 
     @Test
-    public void testExtractWithUserInfoButNoUserHasNoBackendRoles() {
+    public void testExtractWithUserInfoButNoUserReadsBackendRolesFromUserInfo() {
         ThreadContext threadContext = threadPool.getThreadContext();
-        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT, "alice|eng|all_access|");
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT, "alice|eng,ops|all_access|");
         List<String> principals = extract();
-        assertEquals(Set.of("username|alice", "role|all_access"), Set.copyOf(principals));
-        assertEquals(2, principals.size());
+        assertEquals(Set.of("username|alice", "role|all_access", "backend_role|eng", "backend_role|ops"), Set.copyOf(principals));
+        assertEquals(4, principals.size());
+    }
+
+    @Test
+    public void testExtractWithInjectedRolesReadsBackendRolesFromUserInfo() {
+        // Alerting monitors put the owner in the user info string and inject roles, which sets a User named "plugin".
+        ThreadContext threadContext = threadPool.getThreadContext();
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT, "alice|eng,ops|all_access|");
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES, "plugin|all_access");
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("plugin").withSecurityRoles(Set.of("all_access")));
+        List<String> principals = extract();
+        assertEquals(Set.of("username|alice", "role|all_access", "backend_role|eng", "backend_role|ops"), Set.copyOf(principals));
+        assertEquals(4, principals.size());
+    }
+
+    @Test
+    public void testExtractWithInjectedRolesReadsBackendRolesFromUserInfoEvenWhenNamesMatch() {
+        // A monitor owner named "plugin" has the same name as the injected User, which has no backend roles.
+        ThreadContext threadContext = threadPool.getThreadContext();
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT, "plugin|eng|all_access|");
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES, "plugin|all_access");
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("plugin").withSecurityRoles(Set.of("all_access")));
+        assertTrue(extract().contains("backend_role|eng"));
+    }
+
+    @Test
+    public void testExtractFromUserInfoSplitsDnAndUnescapesPipe() {
+        ThreadContext threadContext = threadPool.getThreadContext();
+        threadContext.putTransient(
+            ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT,
+            "alice|cn=admins,ou=groups,a\\|b|all_access|"
+        );
+        List<String> principals = extract();
+        assertEquals(
+            Set.of("username|alice", "role|all_access", "backend_role|cn=admins", "backend_role|ou=groups", "backend_role|a|b"),
+            Set.copyOf(principals)
+        );
+    }
+
+    @Test
+    public void testExtractWithoutInjectedRolesUsesUserBackendRolesEvenIfUserInfoIsMisparsed() {
+        // A username ending in a backslash shifts the user info fields; backend roles must still come from the User.
+        ThreadContext threadContext = threadPool.getThreadContext();
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT, "bob\\|eng|all_access|tenant|WRITE");
+        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("bob\\").withRoles("eng"));
+        List<String> principals = extract();
+        assertTrue(principals.contains("backend_role|eng"));
+        assertFalse(principals.contains("backend_role|all_access"));
     }
 
     @Test

@@ -135,31 +135,30 @@ public class PrincipalAttributeTests {
     }
 
     @Test
-    public void testBackendRoleMatchScoresBoundedWeight() {
+    public void testBackendRoleMatchScoresBackendRoleWeight() {
         AttributeValueStore<String, String> store = new DefaultAttributeValueStore<>(new PatriciaTrie<>());
         store.put("backend_role|eng", "rule_a");
 
         List<MatchLabel<String>> matches = findMatches(store, List.of("backend_role|eng"));
         assertEquals(1, matches.size());
         assertEquals("rule_a", matches.get(0).getFeatureValue());
-        // 0.008 * 0.09 / (0.008 + 0.09), spelled out so a mistake shared by the code and bounded() still fails.
-        assertEquals(0.0073469f, matches.get(0).getMatchScore(), 1e-6f);
+        assertEquals(0.008f, matches.get(0).getMatchScore(), 1e-6f);
     }
 
     @Test
-    public void testWildcardBackendRoleMatchScoresBoundedWeight() {
+    public void testWildcardBackendRoleMatchScoresScaledWeight() {
         AttributeValueStore<String, String> store = new DefaultAttributeValueStore<>(new PatriciaTrie<>());
         store.put("backend_role|eng*", "rule_a");
 
         List<MatchLabel<String>> matches = findMatches(store, List.of("backend_role|engineering"));
         assertEquals(1, matches.size());
-        // request "backend_role|engineering" (24 chars) against stem "backend_role|eng" (16 chars) -> 16/24, times 0.008, then bounded.
-        assertEquals(bounded(16f / 24f * 0.008f), matches.get(0).getMatchScore(), 1e-6f);
+        // request "backend_role|engineering" (24 chars) against stem "backend_role|eng" (16 chars) -> 16/24, times 0.008.
+        assertEquals(16f / 24f * 0.008f, matches.get(0).getMatchScore(), 1e-6f);
     }
 
     @Test
     public void testExactRoleOutranksExactBackendRoles() {
-        // One exact role match against a rule holding as many backend roles as a WLM rule may (10 values).
+        // One exact role match against a rule matching 10 of the user's backend roles exactly.
         AttributeValueStore<String, String> store = new DefaultAttributeValueStore<>(new PatriciaTrie<>());
         store.put("role|all_access", "role_rule");
         List<String> request = new ArrayList<>(List.of("role|all_access"));
@@ -173,12 +172,12 @@ public class PrincipalAttributeTests {
         assertEquals("role_rule", matches.get(0).getFeatureValue());
         assertEquals(0.09f, matches.get(0).getMatchScore(), 1e-6f);
         assertEquals("backend_role_rule", matches.get(1).getFeatureValue());
-        assertEquals(bounded(10 * 0.008f), matches.get(1).getMatchScore(), 1e-6f);
+        assertEquals(0.008f, matches.get(1).getMatchScore(), 1e-6f);
     }
 
     @Test
     public void testWildcardBackendRoleMatchingManyRolesStaysBelowExactRole() {
-        // One wildcard value matches every one of a user's 50 LDAP groups; summed unbounded that passes an exact role.
+        // One wildcard value matches every one of a user's 50 LDAP groups; summed, that would pass an exact role.
         AttributeValueStore<String, String> store = new DefaultAttributeValueStore<>(new PatriciaTrie<>());
         store.put("role|analyst", "role_rule");
         store.put("backend_role|cn=*", "backend_role_rule");
@@ -190,26 +189,41 @@ public class PrincipalAttributeTests {
         assertEquals("role_rule", matches.get(0).getFeatureValue());
         assertEquals(0.09f, matches.get(0).getMatchScore(), 1e-6f);
         assertEquals("backend_role_rule", matches.get(1).getFeatureValue());
-        assertTrue(matches.get(1).getMatchScore() < 0.09f);
+        // Best match is the shortest group, "backend_role|cn=team-0,ou=groups,dc=example,dc=com" (50 chars), by "backend_role|cn=" (16
+        // chars).
+        assertEquals(16f / 50f * 0.008f, matches.get(1).getMatchScore(), 1e-6f);
     }
 
     @Test
-    public void testBackendRoleScoreStaysBelowExactRoleForManyMatches() {
+    public void testExactBackendRoleOutranksWildcardMatchingManyGroups() {
+        // For a user with 20 groups, a rule matching all of them by "*" must not beat a rule matching one exactly.
         AttributeValueStore<String, String> store = new DefaultAttributeValueStore<>(new PatriciaTrie<>());
-        store.put("backend_role|br*", "rule_a");
-        List<String> request = new ArrayList<>();
-        for (int i = 0; i < 1000; i++) {
-            request.add("backend_role|br" + i);
-        }
+        store.put("backend_role|*", "wildcard_rule");
+        store.put("backend_role|cn=team-3,ou=groups,dc=example,dc=com", "exact_rule");
 
-        List<MatchLabel<String>> matches = findMatches(store, request);
-        assertEquals(1, matches.size());
-        assertTrue(matches.get(0).getMatchScore() < 0.09f);
+        List<MatchLabel<String>> matches = findMatches(store, ldapGroups(20));
+        assertEquals(2, matches.size());
+        assertEquals("exact_rule", matches.get(0).getFeatureValue());
+        assertEquals(0.008f, matches.get(0).getMatchScore(), 1e-6f);
+        assertEquals("wildcard_rule", matches.get(1).getFeatureValue());
+    }
+
+    @Test
+    public void testRuleMatchingMoreBackendRolesTiesWithRuleMatchingOne() {
+        AttributeValueStore<String, String> store = new DefaultAttributeValueStore<>(new PatriciaTrie<>());
+        store.put("backend_role|g1", "one_rule");
+        store.put("backend_role|g1", "two_rule");
+        store.put("backend_role|g2", "two_rule");
+
+        List<MatchLabel<String>> matches = findMatches(store, List.of("backend_role|g1", "backend_role|g2"));
+        assertEquals(2, matches.size());
+        assertEquals(0.008f, matches.get(0).getMatchScore(), 1e-6f);
+        assertEquals(0.008f, matches.get(1).getMatchScore(), 1e-6f);
     }
 
     @Test
     public void testMoreSpecificBackendRoleRuleWinsWhenBothMatchManyRoles() {
-        // Both rules match all 50 groups, enough that a hard cap would make them tie; the closer prefix still ranks first.
+        // Both rules match all 50 groups; the closer prefix ranks first.
         AttributeValueStore<String, String> store = new DefaultAttributeValueStore<>(new PatriciaTrie<>());
         store.put("backend_role|cn=*", "broad_rule");
         store.put("backend_role|cn=team-*", "specific_rule");
@@ -222,14 +236,14 @@ public class PrincipalAttributeTests {
 
     @Test
     public void testBackendRoleScoreAddsToRoleScore() {
-        // A rule matched on a role and on backend roles scores the role plus the bounded backend roles.
+        // A rule matched on a role and on a backend role scores the role plus the backend role.
         AttributeValueStore<String, String> store = new DefaultAttributeValueStore<>(new PatriciaTrie<>());
         store.put("role|all_access", "rule_a");
         store.put("backend_role|eng", "rule_a");
 
         List<MatchLabel<String>> matches = findMatches(store, List.of("role|all_access", "backend_role|eng"));
         assertEquals(1, matches.size());
-        assertEquals(0.09f + bounded(0.008f), matches.get(0).getMatchScore(), 1e-6f);
+        assertEquals(0.09f + 0.008f, matches.get(0).getMatchScore(), 1e-6f);
     }
 
     @Test
@@ -264,10 +278,6 @@ public class PrincipalAttributeTests {
 
     private static List<MatchLabel<String>> findMatches(AttributeValueStore<String, String> store, List<String> request) {
         return PrincipalAttribute.PRINCIPAL.findAttributeMatches(extractorFor(request.toArray(new String[0])), store);
-    }
-
-    private static float bounded(float backendRoleScore) {
-        return backendRoleScore * 0.09f / (backendRoleScore + 0.09f);
     }
 
     private static List<String> ldapGroups(int count) {
