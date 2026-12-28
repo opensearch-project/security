@@ -81,6 +81,40 @@ public class IndexPatternTest {
     }
 
     @Test
+    public void matchesParentButNotIndex_alias() throws Exception {
+        IndexPattern indexPattern = IndexPattern.from("alias_a");
+
+        assertTrue(indexPattern.matchesParentButNotIndex("index_a11", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentButNotIndex("index_b1", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentButNotIndex("alias_a", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentButNotIndex("not_existing", ctx(), INDEX_METADATA.getIndicesLookup()));
+    }
+
+    @Test
+    public void matchesParentButNotIndex_dataStream() throws Exception {
+        IndexPattern indexPattern = IndexPattern.from("data_stream_a1");
+
+        assertTrue(indexPattern.matchesParentButNotIndex(".ds-data_stream_a1-000001", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentButNotIndex(".ds-data_stream_b1-000001", ctx(), INDEX_METADATA.getIndicesLookup()));
+    }
+
+    @Test
+    public void matchesParentButNotIndex_templatedAlias() throws Exception {
+        IndexPattern indexPattern = IndexPattern.from("alias_${attrs.a}");
+
+        assertTrue(indexPattern.matchesParentButNotIndex("index_a11", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentButNotIndex("index_b1", ctx(), INDEX_METADATA.getIndicesLookup()));
+    }
+
+    @Test
+    public void matchesParentButNotIndex_patternAlsoMatchesIndex() throws Exception {
+        IndexPattern indexPattern = IndexPattern.from("alias_a", "index_a11");
+
+        assertFalse(indexPattern.matchesParentButNotIndex("index_a11", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertTrue(indexPattern.matchesParentButNotIndex("index_a12", ctx(), INDEX_METADATA.getIndicesLookup()));
+    }
+
+    @Test
     public void constantDataStream_onIndex() throws Exception {
         IndexPattern indexPattern = IndexPattern.from("data_stream_a1");
         assertTrue(indexPattern.hasStaticPattern());
@@ -229,6 +263,7 @@ public class IndexPatternTest {
         return MockPrivilegeEvaluationContextBuilder.ctx()
             .action("indices:action/test")
             .attr("attrs.a11", "a11")
+            .attr("attrs.a", "a")
             .attr("attrs.year", "year")
             .get();
     }

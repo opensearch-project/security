@@ -533,6 +533,10 @@ public abstract class RuntimeOptimizedActionPrivileges implements ActionPrivileg
             if (this.indicesNeedingSpecialRoles != null && this.indicesNeedingSpecialRoles.enabled) {
                 checkTable.uncheckIf(index -> this.isUnauthorizedIndexNeedingSpecialRoles(context, index), checkTable.getColumns());
             }
+            List<RestrictToAliasPermission> restrictToAliasPermissions = this.restrictToAliasPermissions(context);
+            if (!restrictToAliasPermissions.isEmpty()) {
+                uncheckMembersOfRestrictToAliasTargets(context, checkTable, restrictToAliasPermissions, exceptions);
+            }
 
             if (checkTable.isComplete()) {
                 return PrivilegesEvaluatorResponse.ok(checkTable);
@@ -554,6 +558,40 @@ public abstract class RuntimeOptimizedActionPrivileges implements ActionPrivileg
             }
 
             return PrivilegesEvaluatorResponse.insufficient(checkTable).reason(reason).evaluationExceptions(exceptions);
+        }
+
+        /**
+         * Returns the index permissions with restrict_to_alias that apply to the subject of the given context.
+         */
+        protected List<RestrictToAliasPermission> restrictToAliasPermissions(PrivilegesEvaluationContext context) {
+            return ImmutableList.of();
+        }
+
+        /**
+         * Unchecks the actions of each permission with restrict_to_alias on the member indices of the aliases and data
+         * streams that the permission matches. Fails closed if a pattern cannot be evaluated.
+         */
+        private static void uncheckMembersOfRestrictToAliasTargets(
+            PrivilegesEvaluationContext context,
+            CheckTable<String, String> checkTable,
+            List<RestrictToAliasPermission> permissions,
+            List<PrivilegesEvaluationException> exceptions
+        ) {
+            for (String index : checkTable.getRows()) {
+                for (RestrictToAliasPermission permission : permissions) {
+                    boolean member;
+                    try {
+                        member = permission.indexPattern().matchesParentButNotIndex(index, context, context.getIndicesLookup());
+                    } catch (PrivilegesEvaluationException e) {
+                        log.error("Error while evaluating index pattern {} with restrict_to_alias", permission.indexPattern(), e);
+                        exceptions.add(e);
+                        member = true;
+                    }
+                    if (member) {
+                        checkTable.uncheckIf(index, permission.actions()::test);
+                    }
+                }
+            }
         }
 
         /**
@@ -710,6 +748,16 @@ public abstract class RuntimeOptimizedActionPrivileges implements ActionPrivileg
                 this.requiredRoles = requiredRoles;
             }
         }
+    }
+
+    /**
+     * An index permission with restrict_to_alias. For its actions, no permission covers the member indices of an
+     * alias or data stream that it matches.
+     *
+     * @param actions the actions of the permission
+     * @param indexPattern the index patterns of the permission
+     */
+    protected record RestrictToAliasPermission(WildcardMatcher actions, IndexPattern indexPattern) {
     }
 
     protected static class IntermediateResult {

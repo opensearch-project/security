@@ -21,6 +21,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.apache.logging.log4j.LogManager;
@@ -274,6 +275,11 @@ public class SubjectBasedActionPrivileges extends RuntimeOptimizedActionPrivileg
          */
         private final ImmutableMap<String, IndexPattern> explicitActionToIndexPattern;
 
+        /**
+         * The index permissions with restrict_to_alias.
+         */
+        private final ImmutableList<RestrictToAliasPermission> restrictToAliasPermissions;
+
         private final Predicate<String> hasIndexFullPrivileges;
 
         /**
@@ -299,8 +305,19 @@ public class SubjectBasedActionPrivileges extends RuntimeOptimizedActionPrivileg
             Set<String> actionWithWildcardIndexPrivileges = new HashSet<>();
             Map<String, IndexPattern.Builder> explicitActionToIndexPattern = new HashMap<>();
 
+            ImmutableList.Builder<RestrictToAliasPermission> restrictToAliasPermissions = ImmutableList.builder();
+
             for (RoleV7.Index indexPermissions : role.getIndex_permissions()) {
                 ImmutableSet<String> permissions = actionGroups.resolve(indexPermissions.getAllowed_actions());
+
+                if (indexPermissions.isRestrict_to_alias()) {
+                    restrictToAliasPermissions.add(
+                        new RestrictToAliasPermission(
+                            WildcardMatcher.from(permissions),
+                            IndexPattern.from(indexPermissions.getIndex_patterns(), memberIndexPrivilegesYieldALiasPrivileges)
+                        )
+                    );
+                }
 
                 for (String permission : permissions) {
                     // If we have a permission which does not use any pattern, we just simply add it to the
@@ -358,6 +375,13 @@ public class SubjectBasedActionPrivileges extends RuntimeOptimizedActionPrivileg
             this.explicitActionToIndexPattern = explicitActionToIndexPattern.entrySet()
                 .stream()
                 .collect(ImmutableMap.toImmutableMap(Map.Entry::getKey, entry -> entry.getValue().build()));
+
+            this.restrictToAliasPermissions = restrictToAliasPermissions.build();
+        }
+
+        @Override
+        protected List<RestrictToAliasPermission> restrictToAliasPermissions(PrivilegesEvaluationContext context) {
+            return this.restrictToAliasPermissions;
         }
 
         /**

@@ -1072,6 +1072,130 @@ public class RoleBasedActionPrivilegesTest {
         }
 
         @Test
+        public void restrictToAlias_alias() throws Exception {
+            Metadata metadata = indices("other_index").alias("view_a").of("index_a1").build();
+            SecurityDynamicConfiguration<RoleV7> roles = SecurityDynamicConfiguration.fromYaml(
+                "view_role:\n"
+                    + "  index_permissions:\n"
+                    + "  - index_patterns: ['view_a*']\n"
+                    + "    restrict_to_alias: true\n"
+                    + "    allowed_actions: ['indices:data/read/search']\n"
+                    + "alias_role:\n"
+                    + "  index_permissions:\n"
+                    + "  - index_patterns: ['view_a*']\n"
+                    + "    allowed_actions: ['indices:data/read/search']\n"
+                    + "view_and_other_index_role:\n"
+                    + "  index_permissions:\n"
+                    + "  - index_patterns: ['view_a']\n"
+                    + "    restrict_to_alias: true\n"
+                    + "    allowed_actions: ['indices:data/read/search']\n"
+                    + "  - index_patterns: ['other_index']\n"
+                    + "    allowed_actions: ['indices:data/read/search']\n"
+                    + "view_and_member_index_role:\n"
+                    + "  index_permissions:\n"
+                    + "  - index_patterns: ['view_a']\n"
+                    + "    restrict_to_alias: true\n"
+                    + "    allowed_actions: ['indices:data/read/search']\n"
+                    + "  - index_patterns: ['index_a1']\n"
+                    + "    allowed_actions: ['indices:data/read/*']",
+                CType.ROLES
+            );
+            // Covers both the precomputed privileges and the privileges computed per request
+            for (boolean precomputed : new boolean[] { true, false }) {
+                RoleBasedActionPrivileges subject = restrictToAliasSubject(roles, metadata, precomputed);
+
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "view_a", "view_role"), isAllowed());
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "index_a1", "view_role"), isForbidden());
+                // Without restrict_to_alias, the same index permission covers the member index
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "index_a1", "alias_role"), isAllowed());
+                // A permission with restrict_to_alias also removes the member index from the permissions of other roles
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "index_a1", "view_role", "alias_role"), isForbidden());
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "view_a", "view_role", "alias_role"), isAllowed());
+                // Another index permission of the same role still covers other indices
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "view_a", "view_and_other_index_role"), isAllowed());
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "other_index", "view_and_other_index_role"), isAllowed());
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "index_a1", "view_and_other_index_role"), isForbidden());
+                // The member index stays covered for actions that the permission with restrict_to_alias does not grant
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "index_a1", "view_and_member_index_role"), isForbidden());
+                assertThat(hasPrivilege(subject, metadata, "indices:data/read/get", "index_a1", "view_and_member_index_role"), isAllowed());
+            }
+        }
+
+        @Test
+        public void restrictToAlias_dataStream() throws Exception {
+            Metadata metadata = dataStreams("ds_a").build();
+            SecurityDynamicConfiguration<RoleV7> roles = SecurityDynamicConfiguration.fromYaml(
+                "view_role:\n"
+                    + "  index_permissions:\n"
+                    + "  - index_patterns: ['ds_a']\n"
+                    + "    restrict_to_alias: true\n"
+                    + "    allowed_actions: ['indices:data/read/search']\n"
+                    + "ds_role:\n"
+                    + "  index_permissions:\n"
+                    + "  - index_patterns: ['ds_a']\n"
+                    + "    allowed_actions: ['indices:data/read/search']",
+                CType.ROLES
+            );
+
+            for (boolean precomputed : new boolean[] { true, false }) {
+                RoleBasedActionPrivileges subject = restrictToAliasSubject(roles, metadata, precomputed);
+
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "ds_a", "view_role"), isAllowed());
+                assertThat(hasPrivilege(subject, metadata, SEARCH, ".ds-ds_a-000001", "view_role"), isForbidden());
+                assertThat(hasPrivilege(subject, metadata, SEARCH, ".ds-ds_a-000001", "ds_role"), isAllowed());
+                assertThat(hasPrivilege(subject, metadata, SEARCH, ".ds-ds_a-000001", "view_role", "ds_role"), isForbidden());
+            }
+        }
+
+        @Test
+        public void restrictToAlias_actionPattern() throws Exception {
+            Metadata metadata = indices("other_index").alias("view_a").of("index_a1").build();
+            SecurityDynamicConfiguration<RoleV7> roles = SecurityDynamicConfiguration.fromYaml(
+                "view_role:\n"
+                    + "  index_permissions:\n"
+                    + "  - index_patterns: ['view_a']\n"
+                    + "    restrict_to_alias: true\n"
+                    + "    allowed_actions: ['indices:data/read/*']",
+                CType.ROLES
+            );
+            // A well-known action and an action that is not well-known, so that both action pattern paths are used
+            for (String action : List.of("indices:data/read/search", "indices:data/read/not_well_known")) {
+                for (boolean precomputed : new boolean[] { true, false }) {
+                    RoleBasedActionPrivileges subject = restrictToAliasSubject(roles, metadata, precomputed);
+
+                    assertThat(hasPrivilege(subject, metadata, action, "view_a", "view_role"), isAllowed());
+                    assertThat(hasPrivilege(subject, metadata, action, "index_a1", "view_role"), isForbidden());
+                }
+            }
+        }
+
+        private static final String SEARCH = "indices:data/read/search";
+
+        private static RoleBasedActionPrivileges restrictToAliasSubject(
+            SecurityDynamicConfiguration<RoleV7> roles,
+            Metadata metadata,
+            boolean precomputed
+        ) {
+            RoleBasedActionPrivileges subject = createSubject(
+                roles,
+                FlattenedActionGroups.EMPTY,
+                Settings.builder().put(RoleBasedActionPrivileges.PRECOMPUTED_PRIVILEGES_ENABLED.getKey(), precomputed).build()
+            );
+            subject.updateStatefulIndexPrivileges(metadata.getIndicesLookup(), 1);
+            return subject;
+        }
+
+        private static PrivilegesEvaluatorResponse hasPrivilege(
+            RoleBasedActionPrivileges subject,
+            Metadata metadata,
+            String action,
+            String index,
+            String... roles
+        ) {
+            return subject.hasIndexPrivilege(ctx().roles(roles).indexMetadata(metadata).get(), Set.of(action), ResolvedIndices.of(index));
+        }
+
+        @Test
         public void statefulDisabled() throws Exception {
             SecurityDynamicConfiguration<RoleV7> roles = SecurityDynamicConfiguration.fromYaml(
                 "test_role:\n" + "  index_permissions:\n" + "  - index_patterns: ['test_*']\n" + "    allowed_actions: ['indices:*']",

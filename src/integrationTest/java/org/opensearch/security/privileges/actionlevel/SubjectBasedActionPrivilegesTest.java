@@ -625,6 +625,56 @@ public class SubjectBasedActionPrivilegesTest {
     public static class Misc {
 
         @Test
+        public void restrictToAlias() throws Exception {
+            Metadata metadata = indices("index_b1").alias("view_a").of("index_a1").alias("alias_b").of("index_b1").build();
+            RoleV7 config = config("""
+                index_permissions:
+                - index_patterns: ['view_a']
+                  restrict_to_alias: true
+                  allowed_actions: ['indices:data/read/search']
+                - index_patterns: ['alias_b']
+                  allowed_actions: ['indices:data/read/search']
+                - index_patterns: ['index_a1']
+                  allowed_actions: ['indices:data/read/search']
+                """);
+            SubjectBasedActionPrivileges subject = new SubjectBasedActionPrivileges(
+                config,
+                FlattenedActionGroups.EMPTY,
+                RuntimeOptimizedActionPrivileges.SpecialIndexProtection.NONE,
+                false
+            );
+            Set<String> search = Set.of("indices:data/read/search");
+            PrivilegesEvaluationContext context = ctx().indexMetadata(metadata).get();
+
+            assertThat(subject.hasIndexPrivilege(context, search, ResolvedIndices.of("view_a")), isAllowed());
+            assertThat(subject.hasIndexPrivilege(context, search, ResolvedIndices.of("index_a1")), isForbidden());
+            assertThat(subject.hasIndexPrivilege(context, search, ResolvedIndices.of("index_b1")), isAllowed());
+        }
+
+        @Test
+        public void restrictToAlias_actionPattern() throws Exception {
+            Metadata metadata = indices("other_index").alias("view_a").of("index_a1").build();
+            RoleV7 config = config("""
+                index_permissions:
+                - index_patterns: ['view_a']
+                  restrict_to_alias: true
+                  allowed_actions: ['indices:data/read/*']
+                """);
+            SubjectBasedActionPrivileges subject = new SubjectBasedActionPrivileges(
+                config,
+                FlattenedActionGroups.EMPTY,
+                RuntimeOptimizedActionPrivileges.SpecialIndexProtection.NONE,
+                false
+            );
+
+            PrivilegesEvaluationContext context = ctx().indexMetadata(metadata).get();
+            for (String action : List.of("indices:data/read/search", "indices:data/read/not_well_known")) {
+                assertThat(subject.hasIndexPrivilege(context, Set.of(action), ResolvedIndices.of("view_a")), isAllowed());
+                assertThat(subject.hasIndexPrivilege(context, Set.of(action), ResolvedIndices.of("index_a1")), isForbidden());
+            }
+        }
+
+        @Test
         public void hasExplicitIndexPrivilege_positive() throws Exception {
             RoleV7 config = config("""
                 index_permissions:
