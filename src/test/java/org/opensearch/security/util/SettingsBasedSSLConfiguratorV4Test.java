@@ -112,6 +112,35 @@ public class SettingsBasedSSLConfiguratorV4Test {
     }
 
     @Test
+    public void connectsToTls13OnlyServerByDefault() throws Exception {
+        try (
+            TestServer testServer = new TestServer(
+                "sslConfigurator/pem/truststore",
+                "sslConfigurator/pem/node1-keystore",
+                "secret",
+                false,
+                "TLSv1.3"
+            )
+        ) {
+            Path rootCaPemPath = FileHelper.getAbsoluteFilePathFromClassPath("sslConfigurator/pem/root-ca.pem");
+            Settings settings = Settings.builder()
+                .put("prefix.pemtrustedcas_filepath", rootCaPemPath.getFileName().toString())
+                .put("prefix.enable_ssl", "true")
+                .put("path.home", rootCaPemPath.getParent().toString())
+                .build();
+
+            SSLConfig sslConfig = new SettingsBasedSSLConfiguratorV4(settings, rootCaPemPath.getParent(), "prefix").buildSSLConfig();
+
+            try (
+                CloseableHttpClient httpClient = HttpClients.custom().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build();
+                CloseableHttpResponse response = httpClient.execute(new HttpGet(testServer.getUri()))
+            ) {
+                // Success
+            }
+        }
+    }
+
+    @Test
     public void testPemWrongTrust() throws Exception {
 
         try (
@@ -403,15 +432,19 @@ public class SettingsBasedSSLConfiguratorV4Test {
         private HttpServer httpServer;
         private int port;
 
-        TestServer(String trustStore, String keyStore, String password, boolean clientAuth) throws IOException {
-            this.createHttpServer(trustStore, keyStore, password, clientAuth);
+        /**
+         * @param enabledProtocols the TLS protocols the server accepts, or none for the defaults of the JSSE provider
+         */
+        TestServer(String trustStore, String keyStore, String password, boolean clientAuth, String... enabledProtocols) throws IOException {
+            this.createHttpServer(trustStore, keyStore, password, clientAuth, enabledProtocols);
         }
 
         String getUri() {
             return "https://localhost:" + port + "/test";
         }
 
-        private void createHttpServer(String trustStore, String keyStore, String password, boolean clientAuth) throws IOException {
+        private void createHttpServer(String trustStore, String keyStore, String password, boolean clientAuth, String... enabledProtocols)
+            throws IOException {
             this.port = SocketUtils.findAvailableTcpPort();
 
             ServerBootstrap serverBootstrap = ServerBootstrap.bootstrap()
@@ -431,6 +464,9 @@ public class SettingsBasedSSLConfiguratorV4Test {
                     public void initialize(SSLServerSocket socket) throws SSLException {
                         if (clientAuth) {
                             socket.setNeedClientAuth(true);
+                        }
+                        if (enabledProtocols.length > 0) {
+                            socket.setEnabledProtocols(enabledProtocols);
                         }
                     }
                 })
