@@ -63,6 +63,10 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         .field("service", "true")
         .endObject();
 
+    private final static ToXContentObject SERVICE_ATTRIBUTES_ONLY = (builder, params) -> builder.startObject()
+        .field("attributes", SERVICE_ATTRIBUTES)
+        .endObject();
+
     private final static String HIDDEN_ROLE = "hidden-role";
 
     private final static String RESERVED_ROLE = "reserved-role";
@@ -840,10 +844,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         final var patchUserName = randomAsciiAlphanumOfLength(10);
         final var bulkPatchUserName = randomAsciiAlphanumOfLength(10);
         final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
-        final ToXContentObject userWithServiceAttribute = (builder, params) -> builder.startObject()
-            .field("password", password)
-            .field("attributes", SERVICE_ATTRIBUTES)
-            .endObject();
+        final ToXContentObject userWithServiceAttribute = internalUser(password, null, SERVICE_ATTRIBUTES, null);
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             assertThat(client.putJson(apiPath(putUserName), userWithServiceAttribute), isCreated());
             assertThat(
@@ -871,10 +872,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         final var userName = randomAsciiAlphanumOfLength(10);
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             assertThat(
-                client.putJson(
-                    apiPath(userName),
-                    (builder, params) -> builder.startObject().field("attributes", SERVICE_ATTRIBUTES).endObject()
-                ),
+                client.putJson(apiPath(userName), SERVICE_ATTRIBUTES_ONLY),
                 isBadRequest("/message", "Please specify either 'hash' or 'password' when creating a new internal user.")
             );
             assertThat(client.get(apiPath(userName)), isNotFound());
@@ -906,13 +904,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             assertThat(client.putJson(apiPath(userName), internalUserWithPassword(password)), isCreated());
-            assertThat(
-                client.putJson(
-                    apiPath(userName),
-                    (builder, params) -> builder.startObject().field("attributes", SERVICE_ATTRIBUTES).endObject()
-                ),
-                isOk()
-            );
+            assertThat(client.putJson(apiPath(userName), SERVICE_ATTRIBUTES_ONLY), isOk());
         }
         assertCanLogIn(userName, password);
     }

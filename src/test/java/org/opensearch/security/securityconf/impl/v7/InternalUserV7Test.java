@@ -26,6 +26,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.junit.Assert.assertThrows;
 
 public class InternalUserV7Test {
 
@@ -73,5 +74,24 @@ public class InternalUserV7Test {
 
         assertThat(DefaultObjectMapper.writeValueAsString(user, false), not(containsString("service")));
         assertThat(XContentHelper.toXContent(configuration, XContentType.JSON, false).utf8ToString(), not(containsString("service")));
+    }
+
+    @Test
+    public void otherUnknownTopLevelFieldIsRejected() {
+        final Exception fromObjectMapper = assertThrows(Exception.class, () -> DefaultObjectMapper.readValue("""
+            { "hash": "%s", "unknown_field": true }
+            """.formatted(HASH), InternalUserV7.class));
+        final Exception fromYaml = assertThrows(Exception.class, () -> ConfigHelper.fromYamlString("""
+            _meta:
+              type: "internalusers"
+              config_version: 2
+            yaml_user:
+              hash: "%s"
+              service: true
+              unknown_field: true
+            """.formatted(HASH), CType.INTERNALUSERS, 2, 0, 0));
+
+        assertThat(fromObjectMapper.getMessage(), containsString("Unrecognized field unknown_field"));
+        assertThat(fromYaml.getMessage(), containsString("Unrecognized field unknown_field"));
     }
 }

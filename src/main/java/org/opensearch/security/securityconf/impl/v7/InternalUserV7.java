@@ -31,16 +31,17 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.Hideable;
 import org.opensearch.security.securityconf.StaticDefinable;
+import org.opensearch.security.setting.DeprecatedSettings;
 
-// A stored user or an internal_users.yml entry can have a top-level "service" field. It is ignored so that the user still loads.
-@JsonIgnoreProperties({ "service" })
+import tools.jackson.databind.exc.UnrecognizedPropertyException;
+
 public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
 
     private String hash;
@@ -187,4 +188,30 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
         this._static = _static;
     }
 
+    /**
+     * Accepts the removed top-level {@code service} field with a deprecation message and rejects any other unknown field.
+     * @param name the field name
+     * @param value the field value, which is not used
+     * @throws UnrecognizedPropertyException if the field is not {@code service}
+     */
+    @JsonAnySetter
+    public void unknownPropertiesHandler(String name, Object value) {
+        switch (name) {
+            case "service":
+                DeprecatedSettings.logCustomDeprecationMessage(
+                    "In InternalUser, the field is ignored because service accounts were removed",
+                    name
+                );
+                break;
+            default:
+                throw new UnrecognizedPropertyException(
+                    null,
+                    "Unrecognized field " + name + " present in the input data for InternalUser config",
+                    null,
+                    InternalUserV7.class,
+                    name,
+                    null
+                );
+        }
+    }
 }
