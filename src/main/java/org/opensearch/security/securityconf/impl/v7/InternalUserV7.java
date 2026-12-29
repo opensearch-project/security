@@ -44,9 +44,19 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
     /**
      * Prefix of attributes that are managed by the security plugin. Clients cannot set them and they are not exposed as
      * {@code attr.internal.*} to authentication and DLS/FLS.
+     *
+     * <p>They are written by the Security REST API only: PUT and PATCH of the internal users API, and the self-service
+     * account password change. A user that comes from {@code internal_users.yml}, either when the cluster is bootstrapped or
+     * with {@code securityadmin}, is written to the security index directly. Such a user gets no
+     * {@link #CREATED_AT_ATTRIBUTE}, and a password hash that is changed in the file and uploaded with {@code securityadmin}
+     * is not recorded: {@link #PASSWORD_CHANGED_AT_ATTRIBUTE} keeps its old value, or stays unset. A later password change
+     * through the REST API sets it. An upload replaces the stored users with what the file contains, so the values of a user
+     * that the file defines are replaced as well.
      */
     public static final String SYSTEM_ATTRIBUTE_PREFIX = "_system.";
+    /** When the user was created through the REST API. Not set for a user that comes from {@code internal_users.yml}. */
     public static final String CREATED_AT_ATTRIBUTE = SYSTEM_ATTRIBUTE_PREFIX + "created_at";
+    /** When the password hash last changed through the REST API. A change made in {@code internal_users.yml} is not recorded. */
     public static final String PASSWORD_CHANGED_AT_ATTRIBUTE = SYSTEM_ATTRIBUTE_PREFIX + "password_changed_at";
 
     private String hash;
