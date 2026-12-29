@@ -14,7 +14,7 @@ pluginManagement {
 }
 
 plugins {
-    id("com.autonomousapps.build-health") version "3.20.4"
+    id("com.autonomousapps.build-health") version "3.21.0"
 }
 dependencyResolutionManagement {
     versionCatalogs {
@@ -33,6 +33,3 @@ project(":sample-resource-plugin").name = "opensearch-sample-resource-plugin"
 
 include "bwc-test"
 project(":bwc-test").name = rootProject.name + "-bwc-test"
-
-
-include 'libs:opensaml'

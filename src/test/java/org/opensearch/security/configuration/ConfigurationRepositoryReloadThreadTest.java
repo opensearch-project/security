@@ -14,17 +14,23 @@ package org.opensearch.security.configuration;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Test;
 
 import org.opensearch.common.settings.Settings;
+import org.opensearch.core.action.ActionListener;
 import org.opensearch.node.Node;
 import org.opensearch.security.securityconf.impl.CType;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 public class ConfigurationRepositoryReloadThreadTest {
 
@@ -181,6 +187,77 @@ public class ConfigurationRepositoryReloadThreadTest {
         await().until(subject::isIdle);
         assertEquals("Two reload requests have been performed now", 2, reloadCounter.get());
         assertEquals("The reloaded config types match the requested config types", Set.of(CType.AUDIT, CType.ROLES), reloadedConfigTypes);
+    }
+
+    @Test
+    public void stopTerminatesIdleThread() {
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(settings, (configTypes) -> {});
+        subject.start();
+        subject.requestReload(Set.of(CType.ROLES), null);
+        await().until(subject::isIdle);
+        assertTrue("The thread is running before it is stopped", subject.isAlive());
+
+        subject.stop();
+
+        await().until(() -> !subject.isAlive());
+    }
+
+    @Test
+    public void stopTerminatesThreadDuringReload() {
+        AtomicBoolean reloadStarted = new AtomicBoolean(false);
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(settings, (configTypes) -> {
+            reloadStarted.set(true);
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException(e);
+            }
+        });
+        subject.start();
+        subject.requestReload(Set.of(CType.ROLES), null);
+        await().until(reloadStarted::get);
+
+        subject.stop();
+
+        await().until(() -> !subject.isAlive());
+    }
+
+    @Test
+    public void stopFailsQueuedRequestsAndPreventsStart() {
+        AtomicInteger reloadCounter = new AtomicInteger(0);
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes) -> reloadCounter.incrementAndGet()
+        );
+        subject.requestReload(Set.of(CType.ROLES), ActionListener.wrap(response -> {}, failure::set));
+
+        subject.stop();
+        subject.start();
+
+        assertNotNull("The queued request was notified with a failure", failure.get());
+        assertFalse("The thread is not started after it was stopped", subject.isAlive());
+        assertEquals("No reload has been performed", 0, reloadCounter.get());
+    }
+
+    @Test
+    public void requestAfterStopFailsImmediately() {
+        AtomicInteger reloadCounter = new AtomicInteger(0);
+        AtomicReference<Exception> failure = new AtomicReference<>();
+        ConfigurationRepository.ReloadThread subject = new ConfigurationRepository.ReloadThread(
+            settings,
+            (configTypes) -> reloadCounter.incrementAndGet()
+        );
+        subject.start();
+        subject.stop();
+        await().until(() -> !subject.isAlive());
+
+        subject.requestReload(Set.of(CType.ROLES), ActionListener.wrap(response -> {}, failure::set));
+
+        assertNotNull("The request after stop was notified with a failure", failure.get());
+        assertTrue("Nothing is queued after stop", subject.isIdle());
+        assertEquals("No reload has been performed", 0, reloadCounter.get());
     }
 
 }

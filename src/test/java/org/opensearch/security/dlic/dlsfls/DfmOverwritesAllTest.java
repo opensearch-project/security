@@ -11,6 +11,9 @@
 
 package org.opensearch.security.dlic.dlsfls;
 
+import java.util.Collection;
+
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -18,6 +21,7 @@ import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.WriteRequest.RefreshPolicy;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.test.DynamicSecurityConfig;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
@@ -37,6 +41,15 @@ import static org.hamcrest.Matchers.is;
  * all other role that eventually do place restrictions on this index.
  */
 public class DfmOverwritesAllTest extends AbstractDlsFlsTest {
+
+    @ParametersFactory
+    public static Collection<Object[]> params() {
+        return evaluatorsUnderTest();
+    }
+
+    public DfmOverwritesAllTest(PrivilegeEvaluationMode evaluatorUnderTest) {
+        super(evaluatorUnderTest);
+    }
 
     protected void populateData(Client tc) {
 

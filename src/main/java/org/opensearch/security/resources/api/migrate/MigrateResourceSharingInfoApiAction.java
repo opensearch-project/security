@@ -414,6 +414,18 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 // 5) index the new record
                 final Set<String> docWorkspaces = doc.workspaces;
                 final long docSeqNo = doc.version.seqNo();
+                ActionListener<Boolean> existingRecordReconciled = ActionListener.wrap(changed -> {
+                    if (Boolean.TRUE.equals(changed)) {
+                        backfilledExisting.getAndIncrement();
+                    } else {
+                        skippedExisting.getAndIncrement();
+                    }
+                    migrationStatsLatch.countDown();
+                }, e -> {
+                    LOGGER.warn("Failed to reconcile the existing record [{}]: {}", resourceId, e.getMessage());
+                    failureCount.getAndIncrement();
+                    migrationStatsLatch.countDown();
+                });
                 ActionListener<ResourceSharing> listener = ActionListener.wrap(entry -> {
                     if (entry != null) {
                         LOGGER.debug(
@@ -425,26 +437,32 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                         migratedCount.getAndIncrement();
                         migrationStatsLatch.countDown();
                     } else {
-                        // Record already exists: reconcile its workspaces to exactly match the source doc (adds and
-                        // removals), bringing pre-existing records up to date. The source doc's seq_no is the monotonic
-                        // guard, so a concurrent live update is never overwritten by this migration.
+                        // Record already exists: reconcile its workspaces, then its parent, to match the source doc. They
+                        // run one after the other so that they do not conflict on the record. The source doc's seq_no
+                        // guards the workspaces, and the parent is read again from the document, so a concurrent live
+                        // update is never overwritten by this migration.
                         sharingIndexHandler.reconcileWorkspaces(
                             sourceInfo.sourceIndex,
                             resourceId,
                             docWorkspaces,
                             docSeqNo,
-                            ActionListener.wrap(changed -> {
-                                if (Boolean.TRUE.equals(changed)) {
-                                    backfilledExisting.getAndIncrement();
-                                } else {
-                                    skippedExisting.getAndIncrement();
+                            ActionListener.wrap(workspacesChanged -> {
+                                if (provider.parentType() == null) {
+                                    existingRecordReconciled.onResponse(workspacesChanged);
+                                    return;
                                 }
-                                migrationStatsLatch.countDown();
-                            }, e -> {
-                                LOGGER.warn("Failed to reconcile workspaces for existing record [{}]: {}", resourceId, e.getMessage());
-                                failureCount.getAndIncrement();
-                                migrationStatsLatch.countDown();
-                            })
+                                sharingIndexHandler.reconcileParent(
+                                    sourceInfo.sourceIndex,
+                                    resourceId,
+                                    provider.parentIdField(),
+                                    provider.parentType(),
+                                    doc.parentId,
+                                    ActionListener.wrap(
+                                        parentChanged -> existingRecordReconciled.onResponse(workspacesChanged || parentChanged),
+                                        existingRecordReconciled::onFailure
+                                    )
+                                );
+                            }, existingRecordReconciled::onFailure)
                         );
                     }
                 }, e -> {

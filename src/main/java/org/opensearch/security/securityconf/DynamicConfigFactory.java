@@ -45,6 +45,7 @@ import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.action.apitokens.ApiTokenRepository;
 import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.auth.internal.InternalAuthenticationBackend;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.authtoken.jwt.OnBehalfOfKeys;
 import org.opensearch.security.configuration.ClusterInfoHolder;
 import org.opensearch.security.configuration.ConfigurationChangeListener;
@@ -148,6 +149,7 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
     private final Client client;
     private final ApiTokenRepository apiTokenRepository;
     private final OnBehalfOfKeys oboKeystoreKeys;
+    private final DynamicConfigSecrets dynamicConfigSecrets;
 
     SecurityDynamicConfiguration<?> config;
 
@@ -159,19 +161,22 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
         ThreadPool threadPool,
         ClusterInfoHolder cih,
         PasswordHasher passwordHasher,
+        PasswordVerificationThrottle passwordVerificationThrottle,
         ApiTokenRepository apiTokenRepository,
-        OnBehalfOfKeys oboKeystoreKeys
+        OnBehalfOfKeys oboKeystoreKeys,
+        DynamicConfigSecrets dynamicConfigSecrets
     ) {
         super();
         this.cr = cr;
         this.opensearchSettings = opensearchSettings;
         this.configPath = configPath;
         this.cih = cih;
-        this.iab = new InternalAuthenticationBackend(passwordHasher);
+        this.iab = new InternalAuthenticationBackend(passwordHasher, passwordVerificationThrottle);
         this.threadPool = threadPool;
         this.client = client;
         this.apiTokenRepository = apiTokenRepository;
         this.oboKeystoreKeys = oboKeystoreKeys;
+        this.dynamicConfigSecrets = dynamicConfigSecrets;
 
         if (opensearchSettings.getAsBoolean(ConfigConstants.SECURITY_UNSUPPORTED_LOAD_STATIC_RESOURCES, true)) {
             try {
@@ -286,7 +291,8 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
             iab,
             this.cih,
             apiTokenRepository,
-            oboKeystoreKeys
+            oboKeystoreKeys,
+            dynamicConfigSecrets
         );
         ium = new InternalUsersModelV7(internalusers, roles, rolesmapping);
 
@@ -351,6 +357,19 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
     @Override
     public boolean isInitialized() {
         return initialized.get();
+    }
+
+    public void reloadSecrets(Settings settings) {
+        // Config updates hold the repository monitor while resolving secrets. Take the same
+        // locks in the same order and validate the same configuration that onChange will read.
+        synchronized (cr) {
+            if (isInitialized()) {
+                ConfigV7 current = getConfigV7(cr.getConfiguration(CType.CONFIG));
+                dynamicConfigSecrets.reload(settings, current, () -> onChange(ConfigurationMap.EMPTY));
+            } else {
+                dynamicConfigSecrets.reload(settings);
+            }
+        }
     }
 
     public void registerDCFListener(Object listener) {

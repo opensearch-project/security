@@ -35,6 +35,7 @@ import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.auditlog.AuditLog;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.auth.limiting.AddressBasedRateLimiter;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
@@ -106,7 +107,15 @@ public class BackendRegistryTest {
         when(clusterInfoHolder.hasClusterManager()).thenReturn(true);
         when(xffResolver.resolve(any())).thenReturn(new TransportAddress(new InetSocketAddress("127.0.0.1", 9200)));
 
-        backendRegistry = new BackendRegistry(Settings.EMPTY, adminDns, xffResolver, auditLog, threadPool, clusterInfoHolder);
+        backendRegistry = new BackendRegistry(
+            Settings.EMPTY,
+            adminDns,
+            xffResolver,
+            auditLog,
+            threadPool,
+            clusterInfoHolder,
+            new PasswordVerificationThrottle(Settings.EMPTY)
+        );
 
         // allowed_tries 1 so that a single notification blocks the address, which makes
         // "was the limiter armed?" answerable without driving a whole window of requests.

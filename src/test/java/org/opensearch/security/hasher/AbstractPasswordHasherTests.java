@@ -18,10 +18,8 @@ import org.junit.Test;
 
 import org.opensearch.OpenSearchSecurityException;
 
-import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
-import static org.junit.Assert.assertThrows;
 
 public abstract class AbstractPasswordHasherTests extends LuceneTestCase {
 

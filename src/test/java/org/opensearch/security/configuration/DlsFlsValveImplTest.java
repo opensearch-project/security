@@ -661,7 +661,7 @@ public class DlsFlsValveImplTest {
         valve.handleSearchContext(searchContext, threadPool);
 
         verify(queryShardContext).setStarTreeQueryContext(null);
-        verify(dlsRestriction, never()).toBooleanQueryBuilder(any(), any());
+        verify(dlsRestriction, never()).toQuery(any());
     }
 
     private static void stubHybridQuery(QueryBuilder hybridQuery, QueryBuilder... subqueries) {

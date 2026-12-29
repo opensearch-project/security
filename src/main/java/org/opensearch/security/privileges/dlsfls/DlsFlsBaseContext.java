@@ -38,8 +38,15 @@ public class DlsFlsBaseContext {
     }
 
     /**
-     * Returns the PrivilegesEvaluationContext for the current thread. Returns null if the current thread is not
-     * associated with a user. This indicates a system action. In these cases, no privilege evaluation should be performed.
+     * API tokens grant action and index permissions directly. They have no mapped roles and cannot
+     * express DLS, FLS or field masking rules. An empty role set otherwise implies full restrictions.
+     */
+    public static boolean usesRoleBasedRestrictions(User user) {
+        return user == null || !user.isApiTokenRequest();
+    }
+
+    /**
+     * Returns the current context for role-based restrictions, or null when they do not apply.
      */
     public PrivilegesEvaluationContext getPrivilegesEvaluationContext() {
         if (threadContext.getTransient("tmp_dls_fls_ctx") != null) {
@@ -51,11 +58,7 @@ public class DlsFlsBaseContext {
             return null;
         }
 
-        if (user.isApiTokenRequest()) {
-            // API token permissions are currently limited to action/index permissions and cannot express DLS, FLS, or
-            // field masking rules. Without this branch, the role-based DLS/FLS layer sees no mapped roles for token
-            // users and applies a match-none restriction after the token-specific privilege evaluator has allowed the
-            // request. TODO: replace this with token-aware DLS/FLS/FM restrictions if those are added to API tokens.
+        if (!usesRoleBasedRestrictions(user)) {
             return null;
         }
 

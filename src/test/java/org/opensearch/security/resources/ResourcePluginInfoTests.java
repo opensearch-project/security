@@ -16,6 +16,9 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.lucene.document.Field;
+import org.apache.lucene.document.KeywordField;
+import org.apache.lucene.document.LongPoint;
+import org.apache.lucene.document.SortedNumericDocValuesField;
 import org.apache.lucene.document.StringField;
 import org.apache.lucene.index.IndexableField;
 import org.junit.Before;
@@ -671,6 +674,40 @@ public class ResourcePluginInfoTests {
     }
 
     // ---------- fixtures --------------------------------------------------------------------------
+
+    /** A long field is a point with packed bytes and a doc-values number; only the number is text. */
+    @Test
+    public void testExtractFieldReadsANumericFieldFromItsDocValues() {
+        Engine.Index indexOp = mockIndexOp(new LongPoint("chunk_number", 7L), new SortedNumericDocValuesField("chunk_number", 7L));
+
+        assertEquals("7", ResourcePluginInfo.extractFieldFromIndexOp("chunk_number", indexOp));
+    }
+
+    @Test
+    public void testExtractFieldGivesNoTextForAPointAlone() {
+        Engine.Index indexOp = mockIndexOp(new LongPoint("chunk_number", 7L));
+
+        assertNull(ResourcePluginInfo.extractFieldFromIndexOp("chunk_number", indexOp));
+    }
+
+    @Test
+    public void testExtractFieldStillReadsAKeyword() {
+        Engine.Index indexOp = mockIndexOp(new KeywordField("model_id", "m1", Field.Store.NO));
+
+        assertEquals("m1", ResourcePluginInfo.extractFieldFromIndexOp("model_id", indexOp));
+    }
+
+    @Test
+    public void testExtractMultiValuedFieldReadsNumbersFromTheirDocValues() {
+        Engine.Index indexOp = mockIndexOp(
+            new LongPoint("n", 1L),
+            new SortedNumericDocValuesField("n", 1L),
+            new LongPoint("n", 2L),
+            new SortedNumericDocValuesField("n", 2L)
+        );
+
+        assertEquals(Set.of("1", "2"), ResourcePluginInfo.extractMultiValuedFieldFromIndexOp("n", indexOp));
+    }
 
     private Engine.Index mockIndexOp(IndexableField... fields) {
         Engine.Index indexOp = mock(Engine.Index.class);

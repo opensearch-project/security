@@ -14,13 +14,13 @@ package org.opensearch.security.user;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Random;
-import java.util.stream.Collectors;
 
 import com.google.common.collect.ImmutableList;
 import org.apache.logging.log4j.LogManager;
@@ -43,8 +43,10 @@ import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
+import org.opensearch.security.support.FipsMode;
 import org.opensearch.security.support.SecurityIndexIdentity;
 import org.opensearch.security.support.SecurityJsonNode;
+import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.transport.client.Client;
 
 import tools.jackson.databind.node.ObjectNode;
@@ -63,7 +65,8 @@ public class UserService {
 
     User tokenUser;
     final static String NO_PASSWORD_OR_HASH_MESSAGE = "Please specify either 'hash' or 'password' when creating a new internal user.";
-    final static String RESTRICTED_CHARACTER_USE_MESSAGE = "A restricted character(s) was detected in the account name. Please remove: ";
+    final static String RESTRICTED_CHARACTER_USE_MESSAGE =
+        "The account name must not contain ':', '*' or '?', and must not start and end with '/'.";
 
     final static String SERVICE_ACCOUNT_PASSWORD_MESSAGE =
         "A password cannot be provided for a service account. Failed to register service account: ";
@@ -112,13 +115,10 @@ public class UserService {
     }
 
     public static Optional<String> restrictedFromUsername(final String accountName) {
-        final var foundRestrictedContents = RESTRICTED_FROM_USERNAME.stream()
-            .filter(r -> URLDecoder.decode(accountName, StandardCharsets.UTF_8).contains(r))
-            .collect(Collectors.toList());
-        if (!foundRestrictedContents.isEmpty()) {
-            return Optional.of(
-                RESTRICTED_CHARACTER_USE_MESSAGE + foundRestrictedContents.stream().map(s -> "'" + s + "'").collect(Collectors.joining(","))
-            );
+        final var decodedName = URLDecoder.decode(accountName, StandardCharsets.UTF_8);
+        // Role mapping "users" entries are WildcardMatcher patterns: a name that is not an exact pattern would match other users.
+        if (RESTRICTED_FROM_USERNAME.stream().anyMatch(decodedName::contains) || !WildcardMatcher.isExactPattern(decodedName)) {
+            return Optional.of(RESTRICTED_CHARACTER_USE_MESSAGE);
         }
         return Optional.empty();
     }
@@ -147,9 +147,13 @@ public class UserService {
         if (!attributeNode.get("service").isNull() && attributeNode.get("service").asString().equalsIgnoreCase("true")) { // If this is a
                                                                                                                           // service account
             verifyServiceAccount(securityJsonNode, accountName);
-            String password = generatePassword();
-            contentAsNode.put("hash", passwordHasher.hash(password.toCharArray()));
-            contentAsNode.put("service", "true");
+            char[] password = generatePassword();
+            try {
+                contentAsNode.put("hash", passwordHasher.hash(password));
+                contentAsNode.put("service", "true");
+            } finally {
+                Arrays.fill(password, '\0');
+            }
         } else {
             contentAsNode.put("service", "false");
         }
@@ -225,13 +229,17 @@ public class UserService {
     private static final String ALL_CHARS = LOWERCASE + UPPERCASE + DIGITS;
 
     /**
-     * Generate an 8 - 16 character password with 1+ lowercase, 1+ uppercase, 1+ digit.
+     * Generate a random password with 1+ lowercase, 1+ uppercase, 1+ digit. Under FIPS the length is 20-27
+     * characters (≥119 bits over the 62-char alphabet, exceeding the FIPS 112-bit requirement); otherwise 8-15.
+     * Uses {@link Randomness#createSecure()}, which resolves to the FIPS-approved SP 800-90A DRBG when FIPS is
+     * enabled. The returned {@code char[]} must be zeroed by the caller after use.
      *
-     * @return A password for a service account.
+     * @return A generated service-account password.
      */
-    public static String generatePassword() {
-        Random random = Randomness.get();
-        int length = random.nextInt(8) + 8;
+    public static char[] generatePassword() {
+        final SecureRandom random = Randomness.createSecure();
+        final int base = FipsMode.isEnabled() ? 20 : 8;
+        int length = random.nextInt(8) + base; // FIPS: 20-27 chars (≥119 bits); otherwise: 8-15 chars
         char[] password = new char[length];
 
         // Guarantee at least one of each required type
@@ -252,7 +260,7 @@ public class UserService {
             password[j] = tmp;
         }
 
-        return new String(password);
+        return password;
     }
 
     public static void saveAndUpdateConfigs(

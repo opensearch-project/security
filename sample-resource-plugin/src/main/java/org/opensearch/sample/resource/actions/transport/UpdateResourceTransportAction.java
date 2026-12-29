@@ -16,6 +16,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.message.ParameterizedMessage;
 
+import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.ActionFilters;
@@ -69,7 +70,8 @@ public class UpdateResourceTransportAction extends HandledTransportAction<Update
         // ordinary update MUST NOT be able to change it (otherwise a user could add a workspace where they hold a
         // stronger access level and escalate). Preserve the stored value and ignore any caller-supplied workspaces;
         // a real backend routes membership changes through an authorized associate/dissociate path. See
-        // ResourceProvider#workspacesField.
+        // ResourceProvider#workspacesField. The group is kept for the same reason: the child inherits the group's
+        // sharees, so a move changes who can access it. See ResourceProvider#parentIdField.
         pluginClient.get(new GetRequest(RESOURCE_INDEX_NAME, resourceId), ActionListener.wrap(getResponse -> {
             try {
                 Set<String> existingWorkspaces = new HashSet<>();
@@ -83,6 +85,10 @@ public class UpdateResourceTransportAction extends HandledTransportAction<Update
                     }
                 }
                 sample.setWorkspaces(existingWorkspaces.isEmpty() ? null : existingWorkspaces);
+                Object existingGroupId = getResponse.isExists() && getResponse.getSource() != null
+                    ? getResponse.getSource().get("group_id")
+                    : null;
+                sample.setGroupId(existingGroupId == null ? null : existingGroupId.toString());
 
                 try (XContentBuilder builder = jsonBuilder()) {
                     sample.toXContent(builder, ToXContent.EMPTY_PARAMS);
@@ -92,6 +98,12 @@ public class UpdateResourceTransportAction extends HandledTransportAction<Update
                         .setRefreshPolicy(WriteRequest.RefreshPolicy.WAIT_UNTIL) // WAIT_UNTIL because we don't want tests to fail, as they
                                                                                  // execute search right after update
                         .source(builder);
+                    // Guard the rewrite with the version read above, so it cannot revert a concurrent move or membership change
+                    if (getResponse.isExists()) {
+                        ir.setIfSeqNo(getResponse.getSeqNo()).setIfPrimaryTerm(getResponse.getPrimaryTerm());
+                    } else {
+                        ir.opType(DocWriteRequest.OpType.CREATE);
+                    }
 
                     log.debug("Update Request: {}", ir.toString());
 

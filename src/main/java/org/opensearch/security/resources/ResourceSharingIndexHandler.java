@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -59,6 +60,7 @@ import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.LoggingDeprecationHandler;
 import org.opensearch.common.xcontent.XContentHelper;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.common.xcontent.support.XContentMapValues;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.common.Strings;
 import org.opensearch.core.rest.RestStatus;
@@ -549,38 +551,66 @@ public class ResourceSharingIndexHandler {
     }
 
     /**
-     * Reads the sharing record once after a resource update. Independently copies workspace membership from the
-     * resource document into the sharing record and restores allowed principals from the record onto the document.
-     * The principals are written only when the document does not already hold the ones the record allows.
+     * A write to a resource document, with the values that its sharing record follows.
      *
      * @param resourceIndex      the index that holds the resource
      * @param resourceId         the resource that was written
-     * @param resourceVersion    the version the write produced
+     * @param version            the version the write produced
      * @param documentPrincipals the {@code all_shared_principals} the written document holds
      * @param workspaces         the workspaces the written document holds, or {@code null} to leave the record's alone
+     * @param parentIdField      the document field that holds the parent id, or {@code null} for a type with no parent
+     * @param parentType         the type of the parent
+     * @param parentId           the parent id the written document holds
+     */
+    public record ResourceUpdate(String resourceIndex, String resourceId, ResourceVersion version, Set<String> documentPrincipals, Set<
+        String> workspaces, String parentIdField, String parentType, String parentId) {
+    }
+
+    /**
+     * Reads the sharing record once after a resource update. From that read it independently copies workspace
+     * membership and the parent from the resource document into the record, and restores allowed principals from the
+     * record onto the document. The principals are written only when the document does not already hold the ones the
+     * record allows.
+     *
+     * @param update             the resource write
      * @param visibilityListener completes once the principals match the record, or at once if there is no record
-     * @param workspacesListener as for {@link #reconcileWorkspaces}; not called when {@code workspaces} is {@code null}
+     * @param workspacesListener as for {@link #reconcileWorkspaces}; not called when the update holds no workspaces
+     * @param parentListener     as for {@link #reconcileParent}; not called for a type with no parent
      */
     public void syncAfterResourceUpdate(
-        String resourceIndex,
-        String resourceId,
-        ResourceVersion resourceVersion,
-        Set<String> documentPrincipals,
-        Set<String> workspaces,
+        ResourceUpdate update,
         ActionListener<Void> visibilityListener,
-        ActionListener<Boolean> workspacesListener
+        ActionListener<Boolean> workspacesListener,
+        ActionListener<Boolean> parentListener
     ) {
+        String resourceIndex = update.resourceIndex();
+        String resourceId = update.resourceId();
         StepListener<VersionedResourceSharing> sharingRecordRead = new StepListener<>();
 
+        if (update.parentIdField() != null) {
+            ParentTarget target = new ParentTarget(
+                resourceIndex,
+                resourceId,
+                update.parentIdField(),
+                update.parentType(),
+                update.parentId()
+            );
+            ActionListener<Boolean> parentCompletion = ActionListener.notifyOnce(parentListener);
+            sharingRecordRead.whenComplete(
+                sharingRecord -> reconcileParentFromRecord(target, 1, false, sharingRecord, parentCompletion),
+                parentCompletion::onFailure
+            );
+        }
+
         // Copy workspace membership from the resource document into the sharing record.
-        if (workspaces != null) {
+        if (update.workspaces() != null) {
             ActionListener<Boolean> workspaceCompletion = ActionListener.notifyOnce(workspacesListener);
             sharingRecordRead.whenComplete(
                 sharingRecord -> reconcileFromRecord(
                     getSharingIndex(resourceIndex),
                     resourceId,
-                    workspaces,
-                    resourceVersion.seqNo(),
+                    update.workspaces(),
+                    update.version().seqNo(),
                     1,
                     sharingRecord,
                     workspaceCompletion
@@ -595,8 +625,8 @@ public class ResourceSharingIndexHandler {
             sharingRecord -> restorePrincipalsIfNeeded(
                 resourceIndex,
                 resourceId,
-                resourceVersion,
-                documentPrincipals,
+                update.version(),
+                update.documentPrincipals(),
                 sharingRecord,
                 visibilityCompletion
             ),
@@ -605,6 +635,161 @@ public class ResourceSharingIndexHandler {
 
         // Register both operations before starting the shared read, which restores the caller's context before notification.
         fetchSharingInfoWithVersion(resourceIndex, resourceId, sharingRecordRead);
+    }
+
+    /**
+     * Sets a sharing record's {@code parent_id} to the parent that the resource document holds now.
+     * Each write is guarded by the record's version and followed by a fresh read of the record and the document, so two
+     * moves that race end on the newer document's parent.
+     *
+     * @param resourceIndex the index that holds the resource
+     * @param resourceId    the resource that was written
+     * @param parentIdField the document field that holds the parent id
+     * @param parentType    the type of the parent, written with the parent id
+     * @param parentId      the parent id the written document holds; an empty id is no parent
+     * @param listener      {@code true} if the record's parent changed, else {@code false}
+     */
+    public void reconcileParent(
+        String resourceIndex,
+        String resourceId,
+        String parentIdField,
+        String parentType,
+        String parentId,
+        ActionListener<Boolean> listener
+    ) {
+        reconcileParentAttempt(
+            new ParentTarget(resourceIndex, resourceId, parentIdField, parentType, parentId),
+            1,
+            false,
+            ActionListener.notifyOnce(listener)
+        );
+    }
+
+    /**
+     * The parent that a resource document holds after a write.
+     *
+     * @param parentIdField the document field that holds the parent id
+     * @param parentType    the type of the parent, written with the parent id
+     * @param parentId      the parent id the written document holds; an empty id is no parent
+     */
+    private record ParentTarget(String resourceIndex, String resourceId, String parentIdField, String parentType, String parentId) {
+        ParentTarget {
+            parentId = StringUtils.defaultIfEmpty(parentId, null);
+        }
+    }
+
+    private void reconcileParentAttempt(ParentTarget target, int attempt, boolean written, ActionListener<Boolean> listener) {
+        fetchSharingInfoWithVersion(
+            target.resourceIndex(),
+            target.resourceId(),
+            ActionListener.wrap(
+                sharingRecord -> reconcileParentFromRecord(target, attempt, written, sharingRecord, listener),
+                listener::onFailure
+            )
+        );
+    }
+
+    /**
+     * Applies one parent reconcile attempt to a sharing record that has been read.
+     * <p>
+     * A reconcile that changes nothing cannot fail the version check of a slower write, so each write is re-checked by
+     * another attempt.
+     *
+     * @param written whether this reconcile has written the record; such an attempt always reads the document
+     */
+    private void reconcileParentFromRecord(
+        ParentTarget target,
+        int attempt,
+        boolean written,
+        VersionedResourceSharing sharingRecord,
+        ActionListener<Boolean> listener
+    ) {
+        if (sharingRecord == null) {
+            scheduleParentReconcileRetry(target, attempt, written, listener);
+            return;
+        }
+        String recordParentId = StringUtils.defaultIfEmpty(sharingRecord.sharing().getParentId(), null);
+        // Most updates do not move the resource, so the common case costs no read beyond the shared record read
+        if (!written && Objects.equals(recordParentId, target.parentId())) {
+            listener.onResponse(false);
+            return;
+        }
+        try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
+            ActionListener<Boolean> restoring = ActionListener.runBefore(listener, ctx::restore);
+            GetRequest documentRead = new GetRequest(target.resourceIndex()).id(target.resourceId())
+                .fetchSourceContext(new FetchSourceContext(true, new String[] { target.parentIdField() }, null));
+            client.get(documentRead, ActionListener.wrap(document -> {
+                if (!document.isExists()) {
+                    restoring.onResponse(written);
+                    return;
+                }
+                Object current = XContentMapValues.extractValue(target.parentIdField(), document.getSourceAsMap());
+                String currentParentId = current == null ? null : StringUtils.defaultIfEmpty(current.toString(), null);
+                if (Objects.equals(recordParentId, currentParentId)) {
+                    restoring.onResponse(written);
+                    return;
+                }
+                Map<String, Object> doc = new HashMap<>();
+                // Written together, as migrate writes them: a parent check needs both, and a record with no parent has neither
+                doc.put("parent_id", currentParentId);
+                doc.put("parent_type", currentParentId == null ? null : target.parentType());
+                UpdateRequest update = client.prepareUpdate(getSharingIndex(target.resourceIndex()), target.resourceId())
+                    .setRefreshPolicy(RECORD_WRITE_REFRESH)
+                    .setDoc(doc)
+                    .setIfSeqNo(sharingRecord.seqNo())
+                    .setIfPrimaryTerm(sharingRecord.primaryTerm())
+                    .request();
+                client.update(update, ActionListener.wrap(updated -> {
+                    if (attempt < WORKSPACE_RECONCILE_MAX_ATTEMPTS) {
+                        ctx.restore();
+                        reconcileParentAttempt(target, attempt + 1, true, listener);
+                    } else {
+                        restoring.onResponse(true);
+                    }
+                }, e -> {
+                    if (ExceptionsHelper.unwrapCause(e) instanceof VersionConflictEngineException
+                        && attempt < WORKSPACE_RECONCILE_MAX_ATTEMPTS) {
+                        ctx.restore();
+                        reconcileParentAttempt(target, attempt + 1, written, listener);
+                    } else {
+                        restoring.onFailure(e);
+                    }
+                }));
+            }, restoring::onFailure));
+        }
+    }
+
+    private void scheduleParentReconcileRetry(ParentTarget target, int attempt, boolean written, ActionListener<Boolean> listener) {
+        if (attempt < WORKSPACE_RECONCILE_MAX_ATTEMPTS) {
+            try {
+                threadPool.schedule(new AbstractRunnable() {
+                    @Override
+                    protected void doRun() {
+                        reconcileParentAttempt(target, attempt + 1, written, listener);
+                    }
+
+                    @Override
+                    public void onFailure(Exception e) {
+                        listener.onFailure(e);
+                    }
+
+                    @Override
+                    public void onRejection(Exception e) {
+                        listener.onFailure(e);
+                    }
+                }, CONFLICT_RETRY_DELAY, ThreadPool.Names.GENERIC);
+            } catch (Exception e) {
+                listener.onFailure(e);
+            }
+        } else {
+            LOGGER.warn(
+                "Sharing record [{}] still missing after {} attempts; parent left unreconciled. Re-run "
+                    + "POST _plugins/_security/api/resources/migrate to create it.",
+                target.resourceId(),
+                attempt
+            );
+            listener.onResponse(written);
+        }
     }
 
     /** Restores the principals allowed by the sharing record only when the resource document's set differs. */

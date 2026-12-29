@@ -29,6 +29,7 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.security.auditlog.AuditLog;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
 import org.opensearch.security.filter.GrpcRequestChannel;
@@ -88,7 +89,15 @@ public class BackendRegistryGrpcAuthTest {
         // backend registry requires at least one auth path is available to initialize.
         // here we enable user injection to allow us to mock/test other failure cases.
         Settings settings = Settings.builder().put("plugins.security.unsupported.inject_user.enabled", true).build();
-        backendRegistry = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, clusterInfoHolder);
+        backendRegistry = new BackendRegistry(
+            settings,
+            adminDns,
+            xffResolver,
+            auditLog,
+            threadPool,
+            clusterInfoHolder,
+            new PasswordVerificationThrottle(settings)
+        );
     }
 
     @Test

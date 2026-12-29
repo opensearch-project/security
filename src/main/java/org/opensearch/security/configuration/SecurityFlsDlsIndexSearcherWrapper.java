@@ -157,7 +157,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 dlsQuery = null;
             } else {
                 QueryShardContext queryShardContext = this.indexService.newQueryShardContext(shardId.getId(), null, nowInMillis, null);
-                dlsQuery = new ConstantScoreQuery(dlsRestriction.toBooleanQueryBuilder(queryShardContext, null).build());
+                dlsQuery = new ConstantScoreQuery(dlsRestriction.toQuery(queryShardContext));
             }
 
             DocumentAllowList documentAllowList = DocumentAllowList.get(threadContext);
