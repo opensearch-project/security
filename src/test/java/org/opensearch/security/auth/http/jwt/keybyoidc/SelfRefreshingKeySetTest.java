@@ -109,15 +109,16 @@ public class SelfRefreshingKeySetTest {
     public void destroy_shutsDownExecutorAndRejectsFurtherRefreshes() throws Exception {
         selfRefreshingKeySet.getKey("kid/a");
 
-        assertThat(selfRefreshingKeySet, org.hamcrest.Matchers.instanceOf(Destroyable.class));
-        ((Destroyable) selfRefreshingKeySet).destroy();
+        // Assigning to Destroyable keeps the interface check at compile time without a cast.
+        Destroyable destroyable = selfRefreshingKeySet;
+        destroyable.destroy();
 
         Field executorField = SelfRefreshingKeySet.class.getDeclaredField("threadPoolExecutor");
         executorField.setAccessible(true);
         ThreadPoolExecutor executor = (ThreadPoolExecutor) executorField.get(selfRefreshingKeySet);
         assertThat(executor.isShutdown(), is(true));
 
-        ((Destroyable) selfRefreshingKeySet).destroy();
+        destroyable.destroy();
         Assert.assertThrows(AuthenticatorUnavailableException.class, () -> selfRefreshingKeySet.getKey("kid/X"));
     }
 
