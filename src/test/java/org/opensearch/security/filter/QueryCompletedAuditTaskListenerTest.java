@@ -52,6 +52,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
@@ -321,6 +322,15 @@ public class QueryCompletedAuditTaskListenerTest {
         AuditMessage r = run(f, pplTask(), true, null, 200, null);
         assertNull(r);
         verify(f.auditLog, never()).logQueryCompleted(any());
+    }
+
+    @Test
+    public void isEnabled_onlyForPplAction() {
+        QueryCompletedAuditTaskListener listener = listener(new Fixture(true));
+        assertTrue(listener.isEnabled(QueryCompletedAuditTaskListener.PPL_ACTION));
+        assertFalse(listener.isEnabled("indices:data/read/search"));
+        assertFalse(listener.isEnabled("cluster:admin/opensearch/ppl/explain"));
+        assertFalse(listener.isEnabled(null));
     }
 
     @Test

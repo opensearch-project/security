@@ -93,9 +93,14 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
     }
 
     @Override
+    public boolean isEnabled(String action) {
+        return PPL_ACTION.equals(action);
+    }
+
+    @Override
     public void onTaskCompleted(Task task, TaskOutcome outcome) {
         // Null comes from paths that never fire onTaskResponseDelivered, so a parked entry would never be removed.
-        if (outcome == null || !PPL_ACTION.equals(task.getAction())) {
+        if (outcome == null) {
             return;
         }
         try {
