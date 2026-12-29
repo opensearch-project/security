@@ -20,6 +20,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import org.opensearch.common.settings.Settings;
+import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.indices.SystemIndexRegistry;
 import org.opensearch.security.action.apitokens.ApiTokenRepository;
 import org.opensearch.security.configuration.ConfigurationRepository;
@@ -37,6 +38,7 @@ import org.opensearch.security.securityconf.impl.v7.ConfigV7;
 import org.opensearch.security.securityconf.impl.v7.RoleV7;
 import org.opensearch.security.securityconf.impl.v7.TenantV7;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.support.WildcardMatcher;
 
 /**
@@ -197,6 +199,22 @@ public class PrivilegesConfiguration {
                         );
                     } catch (Exception e) {
                         log.error("Error while updating DlsFlsProcessedConfig", e);
+                    }
+
+                    // Seed dfm_empty_overrides_all from the current cluster setting so a value
+                    // set via the Cluster Settings API survives security configuration reloads.
+                    // Without this, every reload rebuilds DlsFlsProcessedConfig from node settings
+                    // and silently reverts the effective value (see #6815).
+                    if (coreDependencies.clusterService() != null) {
+                        boolean dfmEmptyOverridesAll = coreDependencies.clusterService()
+                            .getClusterSettings()
+                            .get(SecuritySettings.DFM_EMPTY_OVERRIDES_ALL_SETTING);
+                        DlsFlsProcessedConfig config = this.dlsFlsProcessedConfig.get();
+                        if (config != null) {
+                            config.getDocumentPrivileges().setDfmEmptyOverridesAll(dfmEmptyOverridesAll);
+                            config.getFieldPrivileges().setDfmEmptyOverridesAll(dfmEmptyOverridesAll);
+                            config.getFieldMasking().setDfmEmptyOverridesAll(dfmEmptyOverridesAll);
+                        }
                     }
 
                     try {
