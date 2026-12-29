@@ -414,8 +414,6 @@ public class QueryCompletedAuditTaskListenerTest {
         Fixture f = new Fixture(true);
         QueryCompletedAuditTaskListener l = listener(f);
         CancellableTask task = cancelledPplTask("task cancelled by user");
-        // A cancel fires onTaskCancelled (no-op here) and later onTaskCompleted; only completion+delivery writes.
-        l.onTaskCancelled(task);
         f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
         l.onTaskCompleted(task, TaskOutcome.failure(new WrappedQueryException(new RuntimeException("boom"))));
         f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 500);

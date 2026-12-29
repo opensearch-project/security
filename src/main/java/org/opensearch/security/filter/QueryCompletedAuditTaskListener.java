@@ -33,18 +33,18 @@ import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
 import org.opensearch.tasks.CancellableTask;
 import org.opensearch.tasks.Task;
-import org.opensearch.tasks.TaskManager;
 import org.opensearch.tasks.TaskOutcome;
+import org.opensearch.tasks.TaskOutcomeListener;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.wlm.WorkloadGroupTask;
 
 /**
  * Writes one {@link AuditCategory#QUERY_COMPLETED} audit record per PPL query, as a node-wide
- * {@link TaskManager.TaskEventListeners}. It captures the task outcome at completion and writes the
+ * {@link TaskOutcomeListener}. It captures the task outcome at completion and writes the
  * record once the response has been delivered, when {@link StatusCapturingRestChannel} has recorded
  * the HTTP status and result-set counts the client received.
  */
-public class QueryCompletedAuditTaskListener implements TaskManager.TaskEventListeners {
+public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
 
     private static final Logger log = LogManager.getLogger(QueryCompletedAuditTaskListener.class);
 
