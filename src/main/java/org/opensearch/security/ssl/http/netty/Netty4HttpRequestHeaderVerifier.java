@@ -81,6 +81,13 @@ public class Netty4HttpRequestHeaderVerifier extends SimpleChannelInboundHandler
         ctx.channel().attr(Netty4HttpRequestHeaderVerifier.SHOULD_DECOMPRESS).set(Boolean.FALSE);
         ctx.channel().attr(Netty4HttpRequestHeaderVerifier.IS_AUTHENTICATED).set(Boolean.FALSE);
 
+        // The channel lives as long as the connection, and the attributes below are only consumed by the security
+        // REST handler wrapper. A request that never reaches it, such as one for a path without a handler, leaves
+        // them behind, so drop what the previous request on this connection may have left.
+        ctx.channel().attr(Netty4HttpRequestHeaderVerifier.EARLY_RESPONSE).set(null);
+        ctx.channel().attr(Netty4HttpRequestHeaderVerifier.CONTEXT_TO_RESTORE).set(null);
+        ctx.channel().attr(Netty4HttpRequestHeaderVerifier.UNCONSUMED_PARAMS).set(null);
+
         final Netty4HttpChannel httpChannel = getHttpChannel(ctx);
 
         final SecurityRequestChannel requestChannel = SecurityRequestFactory.from(msg, httpChannel);
