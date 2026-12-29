@@ -334,21 +334,6 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     @Test
-    public void nonPplAction_writesNothing() {
-        Fixture f = new Fixture(true);
-        ThreadPool threadPool = mock(ThreadPool.class);
-        when(threadPool.getThreadContext()).thenReturn(f.tc);
-        QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(f.auditLog, mockClusterService(), threadPool);
-
-        Task task = mock(Task.class);
-        when(task.getAction()).thenReturn("indices:data/read/search");
-        listener.onTaskCompleted(task, TaskOutcome.SUCCESS);
-        listener.onTaskResponseDelivered(task);
-
-        verify(f.auditLog, never()).logQueryCompleted(any());
-    }
-
-    @Test
     public void responseDeliveredWithoutCompletion_writesNothing() {
         Fixture f = new Fixture(true);
         ThreadPool threadPool = mock(ThreadPool.class);

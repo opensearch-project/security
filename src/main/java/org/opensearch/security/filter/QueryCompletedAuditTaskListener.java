@@ -134,9 +134,6 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
 
     @Override
     public void onTaskResponseDelivered(Task task) {
-        if (!PPL_ACTION.equals(task.getAction())) {
-            return;
-        }
         final Parked p = parked.remove(task.getId());
         if (p == null) {
             return;
