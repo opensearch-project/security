@@ -160,21 +160,34 @@ public class IndexPattern {
     }
 
     /**
-     * Returns true if this pattern matches an alias or data stream that contains the given concrete index, but does not
-     * match the name of the index itself.
+     * Returns true if a request for the given index, alias or data stream reaches a concrete index through an alias or
+     * data stream that this pattern matches by name, and this pattern matches neither the given name nor that index.
      *
-     * @param index the name of a concrete index
+     * @param indexOrAliasOrDataStream the name of an index, alias or data stream
      * @param context the context of the current request
      * @param indexMetadata the indices, aliases and data streams of the cluster
-     * @return false if the index does not exist or is not a concrete index
+     * @return false if the name does not exist
      * @throws PrivilegesEvaluationException if a dynamic pattern cannot be evaluated
      */
-    public boolean matchesParentButNotIndex(String index, PrivilegesEvaluationContext context, Map<String, IndexAbstraction> indexMetadata)
-        throws PrivilegesEvaluationException {
-        IndexAbstraction indexAbstraction = indexMetadata.get(index);
-        return indexAbstraction instanceof IndexAbstraction.Index
-            && matchesParent(indexAbstraction, context)
-            && !matchesDirectly(index, context);
+    public boolean matchesParentOfMemberButNotName(
+        String indexOrAliasOrDataStream,
+        PrivilegesEvaluationContext context,
+        Map<String, IndexAbstraction> indexMetadata
+    ) throws PrivilegesEvaluationException {
+        IndexAbstraction indexAbstraction = indexMetadata.get(indexOrAliasOrDataStream);
+        if (indexAbstraction == null || matchesDirectly(indexOrAliasOrDataStream, context)) {
+            return false;
+        }
+        // A concrete index is its own only member
+        for (IndexMetadata member : indexAbstraction.getIndices()) {
+            IndexAbstraction memberIndex = indexMetadata.get(member.getIndex().getName());
+            if (memberIndex instanceof IndexAbstraction.Index
+                && matchesParent(memberIndex, context)
+                && !matchesDirectly(memberIndex.getName(), context)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean matchesParent(IndexAbstraction index, PrivilegesEvaluationContext context) throws PrivilegesEvaluationException {

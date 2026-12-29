@@ -12,6 +12,7 @@
 package org.opensearch.security.privileges.int_tests;
 
 import java.util.List;
+import java.util.Map;
 
 import org.junit.ClassRule;
 import org.junit.Rule;
@@ -23,6 +24,7 @@ import org.junit.runners.Parameterized.Parameters;
 import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.test.framework.TestSecurityConfig;
 import org.opensearch.test.framework.TestSecurityConfig.Role;
 import org.opensearch.test.framework.cluster.LocalCluster;
@@ -50,7 +52,8 @@ import static org.opensearch.test.framework.matcher.RestMatchers.isOk;
  * Tests index permissions with {@code restrict_to_alias}. Such a permission covers a request that names the alias or
  * data stream, but not a request that names one of its member indices.
  * <p>
- * The member indices are also not available through other permissions of the user for the actions of such a permission.
+ * For the actions of such a permission, its member indices and other aliases and data streams over them are also not
+ * available through other permissions of the user.
  * <p>
  * The v4 privileges evaluator checks the names in the request. The legacy privileges evaluator checks the member
  * indices of a requested alias, so with it such a permission does not grant access through the alias.
@@ -61,6 +64,9 @@ public class RestrictToAliasIntTests {
     static final String INDEX = "patients";
     static final String ALIAS = "cardiology_view";
     static final String OTHER_INDEX = "other_index";
+    static final String OTHER_ALIAS = "other_alias";
+    static final String UNFILTERED_ALIAS = "all_patients";
+    static final String FILTERED_ALIAS = "oncology_view";
     static final String DATA_STREAM = "logs-app";
     static final String DATA_STREAM_BACKING_INDEX = ".ds-logs-app-000001";
     static final int ALIAS_DOCS = 5;
@@ -74,6 +80,13 @@ public class RestrictToAliasIntTests {
     static final Role ALIAS_ROLE = readRole("alias_role").indexPermissions("read").on(ALIAS);
     static final Role INDEX_ROLE = readRole("index_role").indexPermissions("read").on(INDEX);
     static final Role INDEX_WITH_DLS_ROLE = readRole("index_with_dls_role").indexPermissions("read").dls(ONCOLOGY_DLS).on(INDEX);
+    static final Role VIEW_WITH_DLS_ROLE = readRole("view_with_dls_role").indexPermissions("read")
+        .dls(MATCH_ALL_DLS)
+        .restrictToAlias(true)
+        .on(ALIAS);
+    static final Role UNFILTERED_ALIAS_WITH_DLS_ROLE = readRole("unfiltered_alias_with_dls_role").indexPermissions("read")
+        .dls(ONCOLOGY_DLS)
+        .on(UNFILTERED_ALIAS);
     static final Role DATA_STREAM_VIEW_ROLE = readRole("data_stream_view_role").indexPermissions("read")
         .restrictToAlias(true)
         .on(DATA_STREAM);
@@ -97,10 +110,7 @@ public class RestrictToAliasIntTests {
     );
     static final TestSecurityConfig.User VIEW_WITH_DLS_AND_INDEX_WITH_DLS_USER = new TestSecurityConfig.User(
         "view_with_dls_and_index_with_dls_user"
-    ).roles(
-        readRole("view_with_dls_role").indexPermissions("read").dls(MATCH_ALL_DLS).restrictToAlias(true).on(ALIAS),
-        INDEX_WITH_DLS_ROLE
-    );
+    ).roles(VIEW_WITH_DLS_ROLE, INDEX_WITH_DLS_ROLE);
     static final TestSecurityConfig.User VIEW_AND_INDEX_SAME_ROLE_USER = new TestSecurityConfig.User("view_and_index_same_role_user").roles(
         readRole("view_and_index_role").indexPermissions("read").restrictToAlias(true).on(ALIAS).indexPermissions("read").on(INDEX)
     );
@@ -116,6 +126,31 @@ public class RestrictToAliasIntTests {
     );
     static final TestSecurityConfig.User DATA_STREAM_USER = new TestSecurityConfig.User("data_stream_user").roles(
         readRole("data_stream_role").indexPermissions("read").on(DATA_STREAM)
+    );
+    static final TestSecurityConfig.User VIEW_AND_UNFILTERED_ALIAS_USER = new TestSecurityConfig.User("view_and_unfiltered_alias_user")
+        .roles(VIEW_ROLE, readRole("unfiltered_alias_role").indexPermissions("read").on(UNFILTERED_ALIAS));
+    static final TestSecurityConfig.User VIEW_AND_UNFILTERED_ALIAS_WITH_DLS_USER = new TestSecurityConfig.User(
+        "view_and_unfiltered_alias_with_dls_user"
+    ).roles(VIEW_ROLE, UNFILTERED_ALIAS_WITH_DLS_ROLE);
+    static final TestSecurityConfig.User VIEW_WITH_DLS_AND_UNFILTERED_ALIAS_WITH_DLS_USER = new TestSecurityConfig.User(
+        "view_with_dls_and_unfiltered_alias_with_dls_user"
+    ).roles(VIEW_WITH_DLS_ROLE, UNFILTERED_ALIAS_WITH_DLS_ROLE);
+    static final TestSecurityConfig.User VIEW_AND_FILTERED_ALIAS_USER = new TestSecurityConfig.User("view_and_filtered_alias_user").roles(
+        VIEW_ROLE,
+        readRole("filtered_alias_role").indexPermissions("read").on(FILTERED_ALIAS)
+    );
+    static final TestSecurityConfig.User VIEW_AND_UNFILTERED_ALIAS_SAME_ROLE_USER = new TestSecurityConfig.User(
+        "view_and_unfiltered_alias_same_role_user"
+    ).roles(
+        readRole("view_and_unfiltered_alias_role").indexPermissions("read")
+            .restrictToAlias(true)
+            .on(ALIAS)
+            .indexPermissions("read")
+            .on(UNFILTERED_ALIAS)
+    );
+    static final TestSecurityConfig.User VIEW_AND_OTHER_ALIAS_USER = new TestSecurityConfig.User("view_and_other_alias_user").roles(
+        VIEW_ROLE,
+        readRole("other_alias_role").indexPermissions("read").on(OTHER_ALIAS)
     );
     static final TestSecurityConfig.User DATA_STREAM_VIEW_AND_BACKING_INDEX_USER = new TestSecurityConfig.User(
         "data_stream_view_and_backing_index_user"
@@ -139,6 +174,12 @@ public class RestrictToAliasIntTests {
                 VIEW_WITH_DLS_AND_INDEX_WITH_DLS_USER,
                 VIEW_AND_INDEX_SAME_ROLE_USER,
                 DATA_STREAM_VIEW_AND_BACKING_INDEX_USER,
+                VIEW_AND_UNFILTERED_ALIAS_USER,
+                VIEW_AND_UNFILTERED_ALIAS_WITH_DLS_USER,
+                VIEW_WITH_DLS_AND_UNFILTERED_ALIAS_WITH_DLS_USER,
+                VIEW_AND_FILTERED_ALIAS_USER,
+                VIEW_AND_UNFILTERED_ALIAS_SAME_ROLE_USER,
+                VIEW_AND_OTHER_ALIAS_USER,
                 DATA_STREAM_VIEW_USER,
                 DATA_STREAM_USER
             )
@@ -154,6 +195,7 @@ public class RestrictToAliasIntTests {
                 String id = (i <= ALIAS_DOCS ? "c" : "o") + i;
                 client.prepareIndex(INDEX).setId(id).setRefreshPolicy(IMMEDIATE).setSource("dept", dept, "note", "note " + i).get();
             }
+            client.prepareIndex(OTHER_INDEX).setRefreshPolicy(IMMEDIATE).setSource("dept", "other").get();
             client.admin()
                 .indices()
                 .aliases(
@@ -162,9 +204,15 @@ public class RestrictToAliasIntTests {
                             .alias(ALIAS)
                             .filter(QueryBuilders.termQuery("dept", "cardiology"))
                     )
+                        .addAliasAction(new IndicesAliasesRequest.AliasActions(ADD).index(INDEX).alias(UNFILTERED_ALIAS))
+                        .addAliasAction(
+                            new IndicesAliasesRequest.AliasActions(ADD).index(INDEX)
+                                .alias(FILTERED_ALIAS)
+                                .filter(QueryBuilders.termQuery("dept", "oncology"))
+                        )
+                        .addAliasAction(new IndicesAliasesRequest.AliasActions(ADD).index(OTHER_INDEX).alias(OTHER_ALIAS))
                 )
                 .actionGet();
-            client.prepareIndex(OTHER_INDEX).setRefreshPolicy(IMMEDIATE).setSource("dept", "other").get();
             for (int i = 0; i < 3; i++) {
                 client.prepareIndex(DATA_STREAM)
                     .setOpType(DocWriteRequest.OpType.CREATE)
@@ -181,20 +229,28 @@ public class RestrictToAliasIntTests {
         RestrictToAliasIntTests::createTestData
     );
 
+    @ClassRule
+    public static final ClusterConfig.ClusterInstances dfmEmptyOverridesAllClusterInstances = new ClusterConfig.ClusterInstances(
+        () -> clusterBuilder().nodeSettings(Map.of(ConfigConstants.SECURITY_DFM_EMPTY_OVERRIDES_ALL, true)),
+        RestrictToAliasIntTests::createTestData
+    );
+
     final ClusterConfig clusterConfig;
     final LocalCluster cluster;
 
-    @Parameters(name = "{0}")
+    @Parameters(name = "{0}, dfm_empty_overrides_all={1}")
     public static List<Object[]> params() {
         return List.of(
-            new Object[] { ClusterConfig.LEGACY_PRIVILEGES_EVALUATION },
-            new Object[] { ClusterConfig.V4_PRIVILEGES_EVALUATION }
+            new Object[] { ClusterConfig.LEGACY_PRIVILEGES_EVALUATION, false },
+            new Object[] { ClusterConfig.LEGACY_PRIVILEGES_EVALUATION, true },
+            new Object[] { ClusterConfig.V4_PRIVILEGES_EVALUATION, false },
+            new Object[] { ClusterConfig.V4_PRIVILEGES_EVALUATION, true }
         );
     }
 
-    public RestrictToAliasIntTests(ClusterConfig clusterConfig) {
+    public RestrictToAliasIntTests(ClusterConfig clusterConfig, boolean dfmEmptyOverridesAll) {
         this.clusterConfig = clusterConfig;
-        this.cluster = clusterInstances.get(clusterConfig);
+        this.cluster = (dfmEmptyOverridesAll ? dfmEmptyOverridesAllClusterInstances : clusterInstances).get(clusterConfig);
     }
 
     @Rule
@@ -269,7 +325,7 @@ public class RestrictToAliasIntTests {
 
     @Test
     public void multiGet_index() {
-        assertMultiGetDenied(post(VIEW_USER, "_mget", mgetBody()));
+        assertMultiGetDenied(post(VIEW_USER, "_mget", mgetBody(INDEX)));
     }
 
     @Test
@@ -360,14 +416,48 @@ public class RestrictToAliasIntTests {
     @Test
     public void getDocument_indexWithSecondRoleOnIndex() {
         assertThat(get(VIEW_AND_INDEX_USER, INDEX + "/_doc/" + ALIAS_DOC_ID), isForbidden());
-        assertMultiGetDenied(post(VIEW_AND_INDEX_USER, "_mget", mgetBody()));
+        assertMultiGetDenied(post(VIEW_AND_INDEX_USER, "_mget", mgetBody(INDEX)));
+    }
+
+    @Test
+    public void search_unfilteredAliasOverSameIndex() {
+        assertThat(get(VIEW_AND_UNFILTERED_ALIAS_USER, UNFILTERED_ALIAS + "/_search"), isForbidden());
+        assertThat(get(VIEW_AND_UNFILTERED_ALIAS_USER, UNFILTERED_ALIAS + "/_count"), isForbidden());
+    }
+
+    @Test
+    public void search_unfilteredAliasWithDlsOverSameIndex() {
+        assertThat(get(VIEW_AND_UNFILTERED_ALIAS_WITH_DLS_USER, UNFILTERED_ALIAS + "/_search"), isForbidden());
+        assertThat(get(VIEW_WITH_DLS_AND_UNFILTERED_ALIAS_WITH_DLS_USER, UNFILTERED_ALIAS + "/_search"), isForbidden());
+    }
+
+    @Test
+    public void search_filteredAliasOverSameIndex() {
+        assertThat(get(VIEW_AND_FILTERED_ALIAS_USER, FILTERED_ALIAS + "/_search"), isForbidden());
+    }
+
+    @Test
+    public void search_aliasOverSameIndexWithSecondPermissionInSameRole() {
+        assertThat(get(VIEW_AND_UNFILTERED_ALIAS_SAME_ROLE_USER, UNFILTERED_ALIAS + "/_search"), isForbidden());
+        assertMultiGetDenied(post(VIEW_AND_UNFILTERED_ALIAS_SAME_ROLE_USER, "_mget", mgetBody(UNFILTERED_ALIAS)));
+    }
+
+    @Test
+    public void search_aliasOverOtherIndex() {
+        assertHits(search(VIEW_AND_OTHER_ALIAS_USER, OTHER_ALIAS), 1);
+        HttpResponse response = search(VIEW_AND_OTHER_ALIAS_USER, ALIAS);
+        if (clusterConfig.legacyPrivilegeEvaluation) {
+            assertThat(response, isForbidden());
+        } else {
+            assertHits(response, ALIAS_DOCS);
+        }
     }
 
     @Test
     public void search_indexWithSecondPermissionInSameRole() {
         assertThat(get(VIEW_AND_INDEX_SAME_ROLE_USER, INDEX + "/_search"), isForbidden());
         assertThat(get(VIEW_AND_INDEX_SAME_ROLE_USER, INDEX + "/_doc/" + ALIAS_DOC_ID), isForbidden());
-        assertMultiGetDenied(post(VIEW_AND_INDEX_SAME_ROLE_USER, "_mget", mgetBody()));
+        assertMultiGetDenied(post(VIEW_AND_INDEX_SAME_ROLE_USER, "_mget", mgetBody(INDEX)));
     }
 
     @Test
@@ -412,8 +502,8 @@ public class RestrictToAliasIntTests {
         }
     }
 
-    private static String mgetBody() {
-        return "{\"docs\":[{\"_index\":\"" + INDEX + "\",\"_id\":\"" + ALIAS_DOC_ID + "\"}]}";
+    private static String mgetBody(String index) {
+        return "{\"docs\":[{\"_index\":\"" + index + "\",\"_id\":\"" + ALIAS_DOC_ID + "\"}]}";
     }
 
     private static void assertMultiGetDenied(HttpResponse response) {

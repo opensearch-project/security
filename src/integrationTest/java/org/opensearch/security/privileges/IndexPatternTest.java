@@ -81,37 +81,49 @@ public class IndexPatternTest {
     }
 
     @Test
-    public void matchesParentButNotIndex_alias() throws Exception {
+    public void matchesParentOfMemberButNotName_alias() throws Exception {
         IndexPattern indexPattern = IndexPattern.from("alias_a");
 
-        assertTrue(indexPattern.matchesParentButNotIndex("index_a11", ctx(), INDEX_METADATA.getIndicesLookup()));
-        assertFalse(indexPattern.matchesParentButNotIndex("index_b1", ctx(), INDEX_METADATA.getIndicesLookup()));
-        assertFalse(indexPattern.matchesParentButNotIndex("alias_a", ctx(), INDEX_METADATA.getIndicesLookup()));
-        assertFalse(indexPattern.matchesParentButNotIndex("not_existing", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertTrue(indexPattern.matchesParentOfMemberButNotName("index_a11", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentOfMemberButNotName("index_b1", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentOfMemberButNotName("alias_a", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentOfMemberButNotName("alias_b", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentOfMemberButNotName("not_existing", ctx(), INDEX_METADATA.getIndicesLookup()));
     }
 
     @Test
-    public void matchesParentButNotIndex_dataStream() throws Exception {
+    public void matchesParentOfMemberButNotName_otherAliasOverSameIndex() throws Exception {
+        Metadata metadata = indices("index_1", "index_2").alias("view").of("index_1").alias("other").of("index_1", "index_2").build();
+        IndexPattern indexPattern = IndexPattern.from("view");
+
+        assertTrue(indexPattern.matchesParentOfMemberButNotName("other", ctx(), metadata.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentOfMemberButNotName("view", ctx(), metadata.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentOfMemberButNotName("index_2", ctx(), metadata.getIndicesLookup()));
+        assertFalse(IndexPattern.from("view", "index_1").matchesParentOfMemberButNotName("other", ctx(), metadata.getIndicesLookup()));
+    }
+
+    @Test
+    public void matchesParentOfMemberButNotName_dataStream() throws Exception {
         IndexPattern indexPattern = IndexPattern.from("data_stream_a1");
 
-        assertTrue(indexPattern.matchesParentButNotIndex(".ds-data_stream_a1-000001", ctx(), INDEX_METADATA.getIndicesLookup()));
-        assertFalse(indexPattern.matchesParentButNotIndex(".ds-data_stream_b1-000001", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertTrue(indexPattern.matchesParentOfMemberButNotName(".ds-data_stream_a1-000001", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentOfMemberButNotName(".ds-data_stream_b1-000001", ctx(), INDEX_METADATA.getIndicesLookup()));
     }
 
     @Test
-    public void matchesParentButNotIndex_templatedAlias() throws Exception {
+    public void matchesParentOfMemberButNotName_templatedAlias() throws Exception {
         IndexPattern indexPattern = IndexPattern.from("alias_${attrs.a}");
 
-        assertTrue(indexPattern.matchesParentButNotIndex("index_a11", ctx(), INDEX_METADATA.getIndicesLookup()));
-        assertFalse(indexPattern.matchesParentButNotIndex("index_b1", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertTrue(indexPattern.matchesParentOfMemberButNotName("index_a11", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentOfMemberButNotName("index_b1", ctx(), INDEX_METADATA.getIndicesLookup()));
     }
 
     @Test
-    public void matchesParentButNotIndex_patternAlsoMatchesIndex() throws Exception {
+    public void matchesParentOfMemberButNotName_patternAlsoMatchesIndex() throws Exception {
         IndexPattern indexPattern = IndexPattern.from("alias_a", "index_a11");
 
-        assertFalse(indexPattern.matchesParentButNotIndex("index_a11", ctx(), INDEX_METADATA.getIndicesLookup()));
-        assertTrue(indexPattern.matchesParentButNotIndex("index_a12", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertFalse(indexPattern.matchesParentOfMemberButNotName("index_a11", ctx(), INDEX_METADATA.getIndicesLookup()));
+        assertTrue(indexPattern.matchesParentOfMemberButNotName("index_a12", ctx(), INDEX_METADATA.getIndicesLookup()));
     }
 
     @Test

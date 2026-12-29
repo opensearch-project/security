@@ -569,7 +569,8 @@ public abstract class RuntimeOptimizedActionPrivileges implements ActionPrivileg
 
         /**
          * Unchecks the actions of each permission with restrict_to_alias on the member indices of the aliases and data
-         * streams that the permission matches. Fails closed if a pattern cannot be evaluated.
+         * streams that the permission matches, and on other aliases and data streams over these indices. Fails closed
+         * if a pattern cannot be evaluated.
          */
         private static void uncheckMembersOfRestrictToAliasTargets(
             PrivilegesEvaluationContext context,
@@ -581,7 +582,7 @@ public abstract class RuntimeOptimizedActionPrivileges implements ActionPrivileg
                 for (RestrictToAliasPermission permission : permissions) {
                     boolean member;
                     try {
-                        member = permission.indexPattern().matchesParentButNotIndex(index, context, context.getIndicesLookup());
+                        member = permission.indexPattern().matchesParentOfMemberButNotName(index, context, context.getIndicesLookup());
                     } catch (PrivilegesEvaluationException e) {
                         log.error("Error while evaluating index pattern {} with restrict_to_alias", permission.indexPattern(), e);
                         exceptions.add(e);
@@ -752,7 +753,7 @@ public abstract class RuntimeOptimizedActionPrivileges implements ActionPrivileg
 
     /**
      * An index permission with restrict_to_alias. For its actions, no permission covers the member indices of an
-     * alias or data stream that it matches.
+     * alias or data stream that it matches, or another alias or data stream over these indices.
      *
      * @param actions the actions of the permission
      * @param indexPattern the index patterns of the permission

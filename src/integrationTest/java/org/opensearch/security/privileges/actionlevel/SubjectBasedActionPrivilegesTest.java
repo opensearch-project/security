@@ -626,7 +626,13 @@ public class SubjectBasedActionPrivilegesTest {
 
         @Test
         public void restrictToAlias() throws Exception {
-            Metadata metadata = indices("index_b1").alias("view_a").of("index_a1").alias("alias_b").of("index_b1").build();
+            Metadata metadata = indices("index_b1").alias("view_a")
+                .of("index_a1")
+                .alias("alias_b")
+                .of("index_b1")
+                .alias("alias_c")
+                .of("index_a1")
+                .build();
             RoleV7 config = config("""
                 index_permissions:
                 - index_patterns: ['view_a']
@@ -634,7 +640,7 @@ public class SubjectBasedActionPrivilegesTest {
                   allowed_actions: ['indices:data/read/search']
                 - index_patterns: ['alias_b']
                   allowed_actions: ['indices:data/read/search']
-                - index_patterns: ['index_a1']
+                - index_patterns: ['index_a1', 'alias_c']
                   allowed_actions: ['indices:data/read/search']
                 """);
             SubjectBasedActionPrivileges subject = new SubjectBasedActionPrivileges(
@@ -649,6 +655,7 @@ public class SubjectBasedActionPrivilegesTest {
             assertThat(subject.hasIndexPrivilege(context, search, ResolvedIndices.of("view_a")), isAllowed());
             assertThat(subject.hasIndexPrivilege(context, search, ResolvedIndices.of("index_a1")), isForbidden());
             assertThat(subject.hasIndexPrivilege(context, search, ResolvedIndices.of("index_b1")), isAllowed());
+            assertThat(subject.hasIndexPrivilege(context, search, ResolvedIndices.of("alias_c")), isForbidden());
         }
 
         @Test

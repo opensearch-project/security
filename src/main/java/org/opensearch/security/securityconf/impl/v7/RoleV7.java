@@ -181,8 +181,9 @@ public class RoleV7 implements Hideable, StaticDefinable {
         }
 
         /**
-         * Returns true if a matching alias or data stream is covered only for requests that name it. Its member indices
-         * are then not available for the actions of this permission, also not through other permissions.
+         * Returns true if a matching alias or data stream is covered only for requests that name it. For the actions of
+         * this permission, its member indices and other aliases and data streams over them are then not available,
+         * also not through other permissions.
          */
         public boolean isRestrict_to_alias() {
             return restrict_to_alias;

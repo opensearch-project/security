@@ -1073,7 +1073,7 @@ public class RoleBasedActionPrivilegesTest {
 
         @Test
         public void restrictToAlias_alias() throws Exception {
-            Metadata metadata = indices("other_index").alias("view_a").of("index_a1").build();
+            Metadata metadata = indices("other_index").alias("view_a").of("index_a1").alias("all_a").of("index_a1", "other_index").build();
             SecurityDynamicConfiguration<RoleV7> roles = SecurityDynamicConfiguration.fromYaml(
                 "view_role:\n"
                     + "  index_permissions:\n"
@@ -1083,6 +1083,10 @@ public class RoleBasedActionPrivilegesTest {
                     + "alias_role:\n"
                     + "  index_permissions:\n"
                     + "  - index_patterns: ['view_a*']\n"
+                    + "    allowed_actions: ['indices:data/read/search']\n"
+                    + "all_role:\n"
+                    + "  index_permissions:\n"
+                    + "  - index_patterns: ['all_a']\n"
                     + "    allowed_actions: ['indices:data/read/search']\n"
                     + "view_and_other_index_role:\n"
                     + "  index_permissions:\n"
@@ -1111,6 +1115,9 @@ public class RoleBasedActionPrivilegesTest {
                 // A permission with restrict_to_alias also removes the member index from the permissions of other roles
                 assertThat(hasPrivilege(subject, metadata, SEARCH, "index_a1", "view_role", "alias_role"), isForbidden());
                 assertThat(hasPrivilege(subject, metadata, SEARCH, "view_a", "view_role", "alias_role"), isAllowed());
+                // Other aliases over the member index are not available either
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "all_a", "all_role"), isAllowed());
+                assertThat(hasPrivilege(subject, metadata, SEARCH, "all_a", "view_role", "all_role"), isForbidden());
                 // Another index permission of the same role still covers other indices
                 assertThat(hasPrivilege(subject, metadata, SEARCH, "view_a", "view_and_other_index_role"), isAllowed());
                 assertThat(hasPrivilege(subject, metadata, SEARCH, "other_index", "view_and_other_index_role"), isAllowed());
