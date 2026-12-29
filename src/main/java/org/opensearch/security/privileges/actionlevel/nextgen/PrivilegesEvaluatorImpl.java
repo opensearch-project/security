@@ -304,11 +304,6 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
     }
 
     PrivilegesEvaluatorResponse checkClusterPermission(PrivilegesEvaluationContext context, String action, ActionRequest request) {
-        if (context.getUser().isServiceAccount()) {
-            return PrivilegesEvaluatorResponse.insufficient(action)
-                .reason("User is a service account which does not have access to any cluster action");
-        }
-
         PrivilegesEvaluatorResponse presponse = context.getActionPrivileges().hasClusterPrivilege(context, action);
         if (!presponse.isAllowed()) {
             return presponse;

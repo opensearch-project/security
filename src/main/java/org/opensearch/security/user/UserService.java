@@ -14,12 +14,8 @@ package org.opensearch.security.user;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 import com.google.common.collect.ImmutableList;
@@ -30,7 +26,6 @@ import org.opensearch.ExceptionsHelper;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.WriteRequest;
 import org.opensearch.cluster.service.ClusterService;
-import org.opensearch.common.Randomness;
 import org.opensearch.common.inject.Inject;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentHelper;
@@ -42,8 +37,6 @@ import org.opensearch.security.securityconf.DynamicConfigFactory;
 import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
-import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
-import org.opensearch.security.support.FipsMode;
 import org.opensearch.security.support.SecurityIndexIdentity;
 import org.opensearch.security.support.SecurityJsonNode;
 import org.opensearch.security.support.WildcardMatcher;
@@ -67,12 +60,6 @@ public class UserService {
     final static String NO_PASSWORD_OR_HASH_MESSAGE = "Please specify either 'hash' or 'password' when creating a new internal user.";
     final static String RESTRICTED_CHARACTER_USE_MESSAGE =
         "The account name must not contain ':', '*' or '?', and must not start and end with '/'.";
-
-    final static String SERVICE_ACCOUNT_PASSWORD_MESSAGE =
-        "A password cannot be provided for a service account. Failed to register service account: ";
-
-    final static String SERVICE_ACCOUNT_HASH_MESSAGE =
-        "A password hash cannot be provided for service account. Failed to register service account: ";
 
     final static String NO_ACCOUNT_NAME_MESSAGE = "No account name was specified in the request.";
 
@@ -144,15 +131,6 @@ public class UserService {
 
         SecurityJsonNode attributeNode = securityJsonNode.get("attributes");
 
-        if (isServiceAccount(securityJsonNode)) {
-            verifyServiceAccount(securityJsonNode, accountName, null);
-            contentAsNode.put("hash", generateServiceAccountHash());
-            contentAsNode.put("service", "true");
-        } else {
-            contentAsNode.put("service", "false");
-        }
-
-        securityJsonNode = new SecurityJsonNode(contentAsNode);
         final var foundRestrictedContents = restrictedFromUsername(accountName);
         if (foundRestrictedContents.isPresent()) {
             throw new UserServiceException(foundRestrictedContents.get());
@@ -203,106 +181,6 @@ public class UserService {
         return internalUsersConfiguration;
     }
 
-    /**
-     * Applies the service account rules of {@link #createOrUpdateAccount(ObjectNode)} to an account changed by a PATCH request.
-     * The patch cannot set a password or a new hash on a service account, and an account that becomes a service account gets a
-     * generated hash, as with PUT.
-     *
-     * @param patchedAccount the account content after the patch, updated in place
-     * @param accountName the account name
-     * @param internalUsers the internal users configuration before the patch
-     * @throws UserServiceException if the patch sets a password or a new hash on a service account
-     */
-    public void applyServiceAccountRulesToPatch(
-        final ObjectNode patchedAccount,
-        final String accountName,
-        final SecurityDynamicConfiguration<?> internalUsers
-    ) {
-        final SecurityJsonNode securityJsonNode = new SecurityJsonNode(patchedAccount);
-        if (!isServiceAccount(securityJsonNode)) {
-            return;
-        }
-        final InternalUserV7 existingAccount = (InternalUserV7) internalUsers.getCEntry(accountName);
-        // The patched content always carries the stored hash, so only a hash that differs from it was provided by the request.
-        verifyServiceAccount(securityJsonNode, accountName, existingAccount == null ? null : existingAccount.getHash());
-        // PATCH keeps the hash of an existing service account; only an account that becomes one gets a generated hash.
-        if (existingAccount == null || !isServiceAccount(existingAccount.getAttributes())) {
-            patchedAccount.put("hash", generateServiceAccountHash());
-        }
-    }
-
-    private static boolean isServiceAccount(final SecurityJsonNode account) {
-        return "true".equalsIgnoreCase(account.get("attributes").get("service").asString());
-    }
-
-    private static boolean isServiceAccount(final Map<String, String> attributes) {
-        return attributes != null && "true".equalsIgnoreCase(attributes.get("service"));
-    }
-
-    private String generateServiceAccountHash() {
-        final char[] password = generatePassword();
-        try {
-            return passwordHasher.hash(password);
-        } finally {
-            Arrays.fill(password, '\0');
-        }
-    }
-
-    /** Rejects a password, or a hash other than {@code allowedHash}, on a service account; {@code allowedHash} may be null. */
-    private void verifyServiceAccount(SecurityJsonNode securityJsonNode, String accountName, String allowedHash) {
-
-        final String plainTextPassword = securityJsonNode.get("password").asString();
-        final String origHash = securityJsonNode.get("hash").asString();
-
-        if (plainTextPassword != null && plainTextPassword.length() > 0) {
-            throw new UserServiceException(SERVICE_ACCOUNT_PASSWORD_MESSAGE + accountName);
-        }
-
-        if (origHash != null && origHash.length() > 0 && !origHash.equals(allowedHash)) {
-            throw new UserServiceException(SERVICE_ACCOUNT_HASH_MESSAGE + accountName);
-        }
-    }
-
-    private static final String LOWERCASE = "abcdefghijklmnopqrstuvwxyz";
-    private static final String UPPERCASE = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    private static final String DIGITS = "0123456789";
-    private static final String ALL_CHARS = LOWERCASE + UPPERCASE + DIGITS;
-
-    /**
-     * Generate a random password with 1+ lowercase, 1+ uppercase, 1+ digit. Under FIPS the length is 20-27
-     * characters (≥119 bits over the 62-char alphabet, exceeding the FIPS 112-bit requirement); otherwise 8-15.
-     * Uses {@link Randomness#createSecure()}, which resolves to the FIPS-approved SP 800-90A DRBG when FIPS is
-     * enabled. The returned {@code char[]} must be zeroed by the caller after use.
-     *
-     * @return A generated service-account password.
-     */
-    public static char[] generatePassword() {
-        final SecureRandom random = Randomness.createSecure();
-        final int base = FipsMode.isEnabled() ? 20 : 8;
-        int length = random.nextInt(8) + base; // FIPS: 20-27 chars (≥119 bits); otherwise: 8-15 chars
-        char[] password = new char[length];
-
-        // Guarantee at least one of each required type
-        password[0] = LOWERCASE.charAt(random.nextInt(LOWERCASE.length()));
-        password[1] = UPPERCASE.charAt(random.nextInt(UPPERCASE.length()));
-        password[2] = DIGITS.charAt(random.nextInt(DIGITS.length()));
-
-        // Fill remaining with random chars from all pools
-        for (int i = 3; i < length; i++) {
-            password[i] = ALL_CHARS.charAt(random.nextInt(ALL_CHARS.length()));
-        }
-
-        // Shuffle to avoid predictable positions
-        for (int i = length - 1; i > 0; i--) {
-            int j = random.nextInt(i + 1);
-            char tmp = password[i];
-            password[i] = password[j];
-            password[j] = tmp;
-        }
-
-        return password;
-    }
-
     public static void saveAndUpdateConfigs(
         final String indexName,
         final Client client,
@@ -324,44 +202,6 @@ public class UserService {
             );
         } catch (IOException e) {
             throw ExceptionsHelper.convertToOpenSearchException(e);
-        }
-    }
-
-    /**
-     * Removes accounts that are not of the requested type from the SecurityDynamicConfiguration object passed.
-     *
-     * Accounts with the 'service' attribute set to true, are considered of type 'service'.
-     * Accounts with the 'service' attribute set to false or without the 'service' attribute, are considered of type 'internal'.
-     *
-     * @param configuration SecurityDynamicConfiguration object containing all accounts
-     * @param requestedAccountType The type of account to be kept. Should be "service" or "internal"
-     *
-     */
-    public void includeAccountsIfType(SecurityDynamicConfiguration<?> configuration, UserFilterType requestedAccountType) {
-        if (requestedAccountType != UserFilterType.INTERNAL && requestedAccountType != UserFilterType.SERVICE) {
-            return;
-        }
-        List<String> toBeRemoved = new ArrayList<>();
-
-        if (requestedAccountType == UserFilterType.SERVICE) {
-            accountsToRemoveFromConfiguration(configuration, toBeRemoved, false);
-        } else if (requestedAccountType == UserFilterType.INTERNAL) {
-            accountsToRemoveFromConfiguration(configuration, toBeRemoved, true);
-        }
-        configuration.remove(toBeRemoved);
-    }
-
-    private void accountsToRemoveFromConfiguration(
-        SecurityDynamicConfiguration<?> configuration,
-        List<String> toBeRemoved,
-        boolean isServiceAccountRequested
-    ) {
-        for (Map.Entry<String, ?> entry : configuration.getCEntries().entrySet()) {
-            final InternalUserV7 internalUserEntry = (InternalUserV7) entry.getValue();
-            final String accountName = entry.getKey();
-            if (isServiceAccount(internalUserEntry.getAttributes()) == isServiceAccountRequested) {
-                toBeRemoved.add(accountName);
-            }
         }
     }
 }

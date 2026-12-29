@@ -33,9 +33,7 @@ import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.impl.CType;
-import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.support.SecurityJsonNode;
-import org.opensearch.security.user.UserFilterType;
 import org.opensearch.security.user.UserService;
 import org.opensearch.security.user.UserServiceException;
 import org.opensearch.threadpool.ThreadPool;
@@ -51,12 +49,6 @@ import static org.opensearch.security.dlic.rest.support.Utils.addRoutesPrefix;
 public class InternalUsersApiAction extends AbstractApiAction {
 
     private final PasswordHasher passwordHasher;
-
-    @Override
-    protected void consumeParameters(final RestRequest request) {
-        super.consumeParameters(request);
-        request.param("filterBy");
-    }
 
     public static final List<String> RESTRICTED_FROM_USERNAME = ImmutableList.of(
         ":" // Not allowed in basic auth, see https://stackoverflow.com/a/33391003/533057
@@ -133,14 +125,7 @@ public class InternalUsersApiAction extends AbstractApiAction {
     }
 
     private void internalUsersApiRequestHandlers(RequestHandler.RequestHandlersBuilder requestHandlersBuilder) {
-        requestHandlersBuilder.onGetRequest(
-            request -> ValidationResult.success(request).map(this::processGetRequest).map(securityConfiguration -> {
-                final var configuration = securityConfiguration.configuration();
-                filterUsers(configuration, filterParam(request));
-                return ValidationResult.success(securityConfiguration);
-            })
-        )
-            .onChangeRequest(Method.PATCH, this::processPatchRequest)
+        requestHandlersBuilder.onChangeRequest(Method.PATCH, this::processPatchRequest)
             .onChangeRequest(
                 Method.PUT,
                 request -> endpointValidator.withRequiredEntityName(nameParam(request))
@@ -150,28 +135,7 @@ public class InternalUsersApiAction extends AbstractApiAction {
                     .map(securityConfiguration -> createOrUpdateAccount(request, securityConfiguration))
                     .map(this::validateAndUpdatePassword)
                     .map(this::addEntityToConfig)
-            )
-            .withPaginatedGetRequest(this::routeGetRequest);
-
-    }
-
-    @Override
-    protected void postLoadForPagination(final RestRequest request, final SecurityDynamicConfiguration<?> configuration) {
-        userService.includeAccountsIfType(configuration, filterParam(request));
-    }
-
-    protected final ValidationResult<SecurityConfiguration> filterUsers(SecurityDynamicConfiguration<?> users, UserFilterType userType) {
-        userService.includeAccountsIfType(users, userType);
-        return ValidationResult.success(SecurityConfiguration.of(users.getCType().toString(), users));
-
-    }
-
-    protected final UserFilterType filterParam(final RestRequest request) {
-        final String filter = request.param("filterBy");
-        if (Strings.isNullOrEmpty(filter)) {
-            return UserFilterType.ANY;
-        }
-        return UserFilterType.fromString(filter);
+            );
     }
 
     ValidationResult<SecurityConfiguration> validateSecurityRoles(final SecurityConfiguration securityConfiguration) throws IOException {
@@ -262,7 +226,6 @@ public class InternalUsersApiAction extends AbstractApiAction {
             public ValidationResult<SecurityConfiguration> onConfigChange(SecurityConfiguration securityConfiguration) throws IOException {
                 // this method will be called only for PATCH
                 return EndpointValidator.super.onConfigChange(securityConfiguration).map(this::validateUserName)
-                    .map(this::applyServiceAccountRules)
                     .map(this::generateHashForPassword)
                     .map(InternalUsersApiAction.this::validateAndUpdatePassword)
                     .map(InternalUsersApiAction.this::validateSecurityRoles);
@@ -272,19 +235,6 @@ public class InternalUsersApiAction extends AbstractApiAction {
                 return UserService.restrictedFromUsername(securityConfiguration.entityName())
                     .<ValidationResult<SecurityConfiguration>>map(m -> ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(m)))
                     .orElseGet(() -> ValidationResult.success(securityConfiguration));
-            }
-
-            private ValidationResult<SecurityConfiguration> applyServiceAccountRules(final SecurityConfiguration securityConfiguration) {
-                try {
-                    userService.applyServiceAccountRulesToPatch(
-                        (ObjectNode) securityConfiguration.requestContent(),
-                        securityConfiguration.entityName(),
-                        securityConfiguration.configuration()
-                    );
-                    return ValidationResult.success(securityConfiguration);
-                } catch (UserServiceException ex) {
-                    return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(ex.getMessage()));
-                }
             }
 
             private ValidationResult<SecurityConfiguration> generateHashForPassword(final SecurityConfiguration securityConfiguration) {
