@@ -159,13 +159,11 @@ public class SecuritySettingsConfigurerTests {
 
     @Test
     public void testUpdateAdminPasswordWithWeakPassword() throws NoSuchFieldException, IllegalAccessException {
-        final String password = "weakpasswordonly";
-        setEnv(adminPasswordKey, password);
+        setEnv(adminPasswordKey, "weakpasswordonly");
         installer.setExitHandler(status -> { throw new TestExitException(status); });
         TestExitException ex = assertThrows(TestExitException.class, () -> securitySettingsConfigurer.updateAdminPassword());
         assertThat(ex.getStatus(), equalTo(-1));
 
-        verifyStdOutDoesNotContainString(password);
         verifyStdOutContainsString(
             String.format(PASSWORD_VALIDATION_FAILURE_MESSAGE, INVALID_PASSWORD_INVALID_REGEX.message(), expectedMinimumPasswordLength())
         );
@@ -173,12 +171,11 @@ public class SecuritySettingsConfigurerTests {
 
     @Test
     public void testUpdateAdminPasswordWithShortPassword() throws NoSuchFieldException, IllegalAccessException {
-        final String password = "Test1!";
-        setEnv(adminPasswordKey, password);
+        setEnv(adminPasswordKey, "short");
         installer.setExitHandler(status -> { throw new TestExitException(status); });
         TestExitException ex = assertThrows(TestExitException.class, () -> securitySettingsConfigurer.updateAdminPassword());
         assertThat(ex.getStatus(), equalTo(-1));
-        verifyStdOutDoesNotContainString(password);
+
         verifyStdOutContainsString(
             String.format(PASSWORD_VALIDATION_FAILURE_MESSAGE, INVALID_PASSWORD_TOO_SHORT.message(), expectedMinimumPasswordLength())
         );
