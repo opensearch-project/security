@@ -123,6 +123,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         when(threadPool.getThreadContext()).thenReturn(threadContext);
         when(clusterInfoHolder.hasClusterManager()).thenReturn(true);
         when(xffResolver.resolve(any())).thenReturn(new TransportAddress(new InetSocketAddress(CLIENT_IP, 9200)));
+        when(passwordHasher.getDummyHash()).thenReturn("$2y$dummy-hash");
         // A stored hash is "<user>:<password>", so the check is a string comparison.
         when(passwordHasher.check(any(), anyString())).thenAnswer(invocation -> {
             final String password = new String((char[]) invocation.getArgument(0));

@@ -556,7 +556,8 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
         notifyConfigurationListeners(loaded);
     }
 
-    private void notifyConfigurationListeners(ConfigurationMap configuration) {
+    // Publish the cache and the corresponding models together with respect to secure settings reloads.
+    synchronized void notifyConfigurationListeners(ConfigurationMap configuration) {
         configCache.putAll(configuration.rawMap());
         notifyAboutChanges(configuration);
     }
@@ -565,7 +566,7 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
         configurationChangedListener.add(listener);
     }
 
-    private synchronized void notifyAboutChanges(ConfigurationMap typeToConfig) {
+    private void notifyAboutChanges(ConfigurationMap typeToConfig) {
         for (ConfigurationChangeListener listener : configurationChangedListener) {
             try {
                 LOGGER.debug("Notify {} listener about change configuration with type {}", listener, typeToConfig);

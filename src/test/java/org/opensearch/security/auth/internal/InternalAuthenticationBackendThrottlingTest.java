@@ -70,6 +70,7 @@ public class InternalAuthenticationBackendThrottlingTest {
 
     @Before
     public void setUp() {
+        when(passwordHasher.getDummyHash()).thenReturn("$2y$dummy-hash");
         // A stored hash is "<user>:<password>", so the check is a string comparison.
         when(passwordHasher.check(any(), anyString())).thenAnswer(invocation -> {
             final String password = new String((char[]) invocation.getArgument(0));

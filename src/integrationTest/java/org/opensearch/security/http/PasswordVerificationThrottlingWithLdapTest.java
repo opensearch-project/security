@@ -93,16 +93,16 @@ public class PasswordVerificationThrottlingWithLdapTest {
         PASSWORD_LEONARD
     );
 
-    private static final String SLOW_PASSWORD = "Slow-password-1";
-    private static final String PROBE_PASSWORD = "Probe-password-1";
+    protected static final String SLOW_PASSWORD = "Slow-password-1";
+    protected static final String PROBE_PASSWORD = "Probe-password-1";
 
     private static final TestSecurityConfig.User ADMIN_USER = new TestSecurityConfig.User("admin").roles(ALL_ACCESS);
     /** Its password check takes seconds (bcrypt cost 16), which holds the only permit while the LDAP users log in. */
-    private static final TestSecurityConfig.User SLOW_USER = new TestSecurityConfig.User("slow-user").hash(
+    protected static final TestSecurityConfig.User SLOW_USER = new TestSecurityConfig.User("slow-user").hash(
         generateBCryptHash(SLOW_PASSWORD, "Y", 16)
     );
     /** Its password check takes about a millisecond (bcrypt cost 4); a wrong password shows whether the permit is taken. */
-    private static final TestSecurityConfig.User PROBE_USER = new TestSecurityConfig.User("probe-user").hash(
+    protected static final TestSecurityConfig.User PROBE_USER = new TestSecurityConfig.User("probe-user").hash(
         generateBCryptHash(PROBE_PASSWORD, "Y", 4)
     );
 
