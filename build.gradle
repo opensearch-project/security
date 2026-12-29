@@ -791,8 +791,6 @@ dependencies {
 
     testImplementation 'org.apache.camel:camel-xmlsecurity:3.22.4'
 
-    //Onelogin OpenSaml
-    implementation libs.bundles.onelogin.saml
     //OpenSAML
     runtimeOnly "io.dropwizard.metrics:metrics-core:4.2.40"
     // bcprov cannot be shipped next to BC FIPS. OpenSAML only needs it for GlobalNamedCurveRegistryInitializer,
@@ -806,6 +804,8 @@ dependencies {
     }
     implementation(libs.bundles.opensaml, openSamlExclusions)
     runtimeOnly(libs.bundles.opensaml.runtime, openSamlExclusions)
+    // The xmlsec line OpenSAML is built against
+    runtimeOnly 'org.apache.santuario:xmlsec:3.0.6'
 
     implementation "com.nulab-inc:zxcvbn:1.9.0"
 
@@ -821,8 +821,6 @@ dependencies {
     runtimeOnly 'org.codehaus.woodstox:stax2-api:4.3.2'
     runtimeOnly 'com.fasterxml.woodstox:woodstox-core:6.7.0'
     runtimeOnly 'org.apache.ws.xmlschema:xmlschema-core:2.3.3'
-    // java-saml needs the xmlsec 2.x API; OpenSAML would raise it to 3.x. Lift the pin when java-saml is replaced (#6904).
-    runtimeOnly('org.apache.santuario:xmlsec') { version { strictly '2.3.5' } }
     runtimeOnly "com.github.luben:zstd-jni:${versions.zstd}"
     testRuntimeOnly "com.google.guava:failureaccess:1.0.3"
     testRuntimeOnly "org.checkerframework:checker-qual:3.55.1"

@@ -15,6 +15,8 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
@@ -22,7 +24,6 @@ import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import javax.xml.xpath.XPathExpressionException;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.HttpStatus;
@@ -39,6 +40,8 @@ import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.RestRequest.Method;
 import org.opensearch.secure_sm.AccessController;
 import org.opensearch.security.DefaultObjectMapper;
+import org.opensearch.security.auth.http.saml.SamlResponseValidator.SamlValidationException;
+import org.opensearch.security.auth.http.saml.SamlResponseValidator.ValidatedResponse;
 import org.opensearch.security.dlic.rest.api.AuthTokenProcessorAction;
 import org.opensearch.security.filter.SecurityResponse;
 import org.opensearch.tools.jackson.core.JsonParseException;
@@ -51,11 +54,6 @@ import com.nimbusds.jose.jwk.KeyUse;
 import com.nimbusds.jose.jwk.OctetSequenceKey;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
-import com.onelogin.saml2.authn.SamlResponse;
-import com.onelogin.saml2.exception.ValidationError;
-import com.onelogin.saml2.settings.Saml2Settings;
-import com.onelogin.saml2.util.Util;
-import org.joda.time.DateTime;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -119,7 +117,7 @@ class AuthTokenProcessorHandler {
         String samlResponseBase64,
         String samlRequestId,
         String acsEndpoint,
-        Saml2Settings saml2Settings,
+        SamlSettings samlSettings,
         String requestPath // the parameter will be removed in the future as soon as we will read of legacy paths aka
                            // /_opendistro/_security/...
     ) {
@@ -128,7 +126,7 @@ class AuthTokenProcessorHandler {
                 token_log.debug(
                     "SAMLResponse for {}\n{}",
                     samlRequestId,
-                    new String(Util.base64decoder(samlResponseBase64), StandardCharsets.UTF_8)
+                    new String(Base64.getMimeDecoder().decode(samlResponseBase64), StandardCharsets.UTF_8)
                 );
             } catch (Exception e) {
                 token_log.warn("SAMLResponse for {} cannot be decoded from base64\n{}", samlRequestId, samlResponseBase64, e);
@@ -137,19 +135,19 @@ class AuthTokenProcessorHandler {
 
         try {
 
-            final SamlResponse samlResponse = new SamlResponse(saml2Settings, acsEndpoint, samlResponseBase64);
-
-            if (!samlResponse.isValid(samlRequestId)) {
-                log.warn("Error while validating SAML response in {}", requestPath);
-                return null;
-            }
+            final ValidatedResponse samlResponse = new SamlResponseValidator(samlSettings, Clock.systemUTC()).validate(
+                samlResponseBase64,
+                samlRequestId,
+                acsEndpoint
+            );
 
             AuthTokenProcessorAction.Response responseBody = new AuthTokenProcessorAction.Response();
             responseBody.setAuthorization("bearer " + this.createJwt(samlResponse));
 
             return responseBody;
-        } catch (ValidationError e) {
-            log.warn("Error while validating SAML response", e);
+        } catch (SamlValidationException e) {
+            log.warn("Error while validating SAML response in {}: {}", requestPath, e.getMessage());
+            log.debug("SAML response validation failure", e);
             return null;
         } catch (Exception e) {
             log.error("Error while converting SAML to JWT", e);
@@ -172,7 +170,7 @@ class AuthTokenProcessorHandler {
                 throw new OpenSearchSecurityException(restRequest.path() + " expects POST requests", RestStatus.METHOD_NOT_ALLOWED);
             }
 
-            Saml2Settings saml2Settings = this.saml2SettingsProvider.getCached();
+            SamlSettings samlSettings = this.saml2SettingsProvider.getCached();
 
             BytesReference bytesReference = restRequest.requiredContent();
 
@@ -193,7 +191,7 @@ class AuthTokenProcessorHandler {
             String samlRequestId = ((ObjectNode) jsonRoot).get("RequestId") != null
                 ? ((ObjectNode) jsonRoot).get("RequestId").stringValue()
                 : null;
-            String acsEndpoint = saml2Settings.getSpAssertionConsumerServiceUrl().toString();
+            String acsEndpoint = samlSettings.assertionConsumerServiceUrl();
 
             if (((ObjectNode) jsonRoot).get("acsEndpoint") != null && ((ObjectNode) jsonRoot).get("acsEndpoint").stringValue() != null) {
                 acsEndpoint = getAbsoluteAcsEndpoint(((ObjectNode) jsonRoot).get("acsEndpoint").stringValue());
@@ -203,7 +201,7 @@ class AuthTokenProcessorHandler {
                 samlResponseBase64,
                 samlRequestId,
                 acsEndpoint,
-                saml2Settings,
+                samlSettings,
                 restRequest.path()
             );
 
@@ -254,19 +252,19 @@ class AuthTokenProcessorHandler {
         }
     }
 
-    private String createJwt(SamlResponse samlResponse) throws Exception {
+    private String createJwt(ValidatedResponse samlResponse) throws Exception {
         JWTClaimsSet.Builder jwtClaimsBuilder = new JWTClaimsSet.Builder().notBeforeTime(new Date())
             .expirationTime(new Date(getJwtExpiration(samlResponse)))
             .claim(this.jwtSubjectKey, this.extractSubject(samlResponse));
 
         if (this.samlSubjectKey != null) {
-            jwtClaimsBuilder.claim("saml_ni", samlResponse.getNameId());
+            jwtClaimsBuilder.claim("saml_ni", samlResponse.nameId());
         }
-        if (samlResponse.getNameIdFormat() != null) {
-            jwtClaimsBuilder.claim("saml_nif", SamlNameIdFormat.getByUri(samlResponse.getNameIdFormat()).getShortName());
+        if (samlResponse.nameIdFormat() != null) {
+            jwtClaimsBuilder.claim("saml_nif", SamlNameIdFormat.getByUri(samlResponse.nameIdFormat()).getShortName());
         }
 
-        String sessionIndex = samlResponse.getSessionIndex();
+        String sessionIndex = samlResponse.sessionIndex();
 
         if (sessionIndex != null) {
             jwtClaimsBuilder.claim("saml_si", sessionIndex);
@@ -290,14 +288,14 @@ class AuthTokenProcessorHandler {
         return encodedJwt;
     }
 
-    private long getJwtExpiration(SamlResponse samlResponse) throws Exception {
-        DateTime sessionNotOnOrAfter = samlResponse.getSessionNotOnOrAfter();
+    private long getJwtExpiration(ValidatedResponse samlResponse) throws Exception {
+        Instant sessionNotOnOrAfter = samlResponse.sessionNotOnOrAfter();
 
         if (this.expiryBaseValue == ExpiryBaseValue.NOW) {
             return System.currentTimeMillis() + this.expiryOffset * 1000;
         } else if (this.expiryBaseValue == ExpiryBaseValue.SESSION) {
             if (sessionNotOnOrAfter != null) {
-                return sessionNotOnOrAfter.getMillis() + this.expiryOffset * 1000;
+                return sessionNotOnOrAfter.toEpochMilli() + this.expiryOffset * 1000;
             } else {
                 throw new Exception("Error while determining JWT expiration time: SamlResponse did not contain sessionNotOnOrAfter value");
             }
@@ -305,7 +303,7 @@ class AuthTokenProcessorHandler {
             // AUTO
 
             if (sessionNotOnOrAfter != null) {
-                return sessionNotOnOrAfter.getMillis();
+                return sessionNotOnOrAfter.toEpochMilli();
             } else {
                 return System.currentTimeMillis() + (this.expiryOffset > 0 ? this.expiryOffset * 1000 : 60 * 60_000);
             }
@@ -348,12 +346,12 @@ class AuthTokenProcessorHandler {
         }
     }
 
-    private String extractSubject(SamlResponse samlResponse) throws Exception {
+    private String extractSubject(ValidatedResponse samlResponse) {
         if (this.samlSubjectKey == null) {
-            return samlResponse.getNameId();
+            return samlResponse.nameId();
         }
 
-        List<String> values = samlResponse.getAttributes().get(this.samlSubjectKey);
+        List<String> values = samlResponse.attributes().get(this.samlSubjectKey);
 
         if (values == null || values.size() == 0) {
             return null;
@@ -362,12 +360,12 @@ class AuthTokenProcessorHandler {
         return values.get(0);
     }
 
-    private String[] extractRoles(SamlResponse samlResponse) throws XPathExpressionException, ValidationError {
+    private String[] extractRoles(ValidatedResponse samlResponse) {
         if (this.samlRolesKey == null) {
             return new String[0];
         }
 
-        List<String> values = samlResponse.getAttributes().get(this.samlRolesKey);
+        List<String> values = samlResponse.attributes().get(this.samlRolesKey);
 
         if (values == null || values.size() == 0) {
             return null;

@@ -15,7 +15,6 @@ import java.util.Base64;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
-import com.onelogin.saml2.util.Util;
 import org.opensaml.messaging.decoder.MessageDecodingException;
 
 import static org.junit.Assert.assertEquals;
@@ -34,7 +33,7 @@ public class MockSamlIdpServerTest {
         String message = "<samlp:AuthnRequest xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\""
             + " ID=\"_1234567890abcdef\" Version=\"2.0\" IssueInstant=\"2026-10-24T00:00:00Z\""
             + " Destination=\"https://idp.example.org/sso\"/>";
-        String encoded = Util.deflatedBase64encoded(message);
+        String encoded = SamlRequests.deflateAndBase64Encode(message);
         assertTrue(encoded.length() > 76);
         assertFalse(encoded.contains("\n"));
         try (var decoded = new MockSamlIdpServer.RedirectDecoder().decodeMessage(encoded)) {
