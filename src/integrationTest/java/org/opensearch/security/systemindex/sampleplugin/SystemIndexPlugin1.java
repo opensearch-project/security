@@ -93,7 +93,8 @@ public class SystemIndexPlugin1 extends Plugin implements SystemIndexPlugin, Ide
             new RestSearchOnMixOfSystemIndexAction(pluginClient),
             new RestGetOnSystemIndexAction(pluginClient),
             new RestUpdateOnSystemIndexAction(pluginClient),
-            new RestWriteThenReadOnSystemIndexAction(pluginClient)
+            new RestWriteThenReadOnSystemIndexAction(pluginClient),
+            new RestSearchWithInjectedRolesAction(client, pluginClient)
         );
     }
 

@@ -60,7 +60,7 @@ public class RestoringTransportResponseHandlerTests {
         ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
         Supplier<ThreadContext.StoredContext> restorableContext = threadContext.newRestorableContext(true);
         SecurityInterceptor interceptor = new SecurityInterceptor(
-            null,
+            Settings.EMPTY,
             null,
             null,
             null,

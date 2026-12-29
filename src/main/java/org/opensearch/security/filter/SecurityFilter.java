@@ -66,6 +66,7 @@ import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.support.ActionFilter;
 import org.opensearch.action.support.ActionFilterChain;
 import org.opensearch.action.support.ActionRequestMetadata;
+import org.opensearch.action.support.ContextPreservingActionListener;
 import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.cluster.metadata.OptionallyResolvedIndices;
 import org.opensearch.cluster.metadata.ResolvedIndices;
@@ -90,6 +91,7 @@ import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.CompatConfig;
 import org.opensearch.security.configuration.DlsFlsRequestValve;
 import org.opensearch.security.http.XFFResolver;
+import org.opensearch.security.identity.SecurePluginSubject;
 import org.opensearch.security.privileges.PrivilegesConfiguration;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.PrivilegesEvaluator;
@@ -185,10 +187,22 @@ public class SecurityFilter implements ActionFilter {
         ActionListener<Response> listener,
         ActionFilterChain<Request, Response> chain
     ) {
-        try (StoredContext ctx = threadPool.getThreadContext().newStoredContext(true)) {
+        final ThreadContext threadContext = threadPool.getThreadContext();
+        try (StoredContext ctx = threadContext.newStoredContext(true)) {
             org.apache.logging.log4j.ThreadContext.clearAll();
-            apply0(task, action, request, actionRequestMetadata, listener, chain);
+            // An injected user can replace the plugin subject's user for this request only, so answer in the caller's context
+            final ActionListener<Response> callerListener = injectionCanReplacePluginUser(threadContext)
+                ? ContextPreservingActionListener.wrapPreservingContext(listener, threadContext)
+                : listener;
+            apply0(task, action, request, actionRequestMetadata, callerListener, chain);
         }
+    }
+
+    private static boolean injectionCanReplacePluginUser(ThreadContext threadContext) {
+        final User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+        return SecurePluginSubject.isPluginSubject(threadContext, user)
+            && (threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES) != null
+                || threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER) != null);
     }
 
     private static Set<String> alias2Name(Set<Alias> aliases) {
@@ -215,12 +229,9 @@ public class SecurityFilter implements ActionFilter {
             }
             final Set<String> injectedRoles = rolesInjector.injectUserAndRoles(threadPool);
             User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
-            if (user == null) {
-                UserInjector.Result injectedUser = userInjector.getInjectedUser();
-                if (injectedUser != null) {
-                    user = injectedUser.getUser();
-                    threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, user);
-                }
+            final User injectedUser = userInjector.applyInjectedUser();
+            if (injectedUser != null) {
+                user = injectedUser;
             }
             if (user != null && threadContext.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER) == null) {
                 threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, user);

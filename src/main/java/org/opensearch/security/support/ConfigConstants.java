@@ -137,6 +137,11 @@ public class ConfigConstants {
 
     public static final String OPENDISTRO_SECURITY_INITIATING_USER = OPENDISTRO_SECURITY_CONFIG_PREFIX + "_initiating_user";
 
+    /**
+     * Transient that holds the user of the plugin subject that runs the current block, set only by the plugin subject.
+     */
+    public static final String OPENDISTRO_SECURITY_PLUGIN_SUBJECT = OPENDISTRO_SECURITY_CONFIG_PREFIX + "plugin_subject";
+
     public static final String OPENDISTRO_SECURITY_INJECTED_USER = "injected_user";
     public static final String OPENDISTRO_SECURITY_INJECTED_USER_HEADER = "injected_user_header";
     public static final String OPENDISTRO_SECURITY_INJECTED_USER_CUSTOM_ATTRIBUTES = "injected_user_custom_attributes";

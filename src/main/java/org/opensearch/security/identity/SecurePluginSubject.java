@@ -56,7 +56,31 @@ public class SecurePluginSubject implements PluginSubject {
     public <E extends Exception> void runAs(CheckedRunnable<E> r) throws E {
         try (ThreadContext.StoredContext ctx = threadPool.getThreadContext().stashContext()) {
             threadPool.getThreadContext().putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, pluginUser);
+            threadPool.getThreadContext().putTransient(ConfigConstants.OPENDISTRO_SECURITY_PLUGIN_SUBJECT, pluginUser);
             r.run();
         }
+    }
+
+    /**
+     * Tells whether a user is the user that a plugin subject set on the current thread.
+     *
+     * @param threadContext the thread context of the request
+     * @param user the user of the request
+     * @return true if the user is the user of a plugin subject
+     */
+    public static boolean isPluginSubject(ThreadContext threadContext, User user) {
+        return user != null && user == threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_PLUGIN_SUBJECT);
+    }
+
+    /**
+     * Returns the user of the plugin subject that injected values replaced for the current request.
+     *
+     * @param threadContext the thread context of the request
+     * @return the plugin subject's user, or null if no injected user replaced it
+     */
+    public static User replacedPluginSubject(ThreadContext threadContext) {
+        final User pluginSubject = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_PLUGIN_SUBJECT);
+        final User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+        return pluginSubject != null && user != null && pluginSubject != user ? pluginSubject : null;
     }
 }

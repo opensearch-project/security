@@ -16,6 +16,9 @@ import org.apache.commons.lang3.StringUtils;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.security.auditlog.AuditLog.Origin;
+import org.opensearch.security.auth.RolesInjector;
+import org.opensearch.security.auth.UserInjector;
+import org.opensearch.security.identity.SecurePluginSubject;
 import org.opensearch.security.support.Base64Helper;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
@@ -24,6 +27,7 @@ import org.opensearch.security.user.UserFactory;
 final class TransportIdentityContext {
 
     private final User user;
+    private final User pluginSubject;
     private final User authenticatedUser;
     private final String injectedUser;
     private final String injectedRoles;
@@ -32,6 +36,7 @@ final class TransportIdentityContext {
 
     private TransportIdentityContext(
         User user,
+        User pluginSubject,
         User authenticatedUser,
         String injectedUser,
         String injectedRoles,
@@ -39,6 +44,7 @@ final class TransportIdentityContext {
         TransportAddress remoteAddress
     ) {
         this.user = user;
+        this.pluginSubject = pluginSubject;
         this.authenticatedUser = authenticatedUser;
         this.injectedUser = injectedUser;
         this.injectedRoles = injectedRoles;
@@ -47,12 +53,44 @@ final class TransportIdentityContext {
     }
 
     static TransportIdentityContext capture(ThreadContext threadContext) {
+        return capture(threadContext, null);
+    }
+
+    /**
+     * Captures the identity to send with a transport request. Injected values replace the plugin subject's user, by the
+     * rule that {@code SecurityFilter} applies to a local request, so the receiver evaluates the injected identity.
+     *
+     * @param threadContext the thread context of the sender
+     * @param userInjector reads an injected user, or null if user injection is not checked
+     * @return the identity to send
+     */
+    static TransportIdentityContext capture(ThreadContext threadContext, UserInjector userInjector) {
         final Object remoteAddress = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_REMOTE_ADDRESS);
+        final String injectedUser = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER);
+        final String injectedRoles = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES);
+        User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+        User pluginSubject = null;
+        if (SecurePluginSubject.isPluginSubject(threadContext, user)) {
+            pluginSubject = user;
+            // The receiver applies valid injected roles to a request with no user. Otherwise an injected user applies, as
+            // in the action filter, and with neither the plugin user stays.
+            if (StringUtils.isNotEmpty(injectedRoles) && RolesInjector.parseInjectedUser(threadContext) != null) {
+                user = null;
+                pluginSubject = null;
+            } else if (userInjector != null) {
+                final UserInjector.Result injected = userInjector.getInjectedUser();
+                if (injected != null) {
+                    user = injected.getUser();
+                    pluginSubject = null;
+                }
+            }
+        }
         return new TransportIdentityContext(
-            threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER),
+            user,
+            pluginSubject,
             (User) threadContext.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER),
-            threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_USER),
-            threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES),
+            injectedUser,
+            injectedRoles,
             threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN),
             remoteAddress instanceof TransportAddress transportAddress ? transportAddress : null
         );
@@ -124,6 +162,9 @@ final class TransportIdentityContext {
         }
         if (user != null) {
             threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, user);
+            if (pluginSubject != null) {
+                threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_PLUGIN_SUBJECT, pluginSubject);
+            }
         } else if (StringUtils.isNotEmpty(injectedRoles)) {
             threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES, injectedRoles);
         } else if (StringUtils.isNotEmpty(injectedUser)) {
