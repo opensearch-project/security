@@ -174,6 +174,30 @@ public final class TestUtils {
             """.formatted(RESOURCE_INDEX_NAME, "user/name", "user/backend_roles", "some_user", "sample_read_only");
     }
 
+    /** The valid payload with {@code query} added. */
+    public static String migrationPayload_withQuery(String query) {
+        return migrationPayload_withQuery(query, null);
+    }
+
+    /** The valid payload with {@code query} added, and sample-resource general access at {@code generalAccessLevel} if not null. */
+    public static String migrationPayload_withQuery(String query, String generalAccessLevel) {
+        String generalAccess = generalAccessLevel == null
+            ? ""
+            : ", \"general_access\": {\"sample-resource\": \"" + generalAccessLevel + "\"}";
+        return """
+            {
+              "source_index": "%s",
+              "username_path": "user/name",
+              "backend_roles_path": "user/backend_roles",
+              "default_owner": "some_user",
+              "default_access_level": {
+                "sample-resource": "sample_read_only"
+              },
+              "query": %s%s
+            }
+            """.formatted(RESOURCE_INDEX_NAME, query, generalAccess);
+    }
+
     public static String migrationPayload_valid_withSpecifiedAccessLevel(String accessLevel) {
         return """
             {

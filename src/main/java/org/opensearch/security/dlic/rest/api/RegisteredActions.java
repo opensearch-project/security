@@ -15,7 +15,7 @@ import org.opensearch.common.inject.Inject;
 
 /** Provides current node-local action names after the core registry has been injected. */
 public class RegisteredActions {
-    private DynamicActionRegistry registry;
+    private volatile DynamicActionRegistry registry;
 
     @Inject
     public void initialize(DynamicActionRegistry registry) {

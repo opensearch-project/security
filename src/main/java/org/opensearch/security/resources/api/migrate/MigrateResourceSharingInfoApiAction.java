@@ -38,9 +38,18 @@ import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.ToXContentObject;
 import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.index.query.BoolQueryBuilder;
+import org.opensearch.index.query.ConstantScoreQueryBuilder;
+import org.opensearch.index.query.ExistsQueryBuilder;
+import org.opensearch.index.query.IdsQueryBuilder;
+import org.opensearch.index.query.MatchAllQueryBuilder;
+import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.index.query.TermQueryBuilder;
+import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.rest.RestChannel;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.search.Scroll;
@@ -55,9 +64,12 @@ import org.opensearch.security.dlic.rest.support.Utils;
 import org.opensearch.security.dlic.rest.validation.EndpointValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
+import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
+import org.opensearch.security.queries.QueryBuilderTraverser;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.resources.ResourceSharingIndexHandler;
 import org.opensearch.security.resources.ResourceVersion;
+import org.opensearch.security.resources.api.share.ShareRequest;
 import org.opensearch.security.resources.sharing.CreatedBy;
 import org.opensearch.security.resources.sharing.Recipient;
 import org.opensearch.security.resources.sharing.Recipients;
@@ -89,6 +101,8 @@ import static org.opensearch.security.dlic.rest.support.Utils.addRoutesPrefix;
  *          backend_roles_path: "/path/to/user_backend-roles/node"  // path to backend-roles in resource document in the plugin index
  *          default_owner: "<user-name>"                            // default owner when username_path is not available
  *          default_access_level: "<some-default-access-level>"     // optional: overrides the default access-level defined in resource-access-levels.yml
+ *          query: { ... }                                          // optional: migrates only the documents that match this query
+ *          general_access: { "<type>": "<access-level>" }          // optional: gives every migrated record of the type this general access
  *      }
  *   - Response:
  *      200 OK Migration Complete. migrated %d; backfilledExisting %d; skippedNoType %s; skippedExisting %s; failed %d // migrate -> newly created records, backfilledExisting -> pre-existing records that gained workspace membership, skippedNoType -> records with no type, skippedExisting -> records already migrated with nothing to backfill, failed -> records that failed to migrate
@@ -98,6 +112,17 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     private static final Logger LOGGER = LogManager.getLogger(MigrateResourceSharingInfoApiAction.class);
 
     private static final List<Route> routes = addRoutesPrefix(ImmutableList.of(new Route(POST, "/resources/migrate")));
+
+    /** The query types a migrate {@code query} can use. A {@code terms} query must not use a lookup. */
+    private static final Set<Class<? extends QueryBuilder>> DOCUMENT_FILTER_TYPES = Set.of(
+        BoolQueryBuilder.class,
+        ConstantScoreQueryBuilder.class,
+        TermQueryBuilder.class,
+        TermsQueryBuilder.class,
+        ExistsQueryBuilder.class,
+        IdsQueryBuilder.class,
+        MatchAllQueryBuilder.class
+    );
 
     private final ResourceSharingIndexHandler sharingIndexHandler;
     private final ResourcePluginInfo resourcePluginInfo;
@@ -173,13 +198,42 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         JsonNode defaultOwnerNode = body.get("default_owner");
         String defaultOwner = (defaultOwnerNode != null && !defaultOwnerNode.isNull()) ? defaultOwnerNode.asText() : null;
 
-        // Raw JSON for default_access_level — optional if all types have a registered default
-        JsonNode defaultAccessNode = body.get("default_access_level");
+        // default_access_level is optional if all types have a registered default
+        Map<String, String> typeToDefaultAccessLevel = typeToLevel(body, "default_access_level");
 
-        // Convert after structural validation
-        Map<String, String> typeToDefaultAccessLevel = defaultAccessNode == null || defaultAccessNode.isNull()
-            ? Collections.emptyMap()
-            : Utils.toMapOfStrings(defaultAccessNode);
+        Map<String, String> typeToGeneralAccessLevel = typeToLevel(body, "general_access");
+        ValidationResult<ValidationResultArg> invalidGeneralAccess = validateAccessLevels(typeToGeneralAccessLevel);
+        if (invalidGeneralAccess != null) {
+            return invalidGeneralAccess;
+        }
+        try {
+            typeToGeneralAccessLevel.forEach(
+                (type, level) -> ShareRequest.rejectSharePermissionOnGeneralAccess(resourcePluginInfo, type, level)
+            );
+        } catch (IllegalArgumentException e) {
+            return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(e.getMessage()));
+        }
+        String typeOutsideIndex = typeOutsideIndex(typeToGeneralAccessLevel.keySet(), resourcePluginInfo, sourceIndex);
+        if (typeOutsideIndex != null) {
+            return ValidationResult.error(
+                RestStatus.BAD_REQUEST,
+                badRequestMessage("general_access: resource type [" + typeOutsideIndex + "] is not stored in " + sourceIndex)
+            );
+        }
+
+        // Optional query that limits the migration to the documents that match it
+        JsonNode queryNode = body.get("query");
+        QueryBuilder documentFilter = QueryBuilders.matchAllQuery();
+        if (queryNode != null && !queryNode.isNull()) {
+            try {
+                documentFilter = parseDocumentFilter(request.getXContentRegistry(), queryNode.toString());
+            } catch (Exception e) {
+                return ValidationResult.error(
+                    RestStatus.BAD_REQUEST,
+                    badRequestMessage("query must contain exactly one valid query DSL object: " + e.getMessage())
+                );
+            }
+        }
 
         // Per-type owner paths. When a provider declares ownerNamePath()/ownerBackendRolesPath()
         // these take precedence over the request-level username_path/backend_roles_path so a
@@ -187,47 +241,17 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         Map<String, String> typeToOwnerNamePath = new HashMap<>();
         Map<String, String> typeToOwnerBackendRolesPath = new HashMap<>();
 
-        // Validate each type + its accessLevel
-        for (Map.Entry<String, String> entry : typeToDefaultAccessLevel.entrySet()) {
-            String type = entry.getKey();
-            String defaultAccessLevelForType = entry.getValue();
-
-            // A registered type can be migrated before it is protected, so its resources have records when protection starts
+        ValidationResult<ValidationResultArg> invalidDefaultAccess = validateAccessLevels(typeToDefaultAccessLevel);
+        if (invalidDefaultAccess != null) {
+            return invalidDefaultAccess;
+        }
+        for (String type : typeToDefaultAccessLevel.keySet()) {
             ResourceProvider provider = resourcePluginInfo.getRegisteredProvider(type);
-            if (provider == null) {
-                String message = String.format("resource_type be one of: %s", resourcePluginInfo.registeredTypes());
-                return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(message));
-            }
-
             if (provider.ownerNamePath() != null) {
                 typeToOwnerNamePath.put(type, provider.ownerNamePath());
             }
             if (provider.ownerBackendRolesPath() != null) {
                 typeToOwnerBackendRolesPath.put(type, provider.ownerBackendRolesPath());
-            }
-
-            // Allowed access-levels for this type
-            Set<String> accessLevels = resourcePluginInfo.flattenedForType(type).actionGroups();
-
-            try {
-                RequestContentValidator.validateValueInSet(
-                    "access_level",
-                    defaultAccessLevelForType,
-                    RequestContentValidator.MAX_STRING_LENGTH,
-                    accessLevels
-                );
-            } catch (Exception e) {
-                return ValidationResult.error(
-                    RestStatus.BAD_REQUEST,
-                    badRequestMessage(
-                        "Invalid access level "
-                            + defaultAccessLevelForType
-                            + " for resource type ["
-                            + type
-                            + "]. Allowed: "
-                            + String.join(", ", accessLevels)
-                    )
-                );
             }
         }
 
@@ -237,11 +261,12 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
 
             // 1) configure a 1-minute scroll
             Scroll scroll = new Scroll(TimeValue.timeValueMinutes(1L));
-            // The cleanup deletes the marked records of documents the scan did not see, so the scan must see every shard
+            // A caller's query can fail on some shards only, and the cleanup deletes the marked records of documents the
+            // scan did not see, so the scan must see every shard
             SearchRequest searchRequest = new SearchRequest(sourceIndex).allowPartialSearchResults(false)
                 .scroll(scroll)
                 .source(
-                    new SearchSourceBuilder().query(QueryBuilders.matchAllQuery())
+                    new SearchSourceBuilder().query(documentFilter)
                         .size(1_000)                 // batch size per scroll “page”
                         .seqNoAndPrimaryTerm(true)   // guards the workspace reconcile and the all_shared_principals write
                 );
@@ -319,14 +344,12 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 SearchScrollRequest scrollRequest = new SearchScrollRequest(scrollId).scroll(scroll);
                 searchResponse = client.searchScroll(scrollRequest).actionGet();
                 scrollId = searchResponse.getScrollId();
-                // A scroll page fails only when every shard fails, so a page with some failed shards has documents missing
-                if (searchResponse.getFailedShards() > 0) {
+                String failure = failedShards(searchResponse, sourceIndex);
+                if (failure != null) {
                     ClearScrollRequest clear = new ClearScrollRequest();
                     clear.addScrollId(scrollId);
                     client.clearScroll(clear).actionGet();
-                    throw new IOException(
-                        "Migration stopped: " + searchResponse.getFailedShards() + " shards failed while reading " + sourceIndex
-                    );
+                    throw new IOException(failure);
                 }
             }
 
@@ -354,7 +377,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 }
             }
 
-            return ValidationResult.success(new ValidationResultArg(sourceIndex, defaultOwner, typeToDefaultAccessLevel, results));
+            return ValidationResult.success(
+                new ValidationResultArg(sourceIndex, defaultOwner, typeToDefaultAccessLevel, typeToGeneralAccessLevel, results)
+            );
         }
     }
 
@@ -374,6 +399,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         Set<String> resourcesWithDefaultOwner = ConcurrentHashMap.newKeySet();
         Set<String> refreshedRecords = ConcurrentHashMap.newKeySet();
         Set<String> unprotectedTypes = ConcurrentHashMap.newKeySet();
+        Set<String> existingWithoutGeneralAccess = ConcurrentHashMap.newKeySet();
 
         List<SourceDoc> docs = sourceInfo.sourceDocs;
         int total = docs.size();
@@ -416,15 +442,19 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
 
                 // 4) build ShareWith
                 List<String> backendRoles = doc.backendRoles;
-                ShareWith shareWith = null;
-                if (!backendRoles.isEmpty()) {
-                    String accessLevel = sourceInfo.typeToDefaultAccessLevel.get(doc.type);
-                    if (accessLevel == null) {
-                        accessLevel = resourcePluginInfo.getDefaultAccessLevel(doc.type);
-                    }
-                    Recipients recipients = new Recipients(Map.of(Recipient.BACKEND_ROLES, new HashSet<>(backendRoles)));
-                    shareWith = new ShareWith(Map.of(accessLevel, recipients));
-                }
+                String generalAccess = sourceInfo.typeToGeneralAccessLevel.get(doc.type);
+                Map<String, Recipients> recipientsByLevel = backendRoles.isEmpty()
+                    ? Map.of()
+                    : Map.of(
+                        Objects.requireNonNullElseGet(
+                            sourceInfo.typeToDefaultAccessLevel.get(doc.type),
+                            () -> resourcePluginInfo.getDefaultAccessLevel(doc.type)
+                        ),
+                        new Recipients(Map.of(Recipient.BACKEND_ROLES, new HashSet<>(backendRoles)))
+                    );
+                ShareWith shareWith = recipientsByLevel.isEmpty() && generalAccess == null
+                    ? null
+                    : new ShareWith(recipientsByLevel, generalAccess);
 
                 // 5) index the new record
                 final Set<String> docWorkspaces = doc.workspaces;
@@ -488,6 +518,10 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                                     migrationStatsLatch.countDown();
                                     return;
                                 }
+                                // A record that exists keeps its sharing; a requested general_access is not applied to it
+                                if (generalAccess != null) {
+                                    existingWithoutGeneralAccess.add(resourceId);
+                                }
                                 reconcileExistingRecord(sourceInfo, doc, provider, docWorkspaces, docSeqNo, existingRecordReconciled);
                             }, existingRecordReconciled::onFailure)
                         );
@@ -544,6 +578,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         MigrationStats stats = new MigrationStats(
             summary,
             resourcesWithDefaultOwner,
+            existingWithoutGeneralAccess,
             skippedNoType,
             refreshedRecords,
             removedRecords,
@@ -620,6 +655,14 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
 
                     @Override
                     public Map<String, RequestContentValidator.FieldConfiguration> allowedKeys() {
+                        RequestContentValidator.FieldConfiguration typeToLevel = RequestContentValidator.FieldConfiguration.of(
+                            RequestContentValidator.DataType.OBJECT,
+                            (fieldName, value) -> {
+                                if (value instanceof JsonNode node) {
+                                    RequestContentValidator.validateNonEmptyValuesInAnObject(fieldName, node);
+                                }
+                            }
+                        );
                         Set<String> allowedIndices = resourcePluginInfo.getResourceIndices();
                         RequestContentValidator.FieldValidator sourceIndexValidator = (fieldName, value) -> {
                             if (value instanceof String strValue) {
@@ -666,22 +709,110 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                                     RequestContentValidator.principalValidator(false)
                                 )
                             )
-                            .put(
-                                "default_access_level",
-                                RequestContentValidator.FieldConfiguration.of(
-                                    RequestContentValidator.DataType.OBJECT,
-                                    (fieldName, value) -> {
-                                        if (value instanceof JsonNode node) {
-                                            RequestContentValidator.validateNonEmptyValuesInAnObject(fieldName, node);
-                                        }
-                                    }
-                                )
-                            )
+                            .put("query", RequestContentValidator.FieldConfiguration.opaqueObject())
+                            .put("general_access", typeToLevel)
+                            .put("default_access_level", typeToLevel)
                             .build();
                     }
                 });
             }
         };
+    }
+
+    /**
+     * Checks that each type is protected and that each access level is one of the type's levels.
+     *
+     * @param typeToAccessLevel the access level to migrate each type with
+     * @return a 400 for the first type or level that is not valid, or {@code null} when all are valid
+     */
+    private ValidationResult<ValidationResultArg> validateAccessLevels(Map<String, String> typeToAccessLevel) {
+        for (Map.Entry<String, String> entry : typeToAccessLevel.entrySet()) {
+            String type = entry.getKey();
+            String accessLevel = entry.getValue();
+
+            // A registered type can be migrated before it is protected, so its resources have records when protection starts
+            if (resourcePluginInfo.getRegisteredProvider(type) == null) {
+                String message = String.format("resource_type be one of: %s", resourcePluginInfo.registeredTypes());
+                return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(message));
+            }
+
+            Set<String> accessLevels = resourcePluginInfo.flattenedForType(type).actionGroups();
+            try {
+                RequestContentValidator.validateValueInSet(
+                    "access_level",
+                    accessLevel,
+                    RequestContentValidator.MAX_STRING_LENGTH,
+                    accessLevels
+                );
+            } catch (Exception e) {
+                return ValidationResult.error(
+                    RestStatus.BAD_REQUEST,
+                    badRequestMessage(
+                        "Invalid access level "
+                            + accessLevel
+                            + " for resource type ["
+                            + type
+                            + "]. Allowed: "
+                            + String.join(", ", accessLevels)
+                    )
+                );
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The first of {@code types} that is not stored in {@code sourceIndex}, or {@code null}. Package-private for
+     * testability.
+     */
+    static String typeOutsideIndex(Set<String> types, ResourcePluginInfo resourcePluginInfo, String sourceIndex) {
+        for (String type : types) {
+            ResourceProvider provider = resourcePluginInfo.getRegisteredProvider(type);
+            if (provider == null || !sourceIndex.equals(provider.resourceIndexName())) {
+                return type;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Parses the {@code query} of a migrate request. The scroll runs as the plugin, so only query types that read nothing
+     * but the scrolled documents are accepted. Package-private for testability.
+     *
+     * @param queryString one query DSL object as JSON
+     * @return the query that selects the documents to migrate
+     * @throws IllegalArgumentException if the string holds no query, more than one, or a type that is not accepted
+     */
+    static QueryBuilder parseDocumentFilter(NamedXContentRegistry xContentRegistry, String queryString) throws IOException {
+        QueryBuilder query = DocumentPrivileges.parseQuery(xContentRegistry, queryString);
+        QueryBuilder notAccepted = QueryBuilderTraverser.find(
+            query,
+            q -> !DOCUMENT_FILTER_TYPES.contains(q.getClass()) || (q instanceof TermsQueryBuilder terms && terms.termsLookup() != null)
+        );
+        if (notAccepted != null) {
+            throw new IllegalArgumentException(
+                "the query type ["
+                    + notAccepted.getName()
+                    + "] is not accepted; use bool, constant_score, term, terms, exists, ids or match_all"
+            );
+        }
+        return query;
+    }
+
+    /**
+     * The error for a scroll page that read only some shards, or {@code null}. A scroll page fails only when every shard
+     * fails, so a page with some failed shards has documents missing. Package-private for testability.
+     */
+    static String failedShards(SearchResponse page, String sourceIndex) {
+        return page.getFailedShards() > 0
+            ? "Migration stopped: " + page.getFailedShards() + " shards failed while reading " + sourceIndex
+            : null;
+    }
+
+    /** The type-to-access-level map in {@code body} at {@code key}, or an empty map when it is absent. */
+    private static Map<String, String> typeToLevel(JsonNode body, String key) {
+        JsonNode node = body.get(key);
+        return node == null || node.isNull() ? Collections.emptyMap() : Utils.toMapOfStrings(node);
     }
 
     /**
@@ -723,8 +854,8 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     }
 
     /**
-     * The provider of the type to migrate a document as, or {@code null} to skip it. Every type on a protected index is
-     * protected, so every type the resolver recognises is migrated; {@code default_access_level} only overrides the
+     * The provider of the type to migrate a document as, or {@code null} to skip it. The types on one index are protected
+     * together, so every type the resolver recognises is migrated; {@code default_access_level} only overrides the
      * access level a type is migrated with. Package-private for testability.
      */
     static ResourceProvider classifyDocType(JsonNode rec, ResourcePluginInfo resourcePluginInfo, String sourceIndex) {
@@ -735,26 +866,31 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         ResourceVersion version) {
     }
 
-    record ValidationResultArg(String sourceIndex, String defaultOwnerName, Map<String, String> typeToDefaultAccessLevel, List<
-        SourceDoc> sourceDocs) {
+    record ValidationResultArg(String sourceIndex, String defaultOwnerName, Map<String, String> typeToDefaultAccessLevel, Map<
+        String,
+        String> typeToGeneralAccessLevel, List<SourceDoc> sourceDocs) {
     }
 
     /**
      * The result of a migrate call.
      *
-     * @param refreshedRecords marked records replaced from their document
-     * @param removedRecords   marked records deleted because their resource is gone
-     * @param unprotectedTypes types migrated while not protected; nothing keeps their records current until they are
-     *                         protected and migrate runs again
+     * @param existingWithoutGeneralAccess resources whose record existed, so a requested general_access was not applied
+     * @param refreshedRecords             marked records replaced from their document
+     * @param removedRecords               marked records deleted because their resource is gone
+     * @param unprotectedTypes             types migrated while not protected; nothing keeps their records current until
+     *                                     they are protected and migrate runs again
      */
-    record MigrationStats(String summary, Set<String> resourcesWithDefaultOwner, Set<String> skippedResourcesWitNoType, Set<
-        String> refreshedRecords, List<String> removedRecords, Set<String> unprotectedTypes) implements ToXContentObject {
+    record MigrationStats(String summary, Set<String> resourcesWithDefaultOwner, Set<String> existingWithoutGeneralAccess, Set<
+        String> skippedResourcesWitNoType, Set<String> refreshedRecords, List<String> removedRecords, Set<String> unprotectedTypes)
+        implements
+            ToXContentObject {
 
         @Override
         public XContentBuilder toXContent(XContentBuilder builder, Params params) throws IOException {
             builder.startObject();
             builder.field("summary", summary);
             builder.field("resourcesWithDefaultOwner", resourcesWithDefaultOwner.toArray(new String[0]));
+            builder.field("existingWithoutGeneralAccess", existingWithoutGeneralAccess.toArray(new String[0]));
             builder.array("skippedResources", skippedResourcesWitNoType.toArray(new String[0]));
             builder.array("refreshedRecords", refreshedRecords.toArray(new String[0]));
             builder.array("removedRecords", removedRecords.toArray(new String[0]));
