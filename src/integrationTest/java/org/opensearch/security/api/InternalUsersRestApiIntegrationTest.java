@@ -453,6 +453,19 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     }
 
     @Test
+    public void paginatedGetListsUserWithServiceAttributeWithEmptyHashes() throws Exception {
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            final var body = ok(() -> client.get(apiPath() + "?" + PaginationRequestParser.PARAM_SIZE + "=1000")).bodyAsJsonNode();
+            final var users = body.get("internalusers");
+            assertThat(body.toPrettyString(), users.has(SERVICE_ATTRIBUTE_USER), is(true));
+            assertThat(body.toPrettyString(), users.has(NEW_USER.getName()), is(true));
+            for (final var entry : users.properties()) {
+                assertThat(entry.getKey(), entry.getValue().path("hash").asString(""), is(""));
+            }
+        }
+    }
+
+    @Test
     public void getRejectsFilterByParameter() throws Exception {
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             for (final String value : List.of("any", "internal", "service")) {
@@ -851,6 +864,57 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         assertCanLogIn(putUserName, password);
         assertCanLogIn(patchUserName, password);
         assertCanLogIn(bulkPatchUserName, password);
+    }
+
+    @Test
+    public void putNewUserWithServiceAttributeAndNoPasswordIsRejected() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(
+                client.putJson(
+                    apiPath(userName),
+                    (builder, params) -> builder.startObject().field("attributes", SERVICE_ATTRIBUTES).endObject()
+                ),
+                isBadRequest("/message", "Please specify either 'hash' or 'password' when creating a new internal user.")
+            );
+            assertThat(client.get(apiPath(userName)), isNotFound());
+        }
+    }
+
+    @Test
+    public void putStoresHashOfUserWithServiceAttribute() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(
+                client.putJson(
+                    apiPath(userName),
+                    (builder, params) -> builder.startObject()
+                        .field("hash", passwordHasher.hash(password.toCharArray()))
+                        .field("attributes", SERVICE_ATTRIBUTES)
+                        .endObject()
+                ),
+                isCreated()
+            );
+        }
+        assertCanLogIn(userName, password);
+    }
+
+    @Test
+    public void putExistingUserWithServiceAttributeKeepsPassword() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(userName), internalUserWithPassword(password)), isCreated());
+            assertThat(
+                client.putJson(
+                    apiPath(userName),
+                    (builder, params) -> builder.startObject().field("attributes", SERVICE_ATTRIBUTES).endObject()
+                ),
+                isOk()
+            );
+        }
+        assertCanLogIn(userName, password);
     }
 
     private void assertCanLogIn(final String userName, final String password) {

@@ -20,6 +20,7 @@ import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
+import org.opensearch.security.support.ConfigHelper;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -47,14 +48,14 @@ public class InternalUserV7Test {
             0,
             0
         );
-        final SecurityDynamicConfiguration<InternalUserV7> fromYaml = SecurityDynamicConfiguration.fromYaml("""
+        final SecurityDynamicConfiguration<InternalUserV7> fromYaml = ConfigHelper.fromYamlString("""
             _meta:
               type: "internalusers"
               config_version: 2
             yaml_user:
               hash: "%s"
               service: true
-            """.formatted(HASH), CType.INTERNALUSERS);
+            """.formatted(HASH), CType.INTERNALUSERS, 2, 0, 0);
 
         assertThat(fromIndex.getCEntry("boolean_field").getHash(), equalTo(HASH));
         assertThat(fromIndex.getCEntry("boolean_field").getAttributes(), equalTo(Map.of("service", "true")));
