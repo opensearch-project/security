@@ -1154,6 +1154,32 @@ public class MigrateApiTests {
         }
     }
 
+    /** A record that an earlier run marked is replaced, so a general_access requested after protection applies to it. */
+    @Test
+    public void testMigrateAfterProtectingGivesGeneralAccessToAMarkedRecord() {
+        try (TestRestClient admin = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setProtectedTypes(admin, List.of());
+            try {
+                String resourceId = createSampleResource();
+                String onlyThisResource = "{\"ids\": {\"values\": [\"" + resourceId + "\"]}}";
+                admin.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_withQuery(onlyThisResource))
+                    .assertStatusCode(HttpStatus.SC_OK);
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+
+                TestRestClient.HttpResponse rerun = admin.postJson(
+                    RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                    migrationPayload_withQuery(onlyThisResource, "sample_read_only")
+                );
+                rerun.assertStatusCode(HttpStatus.SC_OK);
+                assertThat(rerun.bodyAsMap().get("refreshedRecords"), equalTo(List.of(resourceId)));
+                assertThat(rerun.bodyAsMap().get("existingWithoutGeneralAccess"), equalTo(List.of()));
+                assertThat(sharingRecord(admin, resourceId).at("/share_with/general_access").asString(), equalTo("sample_read_only"));
+            } finally {
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+            }
+        }
+    }
+
     /** A share made after protection rewrites the record without its mark, so the next run keeps the share. */
     @Test
     public void testMigrateAfterProtectingKeepsAShareMadeThroughTheShareApi() {
