@@ -80,7 +80,7 @@ public class SecuritySettingsConfigurerTests {
     final String adminPasswordKey = ConfigConstants.OPENSEARCH_INITIAL_ADMIN_PASSWORD;
 
     private static final String PASSWORD_VALIDATION_FAILURE_MESSAGE =
-        "Password %s failed validation: \"%s\". Please re-try with a minimum %d character password and must contain at least one uppercase letter, one lowercase letter, one digit, and one special character that is strong. Password strength can be tested here: https://lowe.github.io/tryzxcvbn";
+        "Admin password failed validation: \"%s\". Please re-try with a minimum %d character password and must contain at least one uppercase letter, one lowercase letter, one digit, and one special character that is strong. Password strength can be tested here: https://lowe.github.io/tryzxcvbn";
 
     static SecuritySettingsConfigurer securitySettingsConfigurer;
     static Installer installer;
@@ -165,12 +165,7 @@ public class SecuritySettingsConfigurerTests {
         assertThat(ex.getStatus(), equalTo(-1));
 
         verifyStdOutContainsString(
-            String.format(
-                PASSWORD_VALIDATION_FAILURE_MESSAGE,
-                "weakpasswordonly",
-                INVALID_PASSWORD_INVALID_REGEX.message(),
-                expectedMinimumPasswordLength()
-            )
+            String.format(PASSWORD_VALIDATION_FAILURE_MESSAGE, INVALID_PASSWORD_INVALID_REGEX.message(), expectedMinimumPasswordLength())
         );
     }
 
@@ -180,13 +175,9 @@ public class SecuritySettingsConfigurerTests {
         installer.setExitHandler(status -> { throw new TestExitException(status); });
         TestExitException ex = assertThrows(TestExitException.class, () -> securitySettingsConfigurer.updateAdminPassword());
         assertThat(ex.getStatus(), equalTo(-1));
+
         verifyStdOutContainsString(
-            String.format(
-                PASSWORD_VALIDATION_FAILURE_MESSAGE,
-                "short",
-                INVALID_PASSWORD_TOO_SHORT.message(),
-                expectedMinimumPasswordLength()
-            )
+            String.format(PASSWORD_VALIDATION_FAILURE_MESSAGE, INVALID_PASSWORD_TOO_SHORT.message(), expectedMinimumPasswordLength())
         );
     }
 

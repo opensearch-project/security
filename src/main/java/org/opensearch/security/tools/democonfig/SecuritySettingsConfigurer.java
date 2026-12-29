@@ -295,8 +295,7 @@ public class SecuritySettingsConfigurer {
                 if (!RequestContentValidator.ValidationError.NONE.equals(response)) {
                     System.out.println(
                         String.format(
-                            "Password %s failed validation: \"%s\". Please re-try with a minimum %d character password and must contain at least one uppercase letter, one lowercase letter, one digit, and one special character that is strong. Password strength can be tested here: https://lowe.github.io/tryzxcvbn",
-                            ADMIN_PASSWORD,
+                            "Admin password failed validation: \"%s\". Please re-try with a minimum %d character password and must contain at least one uppercase letter, one lowercase letter, one digit, and one special character that is strong. Password strength can be tested here: https://lowe.github.io/tryzxcvbn",
                             response.message(),
                             minimumPasswordLength()
                         )

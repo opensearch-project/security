@@ -87,11 +87,22 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
         LDAPConnectionFactoryFactory ldapConnectionFactoryFactory = new LDAPConnectionFactoryFactory(settings, configPath);
 
         this.connectionPool = ldapConnectionFactoryFactory.createConnectionPool();
-        this.connectionFactory = ldapConnectionFactoryFactory.createConnectionFactory(this.connectionPool);
-        this.userSearcher = new LDAPUserSearcher(settings);
-        this.returnAttributes = settings.getAsList(ConfigConstants.LDAP_RETURN_ATTRIBUTES, Arrays.asList(ReturnAttributes.ALL.value()))
-            .toArray(new String[0]);
-        this.shouldFollowReferrals = settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT);
+        try {
+            this.connectionFactory = ldapConnectionFactoryFactory.createConnectionFactory(this.connectionPool);
+            this.userSearcher = new LDAPUserSearcher(settings);
+            this.returnAttributes = settings.getAsList(ConfigConstants.LDAP_RETURN_ATTRIBUTES, Arrays.asList(ReturnAttributes.ALL.value()))
+                .toArray(new String[0]);
+            this.shouldFollowReferrals = settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT);
+        } catch (Exception e) {
+            // The pool is already open, and this backend will never be destroyed otherwise
+            try {
+                destroy();
+            } catch (Exception cleanupFailure) {
+                // Keep the original failure as the cause
+                e.addSuppressed(cleanupFailure);
+            }
+            throw e;
+        }
     }
 
     private static List<Map.Entry<String, Settings>> getRoleSearchSettings(Settings settings) {
