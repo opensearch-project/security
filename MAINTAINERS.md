@@ -27,6 +27,7 @@ This document contains a list of maintainers in this repo. See [opensearch-proje
 | Andrey Pleskach  | [willyborankin](https://github.com/willyborankin)     | Aiven       |
 | Nils Bandener    | [nibix](https://github.com/nibix)                     | Eliatra     |
 | Hardik Shah      | [hardik-k-shah](https://github.com/hardik-k-shah)     | Amazon      |
+| Nagaraj G        | [nagarajg17](https://github.com/nagarajg17)           | Amazon      |
 
 ## Emeritus
 
