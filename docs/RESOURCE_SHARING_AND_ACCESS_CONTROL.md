@@ -630,6 +630,12 @@ Read documents from a plugin’s index and migrate ownership and backend role-ba
 | `backend_roles_path`   | string | yes      | JSON Pointer to the backend_roles field (must point to a JSON array)                                                                                |
 | `default_owner`        | string | yes      | Name of the user to be used as owner for resource without owner information                                                                         |
 | `default_access_level` | object | yes      | Default access level to assign migrated backend_roles. Must be one from the available action-groups for this type. See `resource-access-levels.yml`. |
+| `query`                | object | no       | Query DSL object. Only the documents in `source_index` that match it are migrated. Without it, every document is read. It can use `bool`, `constant_score`, `term`, `terms` without a lookup, `exists`, `ids` and `match_all`. |
+| `general_access`       | object | no       | Access level per resource type. Every record that the call creates for the type gets this `general_access`, so every authenticated user has that access. The type must be stored in `source_index`. Existing records do not change: the response lists them in `existingWithoutGeneralAccess`. |
+
+Use `query` when an index holds documents that are not resources, or to migrate an index in parts. For example, `{"bool": {"must_not": {"exists": {"field": "chunk_number"}}}}` leaves out the chunk documents of a model index. A document that the query leaves out is not read, so it is not listed in `skippedResources`.
+
+Use `query` and `general_access` together to migrate a resource that was public. Migrate the public documents first with `general_access`, then the rest of the index without it. A second call skips the records that the first call created.
 
 **Example Request**
 `POST /_plugins/_security/api/resources/migrate`
@@ -653,6 +659,7 @@ Read documents from a plugin’s index and migrate ownership and backend role-ba
 {
   "summary": "Migration complete. migrated 10; skippedNoType 1; skippedExisting 0; failed 1",
   "resourcesWithDefaultOwner": ["doc-17"],
+  "existingWithoutGeneralAccess": [],
   "skippedResources": ["doc-22"]
 }
 ```
