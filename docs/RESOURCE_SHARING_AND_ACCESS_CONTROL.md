@@ -631,6 +631,12 @@ Read documents from a plugin’s index and migrate ownership and backend role-ba
 | `default_owner`        | string | yes      | Name of the user to be used as owner for resource without owner information                                                                         |
 | `default_access_level` | object | yes      | Default access level to assign migrated backend_roles. Must be one from the available action-groups for this type. See `resource-access-levels.yml`. |
 | `inherit_from`         | object | no       | `resource_type`, `id_path` and an optional `access_levels` map. Each document takes its owner, tenant and sharing from the record of the `resource_type` resource whose id is at `id_path`. See below. |
+| `query`                | object | no       | Query DSL object. Only the documents in `source_index` that match it are migrated. Without it, every document is read. It can use `bool`, `constant_score`, `term`, `terms` without a lookup, `exists`, `ids` and `match_all`. |
+| `general_access`       | object | no       | Access level per resource type. Every record that the call creates for the type gets this `general_access`, so every authenticated user has that access. The type must be stored in `source_index`. Existing records do not change: the response lists them in `existingWithoutGeneralAccess`. |
+
+Use `query` when an index holds documents that are not resources, or to migrate an index in parts. For example, `{"bool": {"must_not": {"exists": {"field": "chunk_number"}}}}` leaves out the chunk documents of a model index. A document that the query leaves out is not read, so it is not listed in `skippedResources`.
+
+Use `query` and `general_access` together to migrate a resource that was public. Migrate the public documents first with `general_access`, then the rest of the index without it. A second call skips the records that the first call created.
 
 **Owner of a child resource**
 
@@ -638,7 +644,7 @@ When a document has no value at its owner path and its provider declares `parent
 
 **Sharing from another resource**
 
-`inherit_from` is for a type whose access moves from another resource type onto each resource, for example from a group onto the models in it. Each document whose `id_path` holds an id takes the sharing of that resource's record. It also takes the owner and tenant when it has no owner of its own. The record gets no `parent_id`, so a later change to the other resource does not apply to it. `access_levels` maps an access level of `resource_type` to one of the document's type; a level that is not in the map keeps its name. A level with no recipients is skipped. A document is not migrated, and counts as failed, in two cases. Its source record has a level with no counterpart for its type, or the resource at `id_path` exists but has no sharing record; migrate the `resource_type` index first. When that resource is gone, the document gets `default_owner` and no sharing. A rerun does not copy sharing onto a record that exists. `resource_type` must be a registered type. `inherit_from` applies to every type in `source_index`. The call answers 400 when a document's type declares a parent through `parentType()`. The index listener adds that parent back on the next write, and the copied sharing would then remain after a revoke on the parent. The 400 for a parent index that has no sharing records yet applies here too.
+`inherit_from` is for a type whose access moves from another resource type onto each resource, for example from a group onto the models in it. Each document whose `id_path` holds an id takes the sharing of that resource's record. It also takes the owner and tenant when it has no owner of its own. The record gets no `parent_id`, so a later change to the other resource does not apply to it. `access_levels` maps an access level of `resource_type` to one of the document's type; a level that is not in the map keeps its name. A level with no recipients is skipped. A document is not migrated, and counts as failed, in two cases. Its source record has a level with no counterpart for its type, or the resource at `id_path` exists but has no sharing record; migrate the `resource_type` index first. When that resource is gone, the document gets `default_owner` and no sharing. A rerun does not copy sharing onto a record that exists. A `general_access` in the request replaces the one that the document takes from that resource. `resource_type` must be a registered type. `inherit_from` applies to every type in `source_index`. The call answers 400 when a document's type declares a parent through `parentType()`. The index listener adds that parent back on the next write, and the copied sharing would then remain after a revoke on the parent. The 400 for a parent index that has no sharing records yet applies here too.
 
 ```json
 "inherit_from": {
@@ -671,6 +677,7 @@ When a document has no value at its owner path and its provider declares `parent
   "summary": "Migration complete. migrated 10; skippedNoType 1; skippedExisting 0; failed 1",
   "resourcesWithDefaultOwner": ["doc-17"],
   "resourcesWithParentOwner": ["doc-31"],
+  "existingWithoutGeneralAccess": [],
   "skippedResources": ["doc-22"]
 }
 ```

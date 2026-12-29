@@ -270,6 +270,19 @@ public void testMethod() {
 }
 ```
 
+### Running tests in FIPS mode
+
+Set `OPENSEARCH_FIPS_MODE=true` to run the tests with the BouncyCastle FIPS providers in approved-only mode:
+
+```bash
+# unit tests
+OPENSEARCH_FIPS_MODE=true ./gradlew :test --tests "org.opensearch.security.hasher.PBKDF2PasswordHasherFipsTests"
+# integration tests
+OPENSEARCH_FIPS_MODE=true ./gradlew :integrationTest --tests "org.opensearch.security.TlsFipsIT"
+```
+
+Tests that behave differently in FIPS mode have a variant named `<Base>FipsTests` (unit tests) or `<Base>FipsIT` (integration tests), which runs instead of the base class. Without the variable the variants are not compiled. See `gradle/fips.gradle`.
+
 ## Running locally
 
 It is often quite handy to be able to run the OpenSearch distribution with the locally modified plugin bundle. To do that, you could use the following command:

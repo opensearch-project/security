@@ -64,7 +64,9 @@ import org.opensaml.core.config.InitializationService;
 import org.opensaml.core.config.Initializer;
 import org.opensaml.saml.metadata.resolver.MetadataResolver;
 import org.opensaml.saml.metadata.resolver.impl.AbstractMetadataResolver;
+import org.opensaml.saml.metadata.resolver.impl.AbstractReloadingMetadataResolver;
 import org.opensaml.saml.metadata.resolver.impl.DOMMetadataResolver;
+import org.opensaml.security.config.GlobalNamedCurveRegistryInitializer;
 import org.opensaml.xmlsec.config.impl.DefaultSecurityConfigurationBootstrap;
 import org.opensaml.xmlsec.config.impl.XMLObjectProviderInitializer;
 import org.w3c.dom.Document;
@@ -151,6 +153,13 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
 
         } catch (Exception e) {
             log.error("Error creating HTTPSamlAuthenticator. SAML authentication will not work", e);
+            // The metadata resolver may already be running, and this authenticator will never be destroyed otherwise
+            try {
+                destroy();
+            } catch (Exception cleanupFailure) {
+                // Keep the original failure as the cause
+                e.addSuppressed(cleanupFailure);
+            }
             throw new RuntimeException(e);
         }
     }
@@ -276,6 +285,10 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
     @SuppressWarnings("removal")
     // FIXME: This will be removed in OpenSAML 6.0, so it is still unclear what the replacement will be.
     public void destroy() {
+        // Since OpenSAML 5.3 (JSSH-71), destroy() no longer stops the refresh timer of metadata_url and metadata_file resolvers
+        if (this.metadataResolver instanceof AbstractReloadingMetadataResolver reloadingMetadataResolver) {
+            reloadingMetadataResolver.tearDownAbstractDynamicMetadataResolver();
+        }
         if (this.metadataResolver instanceof DestructableComponent) {
             ((DestructableComponent) this.metadataResolver).destroy();
         }
@@ -315,7 +328,11 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
         );
         final ServiceLoader<Initializer> serviceLoader = ServiceLoader.load(Initializer.class);
         for (Initializer initializer : serviceLoader) {
-            if (initializer instanceof XMLObjectProviderInitializer) {
+            if (initializer instanceof GlobalNamedCurveRegistryInitializer) {
+                // The curves it registers need bcprov (org.bouncycastle.jce.ECNamedCurveTable), which BC FIPS does not provide.
+                // Without the registry OpenSAML cannot write EC public keys as KeyValue, which this plugin does not do.
+                log.debug("Skipping {}", initializer.getClass().getName());
+            } else if (initializer instanceof XMLObjectProviderInitializer) {
                 // replace initialization of X509 builders which support Cleaner with our own solution
                 new SecurityXMLObjectProviderInitializer().init();
             } else {
