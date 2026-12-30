@@ -35,6 +35,7 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.secure_sm.AccessController;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.auth.AuthenticationFailureReason;
+import org.opensearch.security.auth.Destroyable;
 import org.opensearch.security.auth.HTTPAuthenticator;
 import org.opensearch.security.auth.http.jwt.keybyoidc.AuthenticatorUnavailableException;
 import org.opensearch.security.auth.http.jwt.keybyoidc.BadCredentialsException;
@@ -50,7 +51,7 @@ import com.nimbusds.jwt.SignedJWT;
 
 import static org.apache.http.HttpHeaders.AUTHORIZATION;
 
-public abstract class AbstractHTTPJwtAuthenticator implements HTTPAuthenticator {
+public abstract class AbstractHTTPJwtAuthenticator implements HTTPAuthenticator, Destroyable {
     private final static Logger log = LogManager.getLogger(AbstractHTTPJwtAuthenticator.class);
     private final static DeprecationLogger deprecationLog = DeprecationLogger.getLogger(AbstractHTTPJwtAuthenticator.class);
 
@@ -98,6 +99,13 @@ public abstract class AbstractHTTPJwtAuthenticator implements HTTPAuthenticator 
             throw new RuntimeException(e);
         }
         this.forbiddenSubjects = Set.copyOf(settings.getAsList("forbidden_subjects", List.of()));
+    }
+
+    @Override
+    public void destroy() {
+        if (keyProvider instanceof Destroyable destroyable) {
+            destroyable.destroy();
+        }
     }
 
     @Override

@@ -11,14 +11,18 @@
 
 package org.opensearch.security.auth.http.jwt.keybyoidc;
 
+import java.lang.reflect.Field;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
+
+import org.opensearch.security.auth.Destroyable;
 
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.OctetSequenceKey;
@@ -99,6 +103,23 @@ public class SelfRefreshingKeySetTest {
 
         Assert.assertThrows(BadCredentialsException.class, () -> selfRefreshingKeySet.getKeyAfterRefresh(null));
         Assert.assertThrows(BadCredentialsException.class, () -> selfRefreshingKeySet.getKeyAfterRefresh("kid/X"));
+    }
+
+    @Test
+    public void destroy_shutsDownExecutorAndRejectsFurtherRefreshes() throws Exception {
+        selfRefreshingKeySet.getKey("kid/a");
+
+        // Assigning to Destroyable keeps the interface check at compile time without a cast.
+        Destroyable destroyable = selfRefreshingKeySet;
+        destroyable.destroy();
+
+        Field executorField = SelfRefreshingKeySet.class.getDeclaredField("threadPoolExecutor");
+        executorField.setAccessible(true);
+        ThreadPoolExecutor executor = (ThreadPoolExecutor) executorField.get(selfRefreshingKeySet);
+        assertThat(executor.isShutdown(), is(true));
+
+        destroyable.destroy();
+        Assert.assertThrows(AuthenticatorUnavailableException.class, () -> selfRefreshingKeySet.getKey("kid/X"));
     }
 
     static class MockKeySetProvider implements KeySetProvider {
