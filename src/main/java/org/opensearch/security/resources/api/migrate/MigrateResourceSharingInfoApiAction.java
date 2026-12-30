@@ -267,7 +267,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             return invalidDefaultAccess;
         }
         for (String type : typeToDefaultAccessLevel.keySet()) {
-            ResourceProvider provider = resourcePluginInfo.getResourceProvider(type);
+            ResourceProvider provider = resourcePluginInfo.getRegisteredProvider(type);
             if (provider.ownerNamePath() != null) {
                 typeToOwnerNamePath.put(type, provider.ownerNamePath());
             }
@@ -282,7 +282,8 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
 
             // 1) configure a 1-minute scroll
             Scroll scroll = new Scroll(TimeValue.timeValueMinutes(1L));
-            // A caller's query can fail on some shards only; their documents must not be left out without an error
+            // A caller's query can fail on some shards only, and the cleanup deletes the marked records of documents the
+            // scan did not see, so the scan must see every shard
             SearchRequest searchRequest = new SearchRequest(sourceIndex).allowPartialSearchResults(false)
                 .scroll(scroll)
                 .source(
@@ -417,7 +418,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     private ValidationResult<MigrationStats> createNewSharingRecords(ValidationResultArg sourceInfo, Client client) throws IOException {
         if (sourceInfo.inheritFrom() != null) {
             for (SourceDoc doc : sourceInfo.sourceDocs) {
-                String declaredParent = doc.type == null ? null : resourcePluginInfo.getParentType(doc.type);
+                String declaredParent = doc.type == null ? null : registeredParentType(resourcePluginInfo, doc.type);
                 if (declaredParent != null) {
                     // The index listener adds the declared parent back, and the copied sharing would then outlive a revoke
                     return ValidationResult.error(
@@ -490,13 +491,29 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             counters.failed.get()
         );
 
+        // A resource deleted since an earlier run leaves its marked record, which a new resource with its id would take
+        Set<String> sourceIds = sourceInfo.sourceDocs.stream()
+            .map(SourceDoc::resourceId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        List<String> removedRecords = List.of();
+        try {
+            removedRecords = sharingIndexHandler.deleteProvisionalRecordsNotIn(sourceInfo.sourceIndex, sourceIds);
+        } catch (Exception e) {
+            // The records stay marked, so the next run deletes them; the records this call wrote are reported as usual
+            LOGGER.warn("Failed to delete the provisional records of resources gone from {}", sourceInfo.sourceIndex, e);
+        }
+
         return ValidationResult.success(
             new MigrationStats(
                 summary,
                 counters.resourcesWithDefaultOwner,
                 counters.resourcesWithParentOwner,
                 counters.existingWithoutGeneralAccess,
-                counters.skippedNoType
+                counters.skippedNoType,
+                counters.refreshedRecords,
+                removedRecords,
+                counters.unprotectedTypes
             )
         );
     }
@@ -533,7 +550,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     ) {
         for (String type : docs.stream().map(doc -> doc.type).collect(Collectors.toCollection(LinkedHashSet::new))) {
             String parentType = parentTypeOf.apply(type);
-            String parentIndex = resourcePluginInfo.indexByType(parentType);
+            String parentIndex = registeredIndex(resourcePluginInfo, parentType);
             if (parentIndex == null) {
                 throw new IllegalStateException("Parent type [" + parentType + "] of resource type [" + type + "] has no registered index");
             }
@@ -608,7 +625,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         Map<String, Map<String, ResourceSharing>> parentRecords = new HashMap<>();
         Set<String> withoutRecord = new HashSet<>();
         for (Map.Entry<String, Set<String>> entry : parentIdsByType.entrySet()) {
-            String parentIndex = resourcePluginInfo.indexByType(entry.getKey());
+            String parentIndex = registeredIndex(resourcePluginInfo, entry.getKey());
             Map<String, ResourceSharing> records = new HashMap<>();
             List<String> ids = new ArrayList<>(entry.getValue());
             for (int from = 0; from < ids.size(); from += PARENT_FETCH_BATCH_SIZE) {
@@ -687,7 +704,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 continue;
             }
 
-            ResourceProvider provider = resourcePluginInfo.getResourceProvider(type);
+            ResourceProvider provider = resourcePluginInfo.getRegisteredProvider(type);
 
             try {
                 // 3) build CreatedBy, from the document, else from the parent's record, else the default owner
@@ -751,6 +768,27 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 // 5) index the new record
                 final Set<String> docWorkspaces = doc.workspaces;
                 final long docSeqNo = doc.version.seqNo();
+                // Build the ResourceSharing record, including parent hierarchy if the provider declares one
+                ResourceSharing.Builder sharingBuilder = ResourceSharing.builder()
+                    .resourceId(resourceId)
+                    .createdBy(createdBy)
+                    .tenant(tenant)
+                    .shareWith(shareWith)
+                    .resourceType(provider.resourceType());
+                if (sourceInfo.inheritFrom() == null && doc.parentId != null && provider.parentType() != null) {
+                    sharingBuilder.parentId(doc.parentId).parentType(provider.parentType());
+                }
+                // Carry the source doc's workspaces onto the record (used by the write-path fan-out).
+                if (doc.workspaces != null && !doc.workspaces.isEmpty()) {
+                    sharingBuilder.workspaces(doc.workspaces);
+                }
+                ResourceSharing sharingInfo = sharingBuilder.build();
+                // Nothing keeps the record of a type that is not protected current, so migrate marks it and the next run
+                // replaces it from the document
+                final boolean provisional = !resourcePluginInfo.isProtectedType(provider.resourceType());
+                if (provisional) {
+                    counters.unprotectedTypes.add(provider.resourceType());
+                }
                 ActionListener<Boolean> existingRecordReconciled = ActionListener.wrap(changed -> {
                     if (Boolean.TRUE.equals(changed)) {
                         counters.backfilledExisting.getAndIncrement();
@@ -777,35 +815,27 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                         }
                         migrationStatsLatch.countDown();
                     } else {
-                        // Record already exists: reconcile its workspaces, then its parent, to match the source doc. They
-                        // run one after the other so that they do not conflict on the record. The source doc's seq_no
-                        // guards the workspaces, and the parent is read again from the document, so a concurrent live
-                        // update is never overwritten by this migration.
-                        // A record that exists keeps its sharing; a requested general_access is not applied to it
-                        if (generalAccess != null) {
-                            counters.existingWithoutGeneralAccess.add(resourceId);
-                        }
-                        sharingIndexHandler.reconcileWorkspaces(
+                        // A record that an earlier run marked is replaced from the document. Any other existing record:
+                        // reconcile its workspaces, then its parent, to match the source doc. They run one after the
+                        // other so that they do not conflict on the record. The source doc's seq_no guards the
+                        // workspaces, and the parent is read again from the document, so a concurrent live update is
+                        // never overwritten by this migration.
+                        sharingIndexHandler.replaceProvisionalRecord(
                             sourceInfo.sourceIndex,
-                            resourceId,
-                            docWorkspaces,
-                            docSeqNo,
-                            ActionListener.wrap(workspacesChanged -> {
-                                if (provider.parentType() == null) {
-                                    existingRecordReconciled.onResponse(workspacesChanged);
+                            sharingInfo,
+                            doc.version,
+                            provisional,
+                            ActionListener.wrap(replaced -> {
+                                if (replaced) {
+                                    counters.refreshedRecords.add(resourceId);
+                                    migrationStatsLatch.countDown();
                                     return;
                                 }
-                                sharingIndexHandler.reconcileParent(
-                                    sourceInfo.sourceIndex,
-                                    resourceId,
-                                    provider.parentIdField(),
-                                    provider.parentType(),
-                                    doc.parentId,
-                                    ActionListener.wrap(
-                                        parentChanged -> existingRecordReconciled.onResponse(workspacesChanged || parentChanged),
-                                        existingRecordReconciled::onFailure
-                                    )
-                                );
+                                // A record that exists keeps its sharing; a requested general_access is not applied to it
+                                if (generalAccess != null) {
+                                    counters.existingWithoutGeneralAccess.add(resourceId);
+                                }
+                                reconcileExistingRecord(sourceInfo, doc, provider, docWorkspaces, docSeqNo, existingRecordReconciled);
                             }, existingRecordReconciled::onFailure)
                         );
                     }
@@ -814,24 +844,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                     counters.failed.getAndIncrement();
                     migrationStatsLatch.countDown();
                 });
-                // Build the ResourceSharing record, including parent hierarchy if the provider declares one
-                ResourceSharing.Builder sharingBuilder = ResourceSharing.builder()
-                    .resourceId(resourceId)
-                    .createdBy(createdBy)
-                    .tenant(tenant)
-                    .shareWith(shareWith)
-                    .resourceType(provider.resourceType());
-                if (sourceInfo.inheritFrom() == null && doc.parentId != null && provider.parentType() != null) {
-                    sharingBuilder.parentId(doc.parentId).parentType(provider.parentType());
-                }
-                // Carry the source doc's workspaces onto the record (used by the write-path fan-out).
-                if (doc.workspaces != null && !doc.workspaces.isEmpty()) {
-                    sharingBuilder.workspaces(doc.workspaces);
-                }
-                ResourceSharing sharingInfo = sharingBuilder.build();
 
                 // The scroll read this version before the record is written, so the field write can start from it
-                sharingIndexHandler.indexResourceSharing(sourceInfo.sourceIndex, sharingInfo, doc.version, listener);
+                sharingIndexHandler.indexResourceSharing(sourceInfo.sourceIndex, sharingInfo, doc.version, provisional, listener);
             } catch (Exception e) {
                 LOGGER.warn("Failed indexing sharing info for [{}]: {}", resourceId, e.getMessage());
                 counters.failed.getAndIncrement();
@@ -846,6 +861,41 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             Thread.currentThread().interrupt();
             throw new IOException("Interrupted while waiting for migration to finish", ie);
         }
+    }
+
+    /** Reconciles the workspaces, then the parent, of a record that exists and carries no provisional mark. */
+    private void reconcileExistingRecord(
+        ValidationResultArg sourceInfo,
+        SourceDoc doc,
+        ResourceProvider provider,
+        Set<String> docWorkspaces,
+        long docSeqNo,
+        ActionListener<Boolean> existingRecordReconciled
+    ) {
+        String resourceId = doc.resourceId;
+        sharingIndexHandler.reconcileWorkspaces(
+            sourceInfo.sourceIndex,
+            resourceId,
+            docWorkspaces,
+            docSeqNo,
+            ActionListener.wrap(workspacesChanged -> {
+                if (provider.parentType() == null) {
+                    existingRecordReconciled.onResponse(workspacesChanged);
+                    return;
+                }
+                sharingIndexHandler.reconcileParent(
+                    sourceInfo.sourceIndex,
+                    resourceId,
+                    provider.parentIdField(),
+                    provider.parentType(),
+                    doc.parentId,
+                    ActionListener.wrap(
+                        parentChanged -> existingRecordReconciled.onResponse(workspacesChanged || parentChanged),
+                        existingRecordReconciled::onFailure
+                    )
+                );
+            }, existingRecordReconciled::onFailure)
+        );
     }
 
     @Override
@@ -889,7 +939,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                                 }
                             }
                         );
-                        Set<String> allowedIndices = resourcePluginInfo.getResourceIndicesForProtectedTypes();
+                        Set<String> allowedIndices = resourcePluginInfo.getResourceIndices();
                         RequestContentValidator.FieldValidator sourceIndexValidator = (fieldName, value) -> {
                             if (value instanceof String strValue) {
                                 RequestContentValidator.validateFieldValueInSet(
@@ -957,9 +1007,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             String type = entry.getKey();
             String accessLevel = entry.getValue();
 
-            // A registered but unprotected type gets no records
-            if (!resourcePluginInfo.isProtectedType(type) || resourcePluginInfo.getResourceProvider(type) == null) {
-                String message = String.format("resource_type be one of: %s", resourcePluginInfo.currentProtectedTypes());
+            // A registered type can be migrated before it is protected, so its resources have records when protection starts
+            if (resourcePluginInfo.getRegisteredProvider(type) == null) {
+                String message = String.format("resource_type be one of: %s", resourcePluginInfo.registeredTypes());
                 return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(message));
             }
 
@@ -989,12 +1039,27 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     }
 
     /**
+     * The parent type that a registered {@code type} declares, protected or not, or {@code null}. Package-private for
+     * testability.
+     */
+    static String registeredParentType(ResourcePluginInfo resourcePluginInfo, String type) {
+        ResourceProvider provider = resourcePluginInfo.getRegisteredProvider(type);
+        return provider == null ? null : provider.parentType();
+    }
+
+    /** The index of a registered {@code type}, protected or not, or {@code null} when the type is not registered. */
+    private static String registeredIndex(ResourcePluginInfo resourcePluginInfo, String type) {
+        ResourceProvider provider = resourcePluginInfo.getRegisteredProvider(type);
+        return provider == null ? null : provider.resourceIndexName();
+    }
+
+    /**
      * The first of {@code types} that is not stored in {@code sourceIndex}, or {@code null}. Package-private for
      * testability.
      */
     static String typeOutsideIndex(Set<String> types, ResourcePluginInfo resourcePluginInfo, String sourceIndex) {
         for (String type : types) {
-            if (!sourceIndex.equals(resourcePluginInfo.indexByType(type))) {
+            if (!sourceIndex.equals(registeredIndex(resourcePluginInfo, type))) {
                 return type;
             }
         }
@@ -1080,12 +1145,12 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
     }
 
     /**
-     * The provider of the type to migrate a document as, or {@code null} to skip it. Every type on a protected index is
-     * protected, so every type the resolver recognises is migrated; {@code default_access_level} only overrides the
+     * The provider of the type to migrate a document as, or {@code null} to skip it. The types on one index are protected
+     * together, so every type the resolver recognises is migrated; {@code default_access_level} only overrides the
      * access level a type is migrated with. Package-private for testability.
      */
     static ResourceProvider classifyDocType(JsonNode rec, ResourcePluginInfo resourcePluginInfo, String sourceIndex) {
-        return resourcePluginInfo.resolveResourceProvider(sourceIndex, field -> rec.at(jsonPointer(field)).asText(null));
+        return resourcePluginInfo.resolveRegisteredProvider(sourceIndex, field -> rec.at(jsonPointer(field)).asText(null));
     }
 
     record SourceDoc(String resourceId, String username, List<String> backendRoles, String type, String parentId, Set<String> workspaces,
@@ -1097,7 +1162,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         String> typeToGeneralAccessLevel, InheritFrom inheritFrom, List<SourceDoc> sourceDocs) {
         /** The type of the record that a document of {@code type} takes its owner from, or {@code null}. */
         String parentTypeOf(String type, ResourcePluginInfo resourcePluginInfo) {
-            return inheritFrom != null ? inheritFrom.resourceType() : resourcePluginInfo.getParentType(type);
+            return inheritFrom != null ? inheritFrom.resourceType() : registeredParentType(resourcePluginInfo, type);
         }
     }
 
@@ -1121,7 +1186,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                 throw new IllegalArgumentException("inherit_from needs resource_type and id_path");
             }
             // Not only protected types: a source type is migrated before protection starts, so its resources have records first
-            if (resourcePluginInfo.indexByType(resourceType) == null) {
+            if (registeredIndex(resourcePluginInfo, resourceType) == null) {
                 throw new IllegalArgumentException("inherit_from: resource type [" + resourceType + "] is not registered");
             }
             node.properties().forEach(field -> {
@@ -1204,11 +1269,23 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
         final Set<String> skippedNoType = ConcurrentHashMap.newKeySet();
         final Set<String> resourcesWithDefaultOwner = ConcurrentHashMap.newKeySet();
         final Set<String> resourcesWithParentOwner = ConcurrentHashMap.newKeySet();
+        final Set<String> refreshedRecords = ConcurrentHashMap.newKeySet();
+        final Set<String> unprotectedTypes = ConcurrentHashMap.newKeySet();
         final Set<String> existingWithoutGeneralAccess = ConcurrentHashMap.newKeySet();
     }
 
+    /**
+     * The result of a migrate call.
+     *
+     * @param existingWithoutGeneralAccess resources whose record existed, so a requested general_access was not applied
+     * @param refreshedRecords             marked records replaced from their document
+     * @param removedRecords               marked records deleted because their resource is gone
+     * @param unprotectedTypes             types migrated while not protected; nothing keeps their records current until
+     *                                     they are protected and migrate runs again
+     */
     record MigrationStats(String summary, Set<String> resourcesWithDefaultOwner, Set<String> resourcesWithParentOwner, Set<
-        String> existingWithoutGeneralAccess, Set<String> skippedResourcesWitNoType) implements ToXContentObject {
+        String> existingWithoutGeneralAccess, Set<String> skippedResourcesWitNoType, Set<String> refreshedRecords, List<
+            String> removedRecords, Set<String> unprotectedTypes) implements ToXContentObject {
 
         @Override
         public XContentBuilder toXContent(XContentBuilder builder, Params params) throws IOException {
@@ -1218,6 +1295,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             builder.field("resourcesWithParentOwner", resourcesWithParentOwner.toArray(new String[0]));
             builder.field("existingWithoutGeneralAccess", existingWithoutGeneralAccess.toArray(new String[0]));
             builder.array("skippedResources", skippedResourcesWitNoType.toArray(new String[0]));
+            builder.array("refreshedRecords", refreshedRecords.toArray(new String[0]));
+            builder.array("removedRecords", removedRecords.toArray(new String[0]));
+            builder.array("unprotectedTypes", unprotectedTypes.toArray(new String[0]));
             builder.endObject();
             return builder;
         }

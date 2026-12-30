@@ -621,6 +621,20 @@ The **Migration API** is a one-time utility for cluster admins to migrate legacy
 ### **Description:**
 Read documents from a plugin’s index and migrate ownership and backend role-based access into the centralized sharing model.
 
+A type can be migrated before it is in `protected_types`. A protected type requires every resource to have a sharing record. So when a type with resources and no records becomes protected, each resource returns 403 until it is migrated. To avoid that:
+
+1. Migrate the type while it is not protected.
+2. Add it to `protected_types`.
+3. Run the same migrate call again.
+
+While a type is not protected, nothing keeps its records current. So the records that migrate writes for such a type carry a mark, and the response lists the type in `unprotectedTypes`. The call after protection handles the marked records:
+
+- It replaces each marked record from its document, so a change of owner or backend roles since the first call is in the record. The response lists these records in `refreshedRecords`.
+- It deletes each marked record whose resource is gone, so a new resource with the same id does not take the old record. The response lists these records in `removedRecords`.
+- It creates records for the resources written between the two calls.
+
+A share, revoke or patch through the sharing API rewrites a record without its mark, so the next migrate call keeps that record as it is, with the grants of the first call. Until step 3 runs, a marked record does not show changes made to the resource after the first call. A record whose document changes while step 3 runs keeps its mark, and the next migrate call replaces it.
+
 **Request Body**
 
 | Parameter              | Type   | Required | Description                                                                                                                                         |
@@ -632,7 +646,7 @@ Read documents from a plugin’s index and migrate ownership and backend role-ba
 | `default_access_level` | object | yes      | Default access level to assign migrated backend_roles. Must be one from the available action-groups for this type. See `resource-access-levels.yml`. |
 | `inherit_from`         | object | no       | `resource_type`, `id_path` and an optional `access_levels` map. Each document takes its owner, tenant and sharing from the record of the `resource_type` resource whose id is at `id_path`. See below. |
 | `query`                | object | no       | Query DSL object. Only the documents in `source_index` that match it are migrated. Without it, every document is read. It can use `bool`, `constant_score`, `term`, `terms` without a lookup, `exists`, `ids` and `match_all`. |
-| `general_access`       | object | no       | Access level per resource type. Every record that the call creates for the type gets this `general_access`, so every authenticated user has that access. The type must be stored in `source_index`. Existing records do not change: the response lists them in `existingWithoutGeneralAccess`. |
+| `general_access`       | object | no       | Access level per resource type. Every record that the call creates for the type gets this `general_access`, so every authenticated user has that access. The type must be stored in `source_index`. A marked record that the call replaces also gets it. Other existing records do not change: the response lists them in `existingWithoutGeneralAccess`. |
 
 Use `query` when an index holds documents that are not resources, or to migrate an index in parts. For example, `{"bool": {"must_not": {"exists": {"field": "chunk_number"}}}}` leaves out the chunk documents of a model index. A document that the query leaves out is not read, so it is not listed in `skippedResources`.
 
@@ -678,7 +692,10 @@ When a document has no value at its owner path and its provider declares `parent
   "resourcesWithDefaultOwner": ["doc-17"],
   "resourcesWithParentOwner": ["doc-31"],
   "existingWithoutGeneralAccess": [],
-  "skippedResources": ["doc-22"]
+  "skippedResources": ["doc-22"],
+  "refreshedRecords": [],
+  "removedRecords": [],
+  "unprotectedTypes": []
 }
 ```
 

@@ -234,7 +234,7 @@ public class MigrateResourceSharingInfoApiActionTests {
             ".groups",
             MigrateResourceSharingInfoApiAction.unmigratedParentIndex(
                 docs,
-                resourcePluginInfo::getParentType,
+                type -> MigrateResourceSharingInfoApiAction.registeredParentType(resourcePluginInfo, type),
                 resourcePluginInfo,
                 ".models",
                 index -> false
@@ -243,7 +243,7 @@ public class MigrateResourceSharingInfoApiActionTests {
         assertNull(
             MigrateResourceSharingInfoApiAction.unmigratedParentIndex(
                 docs,
-                resourcePluginInfo::getParentType,
+                type -> MigrateResourceSharingInfoApiAction.registeredParentType(resourcePluginInfo, type),
                 resourcePluginInfo,
                 ".models",
                 index -> true
@@ -253,7 +253,7 @@ public class MigrateResourceSharingInfoApiActionTests {
         assertNull(
             MigrateResourceSharingInfoApiAction.unmigratedParentIndex(
                 docs,
-                resourcePluginInfo::getParentType,
+                type -> MigrateResourceSharingInfoApiAction.registeredParentType(resourcePluginInfo, type),
                 resourcePluginInfo,
                 ".groups",
                 index -> false
@@ -268,7 +268,7 @@ public class MigrateResourceSharingInfoApiActionTests {
             IllegalStateException.class,
             () -> MigrateResourceSharingInfoApiAction.unmigratedParentIndex(
                 List.of(doc("m1", "model", "g1")),
-                resourcePluginInfo::getParentType,
+                type -> MigrateResourceSharingInfoApiAction.registeredParentType(resourcePluginInfo, type),
                 resourcePluginInfo,
                 ".models",
                 index -> true
