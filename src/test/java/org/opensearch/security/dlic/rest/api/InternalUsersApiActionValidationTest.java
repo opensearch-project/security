@@ -127,35 +127,6 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
         assertThat(attributes.get(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE).asText(), not("2026-02-01T00:00:00Z"));
     }
 
-    @Test
-    public void serviceAccountKeepsStoredPasswordChangedAt() {
-        // a service account gets a new random password on every write, so its hash always differs
-        final var existing = new InternalUserV7();
-        existing.setHash(passwordHasher.hash("aaaaaa".toCharArray()));
-        existing.putAttribute(InternalUserV7.CREATED_AT_ATTRIBUTE, "2026-01-01T00:00:00Z");
-        existing.putAttribute(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, "2026-02-01T00:00:00Z");
-        final var content = objectMapper.createObjectNode().put("hash", passwordHasher.hash("bbbbbb".toCharArray()));
-        content.putObject("attributes").put("service", "true");
-
-        InternalUsersApiAction.stampTimestamps(content, existing, "1797390028");
-
-        final var attributes = content.get("attributes");
-        assertThat(attributes.get(InternalUserV7.CREATED_AT_ATTRIBUTE).asText(), is("2026-01-01T00:00:00Z"));
-        assertThat(attributes.get(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE).asText(), is("2026-02-01T00:00:00Z"));
-    }
-
-    @Test
-    public void newServiceAccountGetsBothSystemAttributes() {
-        final var content = objectMapper.createObjectNode().put("hash", passwordHasher.hash("bbbbbb".toCharArray()));
-        content.putObject("attributes").put("service", "true");
-
-        InternalUsersApiAction.stampTimestamps(content, null, "1797390028");
-
-        final var attributes = content.get("attributes");
-        assertThat(attributes.get(InternalUserV7.CREATED_AT_ATTRIBUTE).asText(), is("1797390028"));
-        assertThat(attributes.get(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE).asText(), is("1797390028"));
-    }
-
     // A user from internal_users.yml, bootstrapped or uploaded with securityadmin, was never stamped.
     private InternalUserV7 userFromTheYamlFile() {
         final var user = new InternalUserV7();
@@ -189,12 +160,13 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
     }
 
     @Test
-    public void attributeNamedServiceThatIsNotTrueIsNotAServiceAccount() {
+    public void attributeNamedServiceHasNoSpecialMeaning() {
         final var existing = new InternalUserV7();
         existing.setHash(passwordHasher.hash("aaaaaa".toCharArray()));
         existing.putAttribute(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, "2026-02-01T00:00:00Z");
         final var content = objectMapper.createObjectNode().put("hash", passwordHasher.hash("bbbbbb".toCharArray()));
-        content.putObject("attributes").put("service", "false");
+        // service accounts were removed, the attribute is an ordinary one and a password change is recorded
+        content.putObject("attributes").put("service", "true");
 
         InternalUsersApiAction.stampTimestamps(content, existing, "1797390028");
 

@@ -35,11 +35,9 @@ import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.impl.CType;
-import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.support.SecurityJsonNode;
 import org.opensearch.security.support.SecuritySettings;
-import org.opensearch.security.user.UserFilterType;
 import org.opensearch.security.user.UserService;
 import org.opensearch.security.user.UserServiceException;
 import org.opensearch.threadpool.ThreadPool;
@@ -55,12 +53,6 @@ import static org.opensearch.security.dlic.rest.support.Utils.addRoutesPrefix;
 public class InternalUsersApiAction extends AbstractApiAction {
 
     private final PasswordHasher passwordHasher;
-
-    @Override
-    protected void consumeParameters(final RestRequest request) {
-        super.consumeParameters(request);
-        request.param("filterBy");
-    }
 
     public static final List<String> RESTRICTED_FROM_USERNAME = ImmutableList.of(
         ":" // Not allowed in basic auth, see https://stackoverflow.com/a/33391003/533057
@@ -137,14 +129,7 @@ public class InternalUsersApiAction extends AbstractApiAction {
     }
 
     private void internalUsersApiRequestHandlers(RequestHandler.RequestHandlersBuilder requestHandlersBuilder) {
-        requestHandlersBuilder.onGetRequest(
-            request -> ValidationResult.success(request).map(this::processGetRequest).map(securityConfiguration -> {
-                final var configuration = securityConfiguration.configuration();
-                filterUsers(configuration, filterParam(request));
-                return ValidationResult.success(securityConfiguration);
-            })
-        )
-            .onChangeRequest(Method.PATCH, this::processPatchRequest)
+        requestHandlersBuilder.onChangeRequest(Method.PATCH, this::processPatchRequest)
             .onChangeRequest(
                 Method.PUT,
                 request -> endpointValidator.withRequiredEntityName(nameParam(request))
@@ -154,28 +139,7 @@ public class InternalUsersApiAction extends AbstractApiAction {
                     .map(securityConfiguration -> createOrUpdateAccount(request, securityConfiguration))
                     .map(this::validateAndUpdatePassword)
                     .map(this::addEntityToConfig)
-            )
-            .withPaginatedGetRequest(this::routeGetRequest);
-
-    }
-
-    @Override
-    protected void postLoadForPagination(final RestRequest request, final SecurityDynamicConfiguration<?> configuration) {
-        userService.includeAccountsIfType(configuration, filterParam(request));
-    }
-
-    protected final ValidationResult<SecurityConfiguration> filterUsers(SecurityDynamicConfiguration<?> users, UserFilterType userType) {
-        userService.includeAccountsIfType(users, userType);
-        return ValidationResult.success(SecurityConfiguration.of(users.getCType().toString(), users));
-
-    }
-
-    protected final UserFilterType filterParam(final RestRequest request) {
-        final String filter = request.param("filterBy");
-        if (Strings.isNullOrEmpty(filter)) {
-            return UserFilterType.ANY;
-        }
-        return UserFilterType.fromString(filter);
+            );
     }
 
     ValidationResult<SecurityConfiguration> validateSecurityRoles(final SecurityConfiguration securityConfiguration) throws IOException {
@@ -248,10 +212,6 @@ public class InternalUsersApiAction extends AbstractApiAction {
      * system attributes are discarded. The creation time is kept from the existing user and the password change time is only
      * refreshed when the hash differs from the existing one. Users created before these attributes existed keep them unset until
      * their password changes. Expects the final hash to be present in the content.
-     *
-     * <p>A service account gets a new random password on every write and nobody ever sees it, so its hash always differs. For
-     * these accounts the password change time is set when the account is created and kept after that, it is not a record of
-     * the last update.
      */
     static void stampTimestamps(final ObjectNode content, final InternalUserV7 existing, final String now) {
         final ObjectNode attributes = content.get("attributes") instanceof ObjectNode node ? node : content.putObject("attributes");
@@ -273,15 +233,11 @@ public class InternalUsersApiAction extends AbstractApiAction {
         }
         final var newHash = content.has("hash") ? content.get("hash").asText() : null;
         final var passwordChangedAt = existing.systemAttribute(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE);
-        if (!isServiceAccount(attributes) && !Objects.equals(newHash, existing.getHash())) {
+        if (!Objects.equals(newHash, existing.getHash())) {
             attributes.put(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, now);
         } else if (passwordChangedAt != null) {
             attributes.put(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, passwordChangedAt);
         }
-    }
-
-    private static boolean isServiceAccount(final ObjectNode attributes) {
-        return attributes.has("service") && "true".equalsIgnoreCase(attributes.get("service").asText());
     }
 
     ValidationResult<SecurityConfiguration> validateAndUpdatePassword(final SecurityConfiguration securityConfiguration) {

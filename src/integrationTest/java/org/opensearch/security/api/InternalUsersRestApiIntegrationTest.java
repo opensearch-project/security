@@ -22,7 +22,6 @@ import java.util.Random;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-import com.google.common.collect.ImmutableMap;
 import org.apache.http.HttpStatus;
 import org.junit.Assert;
 import org.junit.ClassRule;
@@ -59,7 +58,15 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
 
     final static String REST_API_ADMIN_INTERNAL_USERS_ONLY = "rest_api_admin_iternal_users_only";
 
-    private final static String SERVICE_ACCOUNT_USER = "service_account_user";
+    private final static String SERVICE_ATTRIBUTE_USER = "service_attribute_user";
+
+    private final static ToXContentObject SERVICE_ATTRIBUTES = (builder, params) -> builder.startObject()
+        .field("service", "true")
+        .endObject();
+
+    private final static ToXContentObject SERVICE_ATTRIBUTES_ONLY = (builder, params) -> builder.startObject()
+        .field("attributes", SERVICE_ATTRIBUTES)
+        .endObject();
 
     private final static String HIDDEN_ROLE = "hidden-role";
 
@@ -71,7 +78,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
 
     @ClassRule
     public static LocalCluster localCluster = clusterBuilder().users(
-        new TestSecurityConfig.User(SERVICE_ACCOUNT_USER).attr("service", "true").attr("enabled", "true"),
+        new TestSecurityConfig.User(SERVICE_ATTRIBUTE_USER).attr("service", "true").attr("enabled", "true"),
         new TestSecurityConfig.User(REST_API_ADMIN_INTERNAL_USERS_ONLY).referencedRoles(
             new TestSecurityConfig.Role(REST_API_ADMIN_INTERNAL_USERS_ONLY)
         ).roles(new TestSecurityConfig.Role("rest_admin_role").clusterPermissions(restAdminPermission(Endpoint.INTERNALUSERS))),
@@ -190,40 +197,6 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                 builder.field("opendistro_security_roles");
                 securityRoles.toXContent(builder, params);
             }
-            return builder.endObject();
-        };
-    }
-
-    static ToXContentObject defaultServiceUser() {
-        return serviceUser(null, null, null); // default user is disabled
-    }
-
-    static ToXContentObject serviceUserWithPassword(final Boolean enabled, final String password) {
-        return serviceUser(enabled, password, null);
-    }
-
-    static ToXContentObject serviceUserWithHash(final Boolean enabled, final String hash) {
-        return serviceUser(enabled, null, hash);
-    }
-
-    static ToXContentObject serviceUser(final Boolean enabled) {
-        return serviceUser(enabled, null, null);
-    }
-
-    static ToXContentObject serviceUser(final Boolean enabled, final String password, final String hash) {
-        return (builder, params) -> {
-            builder.startObject();
-            if (password != null) {
-                builder.field("password", password);
-            }
-            if (hash != null) {
-                builder.field("hash", hash);
-            }
-            final var attributes = ImmutableMap.builder().put("service", "true");
-            if (enabled != null) {
-                attributes.put("enabled", enabled);
-            }
-            builder.field("attributes", attributes.build());
             return builder.endObject();
         };
     }
@@ -486,93 +459,41 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         return copy;
     }
 
-    String filterBy(final String value) {
-        return apiPath() + "?filterBy=" + value;
-    }
-
     @Test
-    public void filters() throws Exception {
+    public void getListsUserWithServiceAttribute() throws Exception {
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            assertFilterByUsers(ok(() -> client.get(apiPath())), true, true);
-            assertFilterByUsers(ok(() -> client.get(filterBy("any"))), true, true);
-            assertFilterByUsers(ok(() -> client.get(filterBy("internal"))), false, true);
-            assertFilterByUsers(ok(() -> client.get(filterBy("service"))), true, false);
-            assertFilterByUsers(ok(() -> client.get(filterBy("something"))), true, true);
-        }
-    }
-
-    void assertFilterByUsers(final HttpResponse response, final boolean hasServiceUser, final boolean hasInternalUser) {
-        assertThat(response.getBody(), response.bodyAsJsonNode().has(SERVICE_ACCOUNT_USER), is(hasServiceUser));
-        assertThat(response.getBody(), response.bodyAsJsonNode().has(NEW_USER.getName()), is(hasInternalUser));
-    }
-
-    @Test
-    public void paginatedFilterByServiceReturnsOnlyServiceUsers() throws Exception {
-        final String SIZE = PaginationRequestParser.PARAM_SIZE;
-        final String FILTER_BY = "filterBy";
-        final String NEXT = PaginationRequestParser.RESPONSE_NEXT_TOKEN_KEY;
-        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            // Collect all names from a full paginated traversal with filterBy=service
-            final var allSeen = new ArrayList<String>();
-            String nextToken = null;
-            do {
-                final String path = (nextToken == null)
-                    ? apiPath() + "?" + SIZE + "=100&" + FILTER_BY + "=service"
-                    : apiPath()
-                        + "?"
-                        + SIZE
-                        + "=100&"
-                        + FILTER_BY
-                        + "=service&"
-                        + PaginationRequestParser.PARAM_NEXT_TOKEN
-                        + "="
-                        + nextToken;
-                final var body = ok(() -> client.get(path)).bodyAsJsonNode();
-                assertThat("paginated response must have internalusers key", body.has("internalusers"), is(true));
-                body.get("internalusers").propertyNames().forEach(allSeen::add);
-                nextToken = body.get(NEXT).isNull() ? null : body.get(NEXT).asText();
-            } while (nextToken != null);
-
-            assertThat("service user must appear in filterBy=service paginated result", allSeen.contains(SERVICE_ACCOUNT_USER), is(true));
-            assertThat(
-                "internal user must NOT appear in filterBy=service paginated result",
-                allSeen.contains(NEW_USER.getName()),
-                is(false)
-            );
+            final var body = ok(() -> client.get(apiPath())).bodyAsJsonNode();
+            assertThat(body.toPrettyString(), body.has(SERVICE_ATTRIBUTE_USER), is(true));
+            assertThat(body.toPrettyString(), body.has(NEW_USER.getName()), is(true));
         }
     }
 
     @Test
-    public void paginatedFilterByInternalReturnsOnlyInternalUsers() throws Exception {
-        final String SIZE = PaginationRequestParser.PARAM_SIZE;
-        final String FILTER_BY = "filterBy";
-        final String NEXT = PaginationRequestParser.RESPONSE_NEXT_TOKEN_KEY;
+    public void paginatedGetListsUserWithServiceAttributeWithEmptyHashes() throws Exception {
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            final var allSeen = new ArrayList<String>();
-            String nextToken = null;
-            do {
-                final String path = (nextToken == null)
-                    ? apiPath() + "?" + SIZE + "=100&" + FILTER_BY + "=internal"
-                    : apiPath()
-                        + "?"
-                        + SIZE
-                        + "=100&"
-                        + FILTER_BY
-                        + "=internal&"
-                        + PaginationRequestParser.PARAM_NEXT_TOKEN
-                        + "="
-                        + nextToken;
-                final var body = ok(() -> client.get(path)).bodyAsJsonNode();
-                body.get("internalusers").propertyNames().forEach(allSeen::add);
-                nextToken = body.get(NEXT).isNull() ? null : body.get(NEXT).asText();
-            } while (nextToken != null);
+            final var body = ok(() -> client.get(apiPath() + "?" + PaginationRequestParser.PARAM_SIZE + "=1000")).bodyAsJsonNode();
+            final var users = body.get("internalusers");
+            assertThat(body.toPrettyString(), users.has(SERVICE_ATTRIBUTE_USER), is(true));
+            assertThat(body.toPrettyString(), users.has(NEW_USER.getName()), is(true));
+            for (final var entry : users.properties()) {
+                assertThat(entry.getKey(), entry.getValue().path("hash").asString(""), is(""));
+            }
+        }
+    }
 
-            assertThat("internal user must appear in filterBy=internal paginated result", allSeen.contains(NEW_USER.getName()), is(true));
-            assertThat(
-                "service user must NOT appear in filterBy=internal paginated result",
-                allSeen.contains(SERVICE_ACCOUNT_USER),
-                is(false)
-            );
+    @Test
+    public void getRejectsFilterByParameter() throws Exception {
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            for (final String value : List.of("any", "internal", "service")) {
+                assertThat(
+                    client.get(apiPath() + "?filterBy=" + value),
+                    isBadRequest("/error/reason", "contains unrecognized parameter: [filterBy]")
+                );
+                assertThat(
+                    client.get(apiPath() + "?" + PaginationRequestParser.PARAM_SIZE + "=100&filterBy=" + value),
+                    isBadRequest("/error/reason", "contains unrecognized parameter: [filterBy]")
+                );
+            }
         }
     }
 
@@ -768,37 +689,6 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
             attributes = client.get(apiPath("audit_user")).bodyAsJsonNode().get("audit_user").get("attributes");
             assertThat(attributes.get(CREATED_AT).asText(), is(createdAt));
             assertThat(attributes.get(PASSWORD_CHANGED_AT).asText(), not(secondPasswordChange));
-        }
-    }
-
-    @Test
-    public void serviceAccountKeepsPasswordChangedAtOnUpdate() throws Exception {
-        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            // every write of a service account generates a new password nobody sees, so it must not move the time stamp
-            assertThat(client.putJson(apiPath("audit_service"), serviceUser(true)), isCreated());
-            var attributes = client.get(apiPath("audit_service")).bodyAsJsonNode().get("audit_service").get("attributes");
-            final var createdAt = attributes.get(CREATED_AT).asText();
-            final var passwordChangedAt = attributes.get(PASSWORD_CHANGED_AT).asText();
-            assertThat(passwordChangedAt, is(createdAt));
-
-            Thread.sleep(1100); // time stamps are whole seconds
-
-            assertThat(
-                client.putJson(
-                    apiPath("audit_service"),
-                    (builder, params) -> builder.startObject()
-                        .field("description", "changed")
-                        .startObject("attributes")
-                        .field("service", "true")
-                        .field("enabled", "true")
-                        .endObject()
-                        .endObject()
-                ),
-                isOk()
-            );
-            attributes = client.get(apiPath("audit_service")).bodyAsJsonNode().get("audit_service").get("attributes");
-            assertThat(attributes.get(CREATED_AT).asText(), is(createdAt));
-            assertThat(attributes.get(PASSWORD_CHANGED_AT).asText(), is(passwordChangedAt));
         }
     }
 
@@ -1029,58 +919,79 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     }
 
     @Test
-    public void serviceUsers() throws Exception {
+    public void putAndPatchStorePasswordOfUserWithServiceAttribute() throws Exception {
+        final var putUserName = randomAsciiAlphanumOfLength(10);
+        final var patchUserName = randomAsciiAlphanumOfLength(10);
+        final var bulkPatchUserName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        final ToXContentObject userWithServiceAttribute = internalUser(password, null, SERVICE_ATTRIBUTES, null);
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            // Add enabled service account then get it
-            // TODO related to issue #4426 add default behave when enabled is true
-            final var happyServiceLiveUserName = randomAsciiAlphanumOfLength(10);
-            assertThat(client.putJson(apiPath(happyServiceLiveUserName), serviceUser(true)), isCreated());
-            final var serviceLiveResponse = client.get(apiPath(happyServiceLiveUserName));
-            assertThat(serviceLiveResponse, isOk());
+            assertThat(client.putJson(apiPath(putUserName), userWithServiceAttribute), isCreated());
             assertThat(
-                serviceLiveResponse.getBody(),
-                serviceLiveResponse.getBooleanFromJsonBody("/" + happyServiceLiveUserName + "/attributes/service")
+                client.putJson(apiPath(patchUserName), internalUserWithPassword(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))),
+                isCreated()
             );
             assertThat(
-                serviceLiveResponse.getBody(),
-                serviceLiveResponse.getBooleanFromJsonBody("/" + happyServiceLiveUserName + "/attributes/enabled")
+                client.patch(apiPath(patchUserName), patch(addOp("attributes", SERVICE_ATTRIBUTES), addOp("password", password))),
+                isOk()
             );
+            assertThat(client.patch(apiPath(), patch(addOp(bulkPatchUserName, userWithServiceAttribute))), isOk());
+            for (final String userName : List.of(putUserName, patchUserName, bulkPatchUserName)) {
+                final var response = client.get(apiPath(userName));
+                assertThat(response, isOk());
+                assertThat(response.getBody(), response.getTextFromJsonBody("/" + userName + "/attributes/service"), is("true"));
+            }
+        }
+        assertCanLogIn(putUserName, password);
+        assertCanLogIn(patchUserName, password);
+        assertCanLogIn(bulkPatchUserName, password);
+    }
 
-            // Add disabled service account
-            final var happyServiceDeadUserName = randomAsciiAlphanumOfLength(10);
-            assertThat(client.putJson(apiPath(happyServiceDeadUserName), serviceUser(false)), isCreated());
-            final var serviceDeadResponse = client.get(apiPath(happyServiceDeadUserName));
-            assertThat(serviceDeadResponse, isOk());
+    @Test
+    public void putNewUserWithServiceAttributeAndNoPasswordIsRejected() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             assertThat(
-                serviceDeadResponse.getBody(),
-                serviceDeadResponse.getBooleanFromJsonBody("/" + happyServiceDeadUserName + "/attributes/service")
+                client.putJson(apiPath(userName), SERVICE_ATTRIBUTES_ONLY),
+                isBadRequest("/message", "Please specify either 'hash' or 'password' when creating a new internal user.")
             );
-            assertThat(
-                serviceDeadResponse.getBody(),
-                not(serviceDeadResponse.getBooleanFromJsonBody("/" + happyServiceDeadUserName + "/attributes/enabled"))
-            );
-            // Add service account with password -- Should Fail
-            assertThat(
-                client.putJson(apiPath(randomAsciiAlphanumOfLength(10)), serviceUserWithPassword(true, randomAsciiAlphanumOfLength(10))),
-                isBadRequest()
-            );
-            // Add service with hash -- should fail
+            assertThat(client.get(apiPath(userName)), isNotFound());
+        }
+    }
+
+    @Test
+    public void putStoresHashOfUserWithServiceAttribute() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             assertThat(
                 client.putJson(
-                    apiPath(randomAsciiAlphanumOfLength(10)),
-                    serviceUserWithHash(true, passwordHasher.hash(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH).toCharArray()))
+                    apiPath(userName),
+                    (builder, params) -> builder.startObject()
+                        .field("hash", passwordHasher.hash(password.toCharArray()))
+                        .field("attributes", SERVICE_ATTRIBUTES)
+                        .endObject()
                 ),
-                isBadRequest()
+                isCreated()
             );
-            // Add Service account with password & Hash -- should fail
-            final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
-            assertThat(
-                client.putJson(
-                    apiPath(randomAsciiAlphanumOfLength(10)),
-                    serviceUser(true, password, passwordHasher.hash(password.toCharArray()))
-                ),
-                isBadRequest()
-            );
+        }
+        assertCanLogIn(userName, password);
+    }
+
+    @Test
+    public void putExistingUserWithServiceAttributeKeepsPassword() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(userName), internalUserWithPassword(password)), isCreated());
+            assertThat(client.putJson(apiPath(userName), SERVICE_ATTRIBUTES_ONLY), isOk());
+        }
+        assertCanLogIn(userName, password);
+    }
+
+    private void assertCanLogIn(final String userName, final String password) {
+        try (TestRestClient client = localCluster.getRestClient(userName, password)) {
+            assertThat(client.getAuthInfo(), isOk());
         }
     }
 
