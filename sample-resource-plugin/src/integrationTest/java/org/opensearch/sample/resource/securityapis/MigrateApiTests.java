@@ -28,6 +28,7 @@ import org.opensearch.plugins.PluginInfo;
 import org.opensearch.sample.SampleResourcePlugin;
 import org.opensearch.sample.resource.TestUtils;
 import org.opensearch.security.OpenSearchSecurityPlugin;
+import org.opensearch.security.resources.sharing.Recipient;
 import org.opensearch.test.framework.TestSecurityConfig;
 import org.opensearch.test.framework.cluster.ClusterManager;
 import org.opensearch.test.framework.cluster.LocalCluster;
@@ -44,12 +45,15 @@ import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.lessThanOrEqualTo;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.opensearch.sample.resource.TestUtils.LIMITED_ACCESS_USER;
 import static org.opensearch.sample.resource.TestUtils.RESOURCE_SHARING_MIGRATION_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.SAMPLE_RESOURCE_CREATE_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.SAMPLE_RESOURCE_GET_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.SAMPLE_RESOURCE_GROUP_CREATE_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.SAMPLE_RESOURCE_GROUP_GET_ENDPOINT;
+import static org.opensearch.sample.resource.TestUtils.SECURITY_SHARE_ENDPOINT;
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_missingBackendRoles;
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_missingDefaultAccessLevel;
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_missingDefaultOwner;
@@ -59,6 +63,7 @@ import static org.opensearch.sample.resource.TestUtils.migrationPayload_valid;
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_valid_withParent;
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_valid_withSpecifiedAccessLevel;
 import static org.opensearch.sample.resource.TestUtils.migrationPayload_withQuery;
+import static org.opensearch.sample.resource.TestUtils.putSharingInfoPayload;
 import static org.opensearch.sample.utils.Constants.RESOURCE_GROUP_TYPE;
 import static org.opensearch.sample.utils.Constants.RESOURCE_INDEX_NAME;
 import static org.opensearch.sample.utils.Constants.RESOURCE_TYPE;
@@ -878,6 +883,327 @@ public class MigrateApiTests {
     }
 
     @Test
+    public void testMigrateGivesAChildWithNoOwnerItsParentsOwner() {
+        String groupId = createSampleResourceGroup();
+        String resourceId = createSampleResourceWithGroup(groupId, false);
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            // Keep the group's record, created live with MIGRATION_USER as owner, and remove only the child's
+            deleteSharingRecord(client, resourceId);
+
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_valid_withParent(groupId)
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(
+                migrateResponse.bodyAsMap().get("summary"),
+                equalTo("Migration complete. migrated 1; backfilledExisting 0; skippedNoType 0; skippedExisting 1; failed 0")
+            );
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithParentOwner"), equalTo(List.of(resourceId)));
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithDefaultOwner").toString(), not(containsString(resourceId)));
+
+            JsonNode record = sharingRecord(client, resourceId);
+            assertThat(record.at("/created_by/user").asString(), equalTo(MIGRATION_USER.getName()));
+            assertThat(record.get("parent_id").asString(), equalTo(groupId));
+            assertThat("A child takes its parent's sharees through parent_id, not a copy", record.get("share_with"), nullValue());
+        }
+    }
+
+    @Test
+    public void testMigrateGivesAChildItsParentsTenant() {
+        String groupId = createSampleResourceGroup();
+        String resourceId = createSampleResourceWithGroup(groupId, false);
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setRecordOwner(client, groupId, "group_owner", "team_a");
+            deleteSharingRecord(client, resourceId);
+
+            client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid_withParent(groupId))
+                .assertStatusCode(HttpStatus.SC_OK);
+
+            JsonNode record = sharingRecord(client, resourceId);
+            assertThat(record.at("/created_by/user").asString(), equalTo("group_owner"));
+            assertThat(record.get("tenant").asString(), equalTo("team_a"));
+        }
+    }
+
+    @Test
+    public void testMigrateKeepsTheOwnerOfAChildThatHasOne() {
+        String groupId = createSampleResourceGroup();
+        String resourceId = createSampleResourceWithGroup(groupId, true);
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setRecordOwner(client, groupId, "group_owner", "team_a");
+            deleteSharingRecord(client, resourceId);
+
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_valid_withParent(groupId)
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithParentOwner"), equalTo(List.of()));
+
+            JsonNode record = sharingRecord(client, resourceId);
+            assertThat(record.at("/created_by/user").asString(), equalTo(MIGRATION_USER.getName()));
+            assertThat(record.get("tenant"), nullValue());
+        }
+    }
+
+    @Test
+    public void testMigrateDoesNotListAChildWhoseRecordExists() {
+        String groupId = createSampleResourceGroup();
+        createSampleResourceWithGroup(groupId, false);
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_valid_withParent(groupId)
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(
+                migrateResponse.bodyAsMap().get("summary"),
+                equalTo("Migration complete. migrated 0; backfilledExisting 0; skippedNoType 0; skippedExisting 2; failed 0")
+            );
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithParentOwner"), equalTo(List.of()));
+        }
+    }
+
+    @Test
+    public void testMigrateWritesAParentRecordBeforeAChildTakesItsOwner() {
+        String groupId = createSampleResourceGroup();
+        String resourceId = createSampleResourceWithGroup(groupId, false);
+        clearResourceSharingEntries();
+
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_valid_withParent(groupId)
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(
+                migrateResponse.bodyAsMap().get("summary"),
+                equalTo("Migration complete. migrated 2; backfilledExisting 0; skippedNoType 0; skippedExisting 0; failed 0")
+            );
+            // The group has no owner field, so it gets the default owner, and the child takes the group's owner
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithDefaultOwner"), equalTo(List.of(groupId)));
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithParentOwner"), equalTo(List.of(resourceId)));
+        }
+    }
+
+    /** A child takes its parent's owner while neither type is protected. */
+    @Test
+    public void testMigrateGivesAChildItsParentsOwnerBeforeProtection() {
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setProtectedTypes(client, List.of());
+            try {
+                String groupId = createSampleResourceGroup();
+                String resourceId = createSampleResourceWithGroup(groupId, false);
+                // The sharing index can be missing before protection, and a record that the listener wrote is not needed
+                client.delete(RESOURCE_SHARING_INDEX + "/_doc/" + groupId + "?refresh=true");
+                client.delete(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true");
+
+                TestRestClient.HttpResponse migrateResponse = client.postJson(
+                    RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                    migrationPayload_valid_withParent(groupId)
+                );
+                migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+                assertThat(migrateResponse.bodyAsMap().get("resourcesWithParentOwner"), equalTo(List.of(resourceId)));
+                assertThat(
+                    sharingRecord(client, resourceId).at("/created_by/user").asString(),
+                    equalTo(sharingRecord(client, groupId).at("/created_by/user").asString())
+                );
+            } finally {
+                setProtectedTypes(client, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+            }
+        }
+    }
+
+    @Test
+    public void testMigrateGivesTheDefaultOwnerToAChildWhoseParentHasNoRecord() {
+        String resourceId = createSampleResourceWithGroup("nonexistent-group-id", false);
+        clearResourceSharingEntries();
+
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse migrateResponse = client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_valid_withParent("nonexistent-group-id")
+            );
+            migrateResponse.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithDefaultOwner"), equalTo(List.of(resourceId)));
+            assertThat(migrateResponse.bodyAsMap().get("resourcesWithParentOwner"), equalTo(List.of()));
+            assertThat(sharingRecord(client, resourceId).at("/created_by/user").asString(), equalTo("some_user"));
+        }
+    }
+
+    /** inherit_from reads the record of a type that is registered but not protected yet. */
+    @Test
+    public void testMigrateInheritFromAnUnprotectedType() {
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setProtectedTypes(client, List.of());
+            try {
+                String groupId = createSampleResourceGroup();
+                client.postJson(
+                    RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                    migrationPayload_inheritFrom("").replaceFirst(",\\s*\"inherit_from\"[^}]*}", "")
+                ).assertStatusCode(HttpStatus.SC_OK);
+                String groupOwner = sharingRecord(client, groupId).at("/created_by/user").asString();
+                String workspaceId = createWorkspaceInGroup(client, groupId);
+
+                TestRestClient.HttpResponse response = client.postJson(
+                    RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                    migrationPayload_inheritFrom(", \"access_levels\": {\"sample_group_read_only\": \"workspace_read_only\"}")
+                );
+                response.assertStatusCode(HttpStatus.SC_OK);
+                assertThat(sharingRecord(client, workspaceId).at("/created_by/user").asString(), equalTo(groupOwner));
+                assertThat(response.bodyAsMap().get("unprotectedTypes").toString(), containsString(WORKSPACE_TYPE));
+            } finally {
+                setProtectedTypes(client, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+            }
+        }
+    }
+
+    @Test
+    public void testMigrateInheritFromCopiesTheParentsOwnerAndSharing() {
+        String groupId = createSampleResourceGroup();
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            String workspaceId = createWorkspaceInGroup(client, groupId);
+            setRecordOwner(client, groupId, "group_owner", "team_a");
+            setRecordSharing(client, groupId, "{\"sample_group_read_only\":{\"users\":[\"reader\"]}}");
+
+            client.postJson(
+                RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                migrationPayload_inheritFrom(", \"access_levels\": {\"sample_group_read_only\": \"workspace_read_only\"}")
+            ).assertStatusCode(HttpStatus.SC_OK);
+
+            JsonNode record = sharingRecord(client, workspaceId);
+            assertThat(record.at("/created_by/user").asString(), equalTo("group_owner"));
+            assertThat(record.get("tenant").asString(), equalTo("team_a"));
+            assertThat(record.get("share_with").toString(), equalTo("{\"workspace_read_only\":{\"users\":[\"reader\"]}}"));
+            assertThat("inherit_from stores no parent link", record.get("parent_id"), nullValue());
+        }
+    }
+
+    @Test
+    public void testMigrateInheritFromTakesTheRequestedGeneralAccessOverTheParents() {
+        String groupId = createSampleResourceGroup();
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            String workspaceId = createWorkspaceInGroup(client, groupId);
+            setRecordSharing(
+                client,
+                groupId,
+                "{\"sample_group_read_only\":{\"users\":[\"reader\"]},\"general_access\":\"sample_group_read_write\"}"
+            );
+
+            String payload = migrationPayload_inheritFrom(
+                ", \"access_levels\": {\"sample_group_read_only\": \"workspace_read_only\","
+                    + " \"sample_group_read_write\": \"workspace_read_write\"}"
+            ).replace("\"inherit_from\"", "\"general_access\": {\"" + WORKSPACE_TYPE + "\": \"workspace_read_only\"}, \"inherit_from\"");
+            client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, payload).assertStatusCode(HttpStatus.SC_OK);
+
+            JsonNode shareWith = sharingRecord(client, workspaceId).get("share_with");
+            assertThat(shareWith.at("/general_access").asString(), equalTo("workspace_read_only"));
+            assertThat(shareWith.at("/workspace_read_only/users/0").asString(), equalTo("reader"));
+        }
+    }
+
+    @Test
+    public void testMigrateInheritFromFailsAChildWhoseParentLevelHasNoCounterpart() {
+        String groupId = createSampleResourceGroup();
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            String workspaceId = createWorkspaceInGroup(client, groupId);
+            setRecordSharing(client, groupId, "{\"sample_group_read_only\":{\"users\":[\"reader\"]}}");
+
+            TestRestClient.HttpResponse response = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_inheritFrom(""));
+            response.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(response.bodyAsMap().get("summary").toString(), containsString("failed 1"));
+            client.get(RESOURCE_SHARING_INDEX + "/_doc/" + workspaceId).assertStatusCode(HttpStatus.SC_NOT_FOUND);
+        }
+    }
+
+    @Test
+    public void testMigrateInheritFromGivesTheDefaultOwnerWhenTheSourceIsGone() {
+        // An unrelated group makes the sharing index exist before the workspace write, so migrate reads a started shard
+        String unrelatedGroupId = createSampleResourceGroup();
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            Awaitility.await().until(() -> client.get(RESOURCE_SHARING_INDEX + "/_doc/" + unrelatedGroupId).getStatusCode(), equalTo(200));
+            String workspaceId = createWorkspaceInGroup(client, "nonexistent-group-id");
+
+            TestRestClient.HttpResponse response = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_inheritFrom(""));
+            response.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(response.bodyAsMap().get("resourcesWithDefaultOwner").toString(), containsString(workspaceId));
+            assertThat(sharingRecord(client, workspaceId).at("/created_by/user").asString(), equalTo("some_user"));
+            assertThat(sharingRecord(client, workspaceId).get("share_with"), nullValue());
+        }
+    }
+
+    @Test
+    public void testMigrateInheritFromRejectsATypeThatDeclaresAParent() {
+        String groupId = createSampleResourceGroup();
+        createSampleResourceWithGroup(groupId, false);
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse response = client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_inheritFrom(""));
+            response.assertStatusCode(HttpStatus.SC_BAD_REQUEST);
+            assertThat(response.getBody(), containsString("which declares parent"));
+        }
+    }
+
+    /** Writes a workspace that names {@code groupId}, as a plugin whose type declares no parent would, with no record. */
+    private static String createWorkspaceInGroup(TestRestClient client, String groupId) {
+        String workspaceId = "ws-" + java.util.UUID.randomUUID();
+        client.putJson(
+            RESOURCE_INDEX_NAME + "/_doc/" + workspaceId + "?refresh=true",
+            "{\"resource_type\":\"" + WORKSPACE_TYPE + "\",\"name\":\"ws\",\"group_id\":\"" + groupId + "\"}"
+        ).assertStatusCode(HttpStatus.SC_CREATED);
+        // A direct write may or may not get a record from the index listener; migrate must find none
+        client.delete(RESOURCE_SHARING_INDEX + "/_doc/" + workspaceId + "?refresh=true");
+        // The write can create the sharing index, and migrate reads it strictly, so wait until its shard is started
+        client.get("_cluster/health/" + RESOURCE_SHARING_INDEX + "?wait_for_status=yellow&timeout=30s").assertStatusCode(HttpStatus.SC_OK);
+        return workspaceId;
+    }
+
+    /** The valid payload with an {@code inherit_from} on the sample group, plus {@code extraInheritFields}. */
+    private static String migrationPayload_inheritFrom(String extraInheritFields) {
+        return """
+            {
+              "source_index": "%s",
+              "username_path": "user/name",
+              "backend_roles_path": "user/backend_roles",
+              "default_owner": "some_user",
+              "default_access_level": {
+                "sample-resource": "sample_read_only",
+                "sample-resource-group": "sample_group_read_only",
+                "workspace": "workspace_read_only"
+              },
+              "inherit_from": {"resource_type": "%s", "id_path": "group_id"%s}
+            }
+            """.formatted(RESOURCE_INDEX_NAME, RESOURCE_GROUP_TYPE, extraInheritFields);
+    }
+
+    /** Replaces the {@code share_with} of a sharing record. */
+    private static void setRecordSharing(TestRestClient client, String resourceId, String shareWithJson) {
+        ObjectNode record = (ObjectNode) sharingRecord(client, resourceId);
+        record.set("share_with", tools.jackson.databind.json.JsonMapper.builder().build().readTree(shareWithJson));
+        client.putJson(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true", record.toString())
+            .assertStatusCode(HttpStatus.SC_OK);
+    }
+
+    private static JsonNode sharingRecord(TestRestClient client, String resourceId) {
+        TestRestClient.HttpResponse response = client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId);
+        response.assertStatusCode(HttpStatus.SC_OK);
+        return response.bodyAsJsonNode().get("_source");
+    }
+
+    private static void deleteSharingRecord(TestRestClient client, String resourceId) {
+        client.delete(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true").assertStatusCode(HttpStatus.SC_OK);
+    }
+
+    /** Rewrites the owner and tenant of a sharing record, as if another user in another tenant had created it. */
+    private static void setRecordOwner(TestRestClient client, String resourceId, String owner, String tenant) {
+        ObjectNode record = (ObjectNode) sharingRecord(client, resourceId);
+        ((ObjectNode) record.get("created_by")).put("user", owner);
+        record.put("tenant", tenant);
+        client.putJson(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId + "?refresh=true", record.toString())
+            .assertStatusCode(HttpStatus.SC_OK);
+    }
+
+    @Test
     public void testMigrateMigratesOnlyTheDocumentsThatMatchTheQuery() {
         String included = createSampleResource();
         String excluded = createSampleResource();
@@ -1034,12 +1360,6 @@ public class MigrateApiTests {
         }
     }
 
-    private static JsonNode sharingRecord(TestRestClient client, String resourceId) {
-        TestRestClient.HttpResponse response = client.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId);
-        response.assertStatusCode(HttpStatus.SC_OK);
-        return response.bodyAsJsonNode().get("_source");
-    }
-
     private String createSampleResourceGroup() {
         try (TestRestClient client = cluster.getRestClient(MIGRATION_USER)) {
             String sampleGroup = """
@@ -1058,14 +1378,18 @@ public class MigrateApiTests {
     }
 
     private String createSampleResourceWithGroup(String groupId) {
+        return createSampleResourceWithGroup(groupId, true);
+    }
+
+    private String createSampleResourceWithGroup(String groupId, boolean storeUser) {
         try (TestRestClient client = cluster.getRestClient(MIGRATION_USER)) {
             String sampleResource = """
                 {
                     "name":"sample_with_group",
                     "group_id":"%s",
-                    "store_user": true
+                    "store_user": %s
                 }
-                """.formatted(groupId);
+                """.formatted(groupId, storeUser);
             TestRestClient.HttpResponse response = client.putJson(SAMPLE_RESOURCE_CREATE_ENDPOINT, sampleResource);
             response.assertStatusCode(HttpStatus.SC_OK);
             String resourceId = response.getTextFromJsonBody("/message").split(":")[1].trim();
@@ -1074,6 +1398,143 @@ public class MigrateApiTests {
                 .until(() -> client.get(SAMPLE_RESOURCE_GET_ENDPOINT + "/" + resourceId).getStatusCode(), equalTo(200));
             return resourceId;
         }
+    }
+
+    /**
+     * A type migrated before it is protected has records when protection starts, so its owner never gets a 403. A
+     * second run after protection picks up the resources written in between.
+     */
+    @Test
+    public void testMigrateBeforeProtectingLeavesNoResourceWithoutARecord() {
+        try (TestRestClient admin = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setProtectedTypes(admin, List.of());
+            try {
+                String first = createSampleResource();
+                admin.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid()).assertStatusCode(HttpStatus.SC_OK);
+                admin.get(RESOURCE_SHARING_INDEX + "/_doc/" + first).assertStatusCode(HttpStatus.SC_OK);
+                String second = createSampleResource();
+
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+                try (TestRestClient owner = cluster.getRestClient(MIGRATION_USER)) {
+                    owner.get(SAMPLE_RESOURCE_GET_ENDPOINT + "/" + first).assertStatusCode(HttpStatus.SC_OK);
+                }
+
+                TestRestClient.HttpResponse rerun = admin.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid());
+                rerun.assertStatusCode(HttpStatus.SC_OK);
+                assertThat(rerun.bodyAsMap().get("summary").toString(), containsString("migrated 1;"));
+                admin.get(RESOURCE_SHARING_INDEX + "/_doc/" + second).assertStatusCode(HttpStatus.SC_OK);
+
+                // The index was created while the type was not protected, and the index listener still writes records
+                String third = createSampleResource();
+                Awaitility.await().until(() -> admin.get(RESOURCE_SHARING_INDEX + "/_doc/" + third).getStatusCode(), equalTo(200));
+            } finally {
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+            }
+        }
+    }
+
+    /**
+     * The run after protection replaces each record that an earlier run wrote while the type was not protected, so a
+     * change to the resource in between is in the record, and it deletes the record of a resource deleted in between.
+     */
+    @Test
+    public void testMigrateAfterProtectingReplacesAndRemovesTheRecordsOfTheFirstRun() {
+        try (TestRestClient admin = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setProtectedTypes(admin, List.of());
+            try {
+                String kept = createSampleResource();
+                String deleted = createSampleResource();
+                String changed = createSampleResource();
+                TestRestClient.HttpResponse first = admin.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid());
+                first.assertStatusCode(HttpStatus.SC_OK);
+                assertThat(first.bodyAsMap().get("unprotectedTypes"), equalTo(List.of(RESOURCE_TYPE)));
+
+                admin.delete(RESOURCE_INDEX_NAME + "/_doc/" + deleted + "?refresh=true").assertStatusCode(HttpStatus.SC_OK);
+                admin.postJson(
+                    RESOURCE_INDEX_NAME + "/_update/" + changed + "?refresh=true",
+                    "{\"doc\":{\"user\":{\"name\":\"" + MIGRATION_USER.getName() + "\",\"backend_roles\":[\"new_role\"]}}}"
+                ).assertStatusCode(HttpStatus.SC_OK);
+
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+                TestRestClient.HttpResponse rerun = admin.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid());
+                rerun.assertStatusCode(HttpStatus.SC_OK);
+
+                assertThat(rerun.bodyAsMap().get("removedRecords"), equalTo(List.of(deleted)));
+                assertThat(rerun.bodyAsMap().get("refreshedRecords").toString(), containsString(kept));
+                assertThat(rerun.bodyAsMap().get("refreshedRecords").toString(), containsString(changed));
+                assertThat(rerun.bodyAsMap().get("unprotectedTypes"), equalTo(List.of()));
+                admin.get(RESOURCE_SHARING_INDEX + "/_doc/" + deleted).assertStatusCode(HttpStatus.SC_NOT_FOUND);
+                assertThat(
+                    admin.get(RESOURCE_SHARING_INDEX + "/_doc/" + changed)
+                        .getTextFromJsonBody("/_source/share_with/sample_read_only/backend_roles/0"),
+                    equalTo("new_role")
+                );
+            } finally {
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+            }
+        }
+    }
+
+    /** A record that an earlier run marked is replaced, so a general_access requested after protection applies to it. */
+    @Test
+    public void testMigrateAfterProtectingGivesGeneralAccessToAMarkedRecord() {
+        try (TestRestClient admin = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setProtectedTypes(admin, List.of());
+            try {
+                String resourceId = createSampleResource();
+                String onlyThisResource = "{\"ids\": {\"values\": [\"" + resourceId + "\"]}}";
+                admin.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_withQuery(onlyThisResource))
+                    .assertStatusCode(HttpStatus.SC_OK);
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+
+                TestRestClient.HttpResponse rerun = admin.postJson(
+                    RESOURCE_SHARING_MIGRATION_ENDPOINT,
+                    migrationPayload_withQuery(onlyThisResource, "sample_read_only")
+                );
+                rerun.assertStatusCode(HttpStatus.SC_OK);
+                assertThat(rerun.bodyAsMap().get("refreshedRecords"), equalTo(List.of(resourceId)));
+                assertThat(rerun.bodyAsMap().get("existingWithoutGeneralAccess"), equalTo(List.of()));
+                assertThat(sharingRecord(admin, resourceId).at("/share_with/general_access").asString(), equalTo("sample_read_only"));
+            } finally {
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+            }
+        }
+    }
+
+    /** A share made after protection rewrites the record without its mark, so the next run keeps the share. */
+    @Test
+    public void testMigrateAfterProtectingKeepsAShareMadeThroughTheShareApi() {
+        try (TestRestClient admin = cluster.getRestClient(cluster.getAdminCertificate())) {
+            setProtectedTypes(admin, List.of());
+            try {
+                String resourceId = createSampleResource();
+                admin.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid()).assertStatusCode(HttpStatus.SC_OK);
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+                try (TestRestClient owner = cluster.getRestClient(MIGRATION_USER)) {
+                    owner.putJson(
+                        SECURITY_SHARE_ENDPOINT,
+                        putSharingInfoPayload(resourceId, RESOURCE_TYPE, "sample_read_only", Recipient.USERS, "reader")
+                    ).assertStatusCode(HttpStatus.SC_OK);
+                }
+
+                TestRestClient.HttpResponse rerun = admin.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid());
+                rerun.assertStatusCode(HttpStatus.SC_OK);
+                assertThat(rerun.bodyAsMap().get("refreshedRecords"), equalTo(List.of()));
+                assertThat(
+                    admin.get(RESOURCE_SHARING_INDEX + "/_doc/" + resourceId)
+                        .getTextFromJsonBody("/_source/share_with/sample_read_only/users/0"),
+                    equalTo("reader")
+                );
+            } finally {
+                setProtectedTypes(admin, List.of(RESOURCE_TYPE, RESOURCE_GROUP_TYPE, WORKSPACE_TYPE));
+            }
+        }
+    }
+
+    private static void setProtectedTypes(TestRestClient admin, List<String> types) {
+        String list = types.stream().map(type -> "\"" + type + "\"").collect(java.util.stream.Collectors.joining(","));
+        admin.putJson("_cluster/settings", "{\"transient\":{\"" + OPENSEARCH_RESOURCE_SHARING_PROTECTED_TYPES + "\":[" + list + "]}}")
+            .assertStatusCode(HttpStatus.SC_OK);
     }
 
     private String createSampleResource() {
