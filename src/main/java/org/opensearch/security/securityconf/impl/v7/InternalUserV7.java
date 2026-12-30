@@ -31,19 +31,22 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
+import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.Hideable;
 import org.opensearch.security.securityconf.StaticDefinable;
+import org.opensearch.security.setting.DeprecatedSettings;
+
+import tools.jackson.databind.exc.UnrecognizedPropertyException;
 
 public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
 
     private String hash;
     private boolean reserved;
     private boolean hidden;
-    private boolean service;
     private boolean enabled;
     @JsonProperty(value = "static")
     private boolean _static;
@@ -60,7 +63,6 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
         this.backend_roles = backend_roles;
         this.attributes = attributes;
         this.enabled = true;
-        this.service = false;
     }
 
     private InternalUserV7(
@@ -69,8 +71,7 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
         boolean hidden,
         List<String> backend_roles,
         Map<String, String> attributes,
-        Boolean enabled,
-        Boolean service
+        Boolean enabled
     ) {
         super();
         this.hash = hash;
@@ -79,7 +80,6 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
         this.backend_roles = backend_roles;
         this.attributes = attributes;
         this.enabled = enabled;
-        this.service = service;
     }
 
     public InternalUserV7() {
@@ -131,18 +131,12 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
         return this.enabled;
     }
 
-    public boolean service() {
-        return this.service;
-    }
-
     @Override
     public String toString() {
         return "InternalUserV7 [hash="
             + hash
             + ", enabled="
             + enabled
-            + ", service="
-            + service
             + ", reserved="
             + reserved
             + ", hidden="
@@ -176,10 +170,6 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
         this.enabled = enabled;
     }
 
-    public void setService(boolean service) {
-        this.service = service;
-    }
-
     public boolean isReserved() {
         return reserved;
     }
@@ -198,4 +188,30 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
         this._static = _static;
     }
 
+    /**
+     * Accepts the removed top-level {@code service} field with a deprecation message and rejects any other unknown field.
+     * @param name the field name
+     * @param value the field value, which is not used
+     * @throws UnrecognizedPropertyException if the field is not {@code service}
+     */
+    @JsonAnySetter
+    public void unknownPropertiesHandler(String name, Object value) {
+        switch (name) {
+            case "service":
+                DeprecatedSettings.logCustomDeprecationMessage(
+                    "In InternalUser, the field is ignored because service accounts were removed",
+                    name
+                );
+                break;
+            default:
+                throw new UnrecognizedPropertyException(
+                    null,
+                    "Unrecognized field " + name + " present in the input data for InternalUser config",
+                    null,
+                    InternalUserV7.class,
+                    name,
+                    null
+                );
+        }
+    }
 }

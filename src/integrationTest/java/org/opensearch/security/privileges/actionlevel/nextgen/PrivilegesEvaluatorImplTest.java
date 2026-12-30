@@ -67,7 +67,6 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.opensearch.security.privileges.PrivilegeEvaluatorResponseMatcher.isAllowed;
 import static org.opensearch.security.privileges.PrivilegeEvaluatorResponseMatcher.isForbidden;
-import static org.opensearch.security.privileges.PrivilegeEvaluatorResponseMatcher.reason;
 import static org.opensearch.security.util.MockIndexMetadataBuilder.indices;
 import static org.opensearch.security.util.MockPrivilegeEvaluationContextBuilder.ctx;
 import static org.mockito.ArgumentMatchers.any;
@@ -108,12 +107,8 @@ public class PrivilegesEvaluatorImplTest {
     }
 
     @Test
-    public void evaluate_serviceAccountUserDenied() throws Exception {
+    public void evaluate_userWithServiceAttributeGetsClusterActionOfItsRoles() throws Exception {
         PrivilegesEvaluatorImpl subject = createSubject(Settings.EMPTY);
-        assertThat(
-            subject.evaluate(ctx().actionPrivileges(subject.getActionPrivileges()).roles("test_role").action("cluster:allowed/x").get()),
-            isAllowed()
-        );
         assertThat(
             subject.evaluate(
                 ctx().actionPrivileges(subject.getActionPrivileges())
@@ -122,7 +117,7 @@ public class PrivilegesEvaluatorImplTest {
                     .action("cluster:allowed/x")
                     .get()
             ),
-            isForbidden(reason("User is a service account which does not have access to any cluster action"))
+            isAllowed()
         );
     }
 

@@ -287,7 +287,7 @@ public abstract class AbstractApiAction extends BaseRestHandler implements RestR
      * (e.g. filtering or augmentation) to the configuration before it is paginated.
      * The default implementation is a no-op.
      *
-     * @param request       the incoming REST request (carries query params like {@code filterBy}, {@code show_all})
+     * @param request       the incoming REST request (carries query params like {@code show_all})
      * @param configuration the fully loaded and redacted configuration to mutate in place
      */
     protected void postLoadForPagination(final RestRequest request, final SecurityDynamicConfiguration<?> configuration) {}
