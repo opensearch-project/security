@@ -26,6 +26,18 @@ public class HeaderHelperTests extends LuceneTestCase {
         assertFalse(HeaderHelper.isRemoteClusterNodeRequest(context));
     }
 
+    public void testDualModeRequest() {
+        final ThreadContext context = new ThreadContext(Settings.EMPTY);
+        assertFalse(HeaderHelper.isDualModeRequest(context));
+
+        try (ThreadContext.StoredContext ignored = context.stashContext()) {
+            context.putTransient(ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY, Boolean.TRUE);
+            assertTrue(HeaderHelper.isDualModeRequest(context));
+        }
+
+        assertFalse(HeaderHelper.isDualModeRequest(context));
+    }
+
     public void testRemoteClusterNodeRequest() {
         final ThreadContext context = new ThreadContext(Settings.EMPTY);
 
