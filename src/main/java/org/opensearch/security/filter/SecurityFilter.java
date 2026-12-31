@@ -228,9 +228,7 @@ public class SecurityFilter implements ActionFilter {
             final boolean userIsAdmin = isUserAdmin(user, adminDns);
             final boolean localClusterNodeRequest = HeaderHelper.isLocalClusterNodeRequest(threadContext);
             final boolean remoteClusterNodeRequest = HeaderHelper.isRemoteClusterNodeRequest(threadContext);
-            final boolean confRequest = "true".equals(
-                HeaderHelper.getSafeFromHeader(threadContext, ConfigConstants.OPENDISTRO_SECURITY_CONF_REQUEST_HEADER)
-            );
+            final boolean confRequest = HeaderHelper.isPrivilegedConfigRequest(threadContext);
             final boolean passThroughRequest = action.startsWith("indices:admin/seq_no") || action.equals(WhoAmIAction.NAME);
 
             final boolean internalRequest = (localClusterNodeRequest || HeaderHelper.isDirectRequest(threadContext))
