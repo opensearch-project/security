@@ -88,7 +88,7 @@ public class DlsFlsBaseContext {
      * do the access control checks by themselves, we now need to do that check at these particular locations.
      */
     public boolean isPrivilegedConfigRequest() {
-        return "true".equals(HeaderHelper.getSafeFromHeader(threadContext, ConfigConstants.OPENDISTRO_SECURITY_CONF_REQUEST_HEADER));
+        return HeaderHelper.isPrivilegedConfigRequest(threadContext);
     }
 
     /**

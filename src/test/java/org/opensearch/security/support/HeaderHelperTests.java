@@ -15,6 +15,26 @@ import org.opensearch.common.util.concurrent.ThreadContext;
 
 public class HeaderHelperTests extends LuceneTestCase {
 
+    public void testPrivilegedConfigRequestRequiresTrustedHeader() {
+        final ThreadContext context = new ThreadContext(Settings.EMPTY);
+        assertFalse(HeaderHelper.isPrivilegedConfigRequest(context));
+
+        context.putHeader(ConfigConstants.OPENDISTRO_SECURITY_CONF_REQUEST_HEADER, "true");
+        assertTrue(HeaderHelper.isPrivilegedConfigRequest(context));
+
+        context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_CHANNEL_TYPE, "transport");
+        assertFalse(HeaderHelper.isPrivilegedConfigRequest(context));
+
+        context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_INTERCLUSTER_REQUEST, Boolean.TRUE);
+        assertTrue(HeaderHelper.isPrivilegedConfigRequest(context));
+    }
+
+    public void testPrivilegedConfigRequestRequiresExactValue() {
+        final ThreadContext context = new ThreadContext(Settings.EMPTY);
+        context.putHeader(ConfigConstants.OPENDISTRO_SECURITY_CONF_REQUEST_HEADER, "TRUE");
+        assertFalse(HeaderHelper.isPrivilegedConfigRequest(context));
+    }
+
     public void testLocalClusterNodeRequest() {
         final ThreadContext context = new ThreadContext(Settings.EMPTY);
 
