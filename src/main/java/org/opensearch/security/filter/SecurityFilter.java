@@ -356,9 +356,6 @@ public class SecurityFilter implements ActionFilter {
                     return;
                 }
 
-                boolean skipSecurityIfDualMode = threadContext.getTransient(
-                    ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY
-                ) == Boolean.TRUE;
                 if ((localClusterNodeRequest || remoteClusterNodeRequest || request.remoteAddress() == null)
                     && !compatConfig.transportInterClusterAuthEnabled()) {
                     proceedKeepingCause(chain, task, action, request, listener);
@@ -366,7 +363,7 @@ public class SecurityFilter implements ActionFilter {
                 } else if ((localClusterNodeRequest
                     || remoteClusterNodeRequest
                     || request.remoteAddress() == null
-                    || skipSecurityIfDualMode) && compatConfig.transportInterClusterPassiveAuthEnabled()) {
+                    || HeaderHelper.isDualModeRequest(threadContext)) && compatConfig.transportInterClusterPassiveAuthEnabled()) {
                         log.info("Transport auth in passive mode and no user found. Injecting default user");
                         user = User.DEFAULT_TRANSPORT_USER;
                         threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, user);

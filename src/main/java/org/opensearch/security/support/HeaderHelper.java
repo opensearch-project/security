@@ -85,6 +85,11 @@ public class HeaderHelper {
         return null;
     }
 
+    /** Returns true for plaintext transport requests admitted by dual mode. TLS requests on the same node return false. */
+    public static boolean isDualModeRequest(final ThreadContext context) {
+        return context.getTransient(ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY) == Boolean.TRUE;
+    }
+
     public static boolean isRemoteClusterNodeRequest(final ThreadContext context) {
         return context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_TRUSTED_CLUSTER_REQUEST) == Boolean.TRUE;
     }
