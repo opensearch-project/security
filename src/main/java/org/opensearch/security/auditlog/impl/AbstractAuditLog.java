@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -151,12 +152,31 @@ public abstract class AbstractAuditLog implements AuditLog {
 
     protected void onAuditConfigFilterChanged(AuditConfig.Filter auditConfigFilter) {
         auditConfigFilter.setIgnoredUrlParams(ignoredUrlParams);
-        // Always re-apply node-level config so it survives filter reloads from security index.
-        // This must run even when empty — a dynamic update to [] should override whatever
-        // the security index provides.
+        // Node-level config (opensearch.yml / cluster settings) survives filter reloads
+        // from the security index and takes precedence over values supplied via the audit
+        // configuration (security index / Audit API). Rather than unconditionally replacing
+        // the audit-config values with the (often empty) node-level values — which made
+        // body_logging_exclusions and action_groups a silent no-op — merge them: audit-config
+        // values form the base, node-level values overlay and win on action-group key conflicts.
+        // Both sources take effect while node-level precedence is preserved.
+        //
+        // Note on empty node-level values: the old code unconditionally overwrote audit-config
+        // values even when node-level was empty, so a dynamic update to [] cleared the security
+        // index values. The merge below no longer clears audit-config values when node-level is
+        // empty — an empty node-level config means "no node-level override," so audit-config
+        // values stand. This is the intentional behavior change that lets audit-config
+        // body_logging_exclusions/action_groups actually take effect (see #6812).
         NodeExclusionConfig config = this.nodeExclusionConfig.get();
-        auditConfigFilter.setActionGroups(config.actionGroups());
-        auditConfigFilter.setBodyLoggingExclusions(config.bodyLoggingExclusions());
+        Map<String, List<String>> mergedActionGroups = new HashMap<>(auditConfigFilter.getActionGroups());
+        mergedActionGroups.putAll(config.actionGroups());
+        auditConfigFilter.setActionGroups(mergedActionGroups);
+
+        // Dedupe with LinkedHashSet so the same pattern from both sources is stored once,
+        // and repeated reloads of an already-merged filter cannot accumulate exclusions.
+        LinkedHashSet<String> mergedExclusions = new LinkedHashSet<>(auditConfigFilter.getBodyLoggingExclusions());
+        mergedExclusions.addAll(config.bodyLoggingExclusions());
+        auditConfigFilter.setBodyLoggingExclusions(List.copyOf(mergedExclusions));
+
         this.auditConfigFilter = auditConfigFilter;
         this.auditConfigFilter.log(log);
     }

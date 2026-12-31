@@ -15,6 +15,10 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+
 import org.opensearch.action.admin.cluster.health.ClusterHealthRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.cluster.ClusterName;
@@ -234,5 +238,46 @@ public class AuditlogTest {
         } catch (IllegalArgumentException e) {
             // expected
         }
+    }
+
+    @Test
+    public void testAuditConfigBodyLoggingExclusionsAndActionGroupsAreMergedWithNodeLevel() {
+        // Node-level values (opensearch.yml / cluster settings) must survive audit-config
+        // reloads and take precedence, but audit-config values (Audit API / audit.yml) must
+        // also take effect instead of being silently discarded.
+        final Settings settings = Settings.builder()
+            .put("plugins.security.audit.type", TestAuditlogImpl.class.getName())
+            .build();
+        final AbstractAuditLog al = AuditTestUtils.createAuditLog(settings, null, null, AbstractSecurityUnitTest.MOCK_POOL, null, cs);
+
+        // Simulate node-level configuration (one exclusion overlaps audit-config's)
+        al.setNodeBodyLoggingExclusions(List.of("/node-level/*", "/audit-config/*"));
+        al.setNodeActionGroups(Map.of("NODE_GROUP", List.of("indices:data/write/*")));
+
+        // Simulate audit-config values supplied via the Audit API / audit.yml
+        final AuditConfig.Filter auditConfigFilter = AuditConfig.Filter.from(Settings.EMPTY);
+        auditConfigFilter.setBodyLoggingExclusions(List.of("/audit-config/*"));
+        auditConfigFilter.setActionGroups(Map.of("AUDIT_GROUP", List.of("indices:data/read/*")));
+
+        // Reload the audit config (security index reload) — merge, don't overwrite
+        al.onAuditConfigFilterChanged(auditConfigFilter);
+
+        // Both sources take effect
+        Assert.assertTrue("audit-config body logging exclusion should be retained",
+            auditConfigFilter.getBodyLoggingExclusions().contains("/audit-config/*"));
+        Assert.assertTrue("node-level body logging exclusion should be applied",
+            auditConfigFilter.getBodyLoggingExclusions().contains("/node-level/*"));
+
+        // Overlapping exclusion is stored once (deduped), not accumulated
+        final List<String> exclusions = auditConfigFilter.getBodyLoggingExclusions();
+        Assert.assertEquals(2, exclusions.size());
+        Assert.assertEquals(1, Collections.frequency(exclusions, "/audit-config/*"));
+
+        // Node-level wins on action-group key conflicts; both groups preserved otherwise
+        Assert.assertTrue("audit-config action group should be retained",
+            auditConfigFilter.getActionGroups().containsKey("AUDIT_GROUP"));
+        Assert.assertTrue("node-level action group should be applied",
+            auditConfigFilter.getActionGroups().containsKey("NODE_GROUP"));
+        Assert.assertEquals(2, auditConfigFilter.getActionGroups().size());
     }
 }
