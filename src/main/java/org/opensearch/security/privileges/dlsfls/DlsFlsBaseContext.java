@@ -80,18 +80,6 @@ public class DlsFlsBaseContext {
     }
 
     /**
-     * Returns true for requests that have raised privileges. This corresponds to the check in SecurityFilter:
-     * https://github.com/opensearch-project/security/blob/1c898dcc4a92e8d4aa8b18c3fed761b5f6e52d4f/src/main/java/org/opensearch/security/filter/SecurityFilter.java#L209
-     * <p>
-     * In earlier versions the check in SecurityFilter would automatically bypass any DLS/FLS logic if it was true,
-     * because no DLS/FLS thread context headers were written. As these are no longer used and the DLS/FLS components
-     * do the access control checks by themselves, we now need to do that check at these particular locations.
-     */
-    public boolean isPrivilegedConfigRequest() {
-        return HeaderHelper.isPrivilegedConfigRequest(threadContext);
-    }
-
-    /**
      * Whether date math (e.g. now, now-30d/d) is currently allowed in DLS queries. Backed by the dynamic
      * plugins.security.allow_now_in_dls setting (which falls back to the deprecated
      * plugins.security.unsupported.allow_now_in_dls key).
