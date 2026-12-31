@@ -22,7 +22,7 @@ import org.opensearch.security.ssl.OpenSearchSecuritySSLPlugin;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.test.helper.file.FileHelper;
-import org.opensearch.tasks.TaskOutcomeListener;
+import org.opensearch.tasks.ActionCompletionListener;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.empty;
@@ -30,11 +30,13 @@ import static org.hamcrest.Matchers.instanceOf;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.Mockito.mock;
 
-public class OpenSearchSecurityPluginTaskOutcomeListenersTest {
+public class OpenSearchSecurityPluginActionCompletionListenersTest {
 
     @Test
     public void nodeWithAuditLog_registersTheQueryCompletedListener() throws Exception {
-        final List<TaskOutcomeListener> listeners = listenersOf(sslSettings().put(OpenSearchSecuritySSLPlugin.CLIENT_TYPE, "node").build());
+        final List<ActionCompletionListener<?>> listeners = listenersOf(
+            sslSettings().put(OpenSearchSecuritySSLPlugin.CLIENT_TYPE, "node").build()
+        );
         assertThat(listeners.size(), is(1));
         assertThat(listeners.get(0), instanceOf(QueryCompletedAuditTaskListener.class));
     }
@@ -66,12 +68,12 @@ public class OpenSearchSecurityPluginTaskOutcomeListenersTest {
     }
 
     // The audit log is created in createComponents, which needs a running node, so it is set directly.
-    private static List<TaskOutcomeListener> listenersOf(Settings settings) throws Exception {
+    private static List<ActionCompletionListener<?>> listenersOf(Settings settings) throws Exception {
         try (OpenSearchSecurityPlugin plugin = new OpenSearchSecurityPlugin(settings, null)) {
             final Field auditLog = OpenSearchSecurityPlugin.class.getDeclaredField("auditLog");
             auditLog.setAccessible(true);
             auditLog.set(plugin, mock(AuditLogImpl.class));
-            return plugin.getTaskOutcomeListeners();
+            return plugin.getActionCompletionListeners();
         }
     }
 }

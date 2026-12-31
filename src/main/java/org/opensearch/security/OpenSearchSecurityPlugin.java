@@ -261,8 +261,8 @@ import org.opensearch.security.transport.SecurityInterceptor;
 import org.opensearch.security.user.User;
 import org.opensearch.security.user.UserFactory;
 import org.opensearch.security.user.UserService;
+import org.opensearch.tasks.ActionCompletionListener;
 import org.opensearch.tasks.Task;
-import org.opensearch.tasks.TaskOutcomeListener;
 import org.opensearch.telemetry.tracing.Tracer;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.RemoteClusterService;
@@ -1314,7 +1314,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     }
 
     @Override
-    public List<TaskOutcomeListener> getTaskOutcomeListeners() {
+    public List<ActionCompletionListener<?>> getActionCompletionListeners() {
         if (!client && !disabled && !sslConfig.isSslOnlyMode() && auditLog instanceof AuditLogImpl) {
             return List.of(new QueryCompletedAuditTaskListener((AuditLogImpl) auditLog, cs, threadPool));
         }

@@ -157,7 +157,7 @@ public class AuditingRestChannelTest {
         void completeTask() {
             Task task = mock(Task.class);
             when(task.getAction()).thenReturn(QueryCompletedAuditTaskListener.PPL_ACTION);
-            listener.onTaskCompleted(task, TaskOutcome.SUCCESS);
+            QueryCompletedAuditTaskListenerTest.complete(listener, task, TaskOutcome.SUCCESS);
         }
     }
 

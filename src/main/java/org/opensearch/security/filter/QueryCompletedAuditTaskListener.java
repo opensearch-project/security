@@ -37,31 +37,26 @@ import org.opensearch.security.auditlog.impl.AuditLogImpl;
 import org.opensearch.security.auditlog.impl.AuditMessage;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
-import org.opensearch.tasks.CancellableTask;
-import org.opensearch.tasks.Task;
+import org.opensearch.tasks.ActionCompletionEvent;
+import org.opensearch.tasks.ActionCompletionListener;
 import org.opensearch.tasks.TaskOutcome;
-import org.opensearch.tasks.TaskOutcomeListener;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.wlm.WorkloadGroupTask;
 
 /**
  * Writes one {@link AuditCategory#QUERY_COMPLETED} audit record per PPL query, as a node-wide
- * {@link TaskOutcomeListener}. For a REST query it leaves the outcome in the request's {@link RestAuditContext} at
+ * {@link ActionCompletionListener}. For a REST query it leaves the outcome in the request's {@link RestAuditContext} at
  * completion, and the record is written after {@link AuditingRestChannel} sends the response, with the HTTP status and
  * result-set counts the client received. A query run through a client has no channel, so its record is written at completion.
  */
-public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
+public class QueryCompletedAuditTaskListener implements ActionCompletionListener<Boolean> {
 
     private static final Logger log = LogManager.getLogger(QueryCompletedAuditTaskListener.class);
 
-    // The PPL action name, sql's timeout exception, and the PPL task's query-text accessor are matched
-    // by string or reflection because security has no compile dependency on sql.
+    // The PPL action name and sql's timeout exception are matched by string because security has no compile dependency on sql.
     static final String PPL_ACTION = "cluster:admin/opensearch/ppl";
     private static final String QUERY_TIMEOUT_EXCEPTION = "org.opensearch.sql.opensearch.executor.QueryTimeoutException";
     private static final String TIMEOUT_REASON_PREFIX = "Query execution timed out after ";
-    // sql's PPLQueryTask keeps the submitted query text for Query Insights; the completion thread has
-    // no access to the transport request, so the bare query is read off the task.
-    static final String PPL_TASK_QUERY_TEXT_ACCESSOR = "getQueryInsightsQueryText";
     // sql's TransportPPLQueryRequest.getDescription() is "PPL: <query>" or "PPL [queryId=<id>]: <query>".
     private static final String PPL_TASK_DESCRIPTION_PREFIX = "PPL: ";
     private static final String PPL_TASK_DESCRIPTION_QUERY_ID_PREFIX = "PPL [queryId=";
@@ -115,16 +110,14 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
     }
 
     @Override
-    public boolean isEnabled(String action) {
-        return PPL_ACTION.equals(action);
+    public Boolean onActionStarted(String action) {
+        return PPL_ACTION.equals(action) ? Boolean.TRUE : null;
     }
 
+    // The caller is read here, not at start: SecurityFilter and WLM's AutoTaggingActionFilter set the user, origin and
+    // workload group only once the action filters run, after onActionStarted.
     @Override
-    public void onTaskCompleted(Task task, TaskOutcome outcome) {
-        // Null comes from unregister paths other than TransportAction#execute, which carry no outcome to record.
-        if (outcome == null) {
-            return;
-        }
+    public void onActionCompleted(ActionCompletionEvent event, Boolean state) {
         try {
             final ThreadContext tc = threadPool.getThreadContext();
             final User user = tc.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
@@ -139,12 +132,11 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
                 return;
             }
             final String workloadGroupId = tc.getHeader(WorkloadGroupTask.WORKLOAD_GROUP_ID_HEADER);
-            final String queryText = queryText(task);
-            final boolean success = outcome.isSuccess();
-            final Exception failure = outcome.getFailure();
+            final String queryText = queryText(event.getDescription());
+            final TaskOutcome outcome = event.getOutcome();
             final PendingRecord record = new PendingRecord(
-                task,
-                new Outcome(success, failure, userName, workloadGroupId, queryText, requestPath, origin),
+                event,
+                new Outcome(outcome.isSuccess(), outcome.getFailure(), userName, workloadGroupId, queryText, requestPath, origin),
                 restContext
             );
             if (restContext == null || !restContext.setResponseAuditor(record)) {
@@ -157,7 +149,7 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
     }
 
     private void writeRecord(PendingRecord r) {
-        final Task task = r.task;
+        final ActionCompletionEvent event = r.event;
         final Outcome p = r.outcome;
         final String path = p.requestPath;
         if (!auditLog.isQueryCompletedAuditEnabled(p.userName, path != null, path, PPL_ACTION)) {
@@ -165,7 +157,7 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
         }
         // A query run through a client, with no REST request, has no HTTP response to describe.
         final boolean rest = path != null;
-        final long durationMillis = (System.nanoTime() - task.getStartTimeNanos()) / 1_000_000L;
+        final long durationMillis = (System.nanoTime() - event.getStartTimeNanos()) / 1_000_000L;
 
         AuditMessage msg = new AuditMessage(AuditCategory.QUERY_COMPLETED, clusterService, p.origin, null);
         msg.addEffectiveUser(p.userName);
@@ -189,7 +181,7 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
             }
         } else {
             msg.addRequestResult("failure");
-            Classification c = classify(task, p.failure);
+            Classification c = classify(event, p.failure);
             msg.addQueryFailureDetails(c.type, c.source, c.message);
         }
         addWlm(msg, p.workloadGroupId);
@@ -241,8 +233,8 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
         return count;
     }
 
-    private Classification classify(Task task, Exception e) {
-        final String cancelReason = cancelReason(task);
+    private Classification classify(ActionCompletionEvent event, Exception e) {
+        final String cancelReason = event.isCancelled() ? event.getCancellationReason() : null;
         final boolean structuralTimeout = causeChainHasName(e, QUERY_TIMEOUT_EXCEPTION);
         final boolean reasonTimeout = cancelReason != null && cancelReason.startsWith(TIMEOUT_REASON_PREFIX);
 
@@ -275,13 +267,6 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
         return success ? 200 : STATUS_NOT_CAPTURED;
     }
 
-    private static String cancelReason(Task task) {
-        if (task instanceof CancellableTask ct && ct.isCancelled()) {
-            return ct.getReasonCancelled();
-        }
-        return null;
-    }
-
     // sql's QueryTimeoutException is not on security's compile path, so it is matched by name; the
     // Class-based checks use ExceptionsHelper.unwrap.
     private static boolean causeChainHasName(Throwable t, String className) {
@@ -305,13 +290,7 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
         return message;
     }
 
-    // The accessor stays null for a task another plugin's copy of the sql classes built, so its query is read from the description.
-    private static String queryText(Task task) {
-        final String text = reflectString(task, PPL_TASK_QUERY_TEXT_ACCESSOR);
-        if (text != null) {
-            return text;
-        }
-        final String description = task.getDescription();
+    private static String queryText(String description) {
         if (description == null) {
             return null;
         }
@@ -320,35 +299,25 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
         }
         if (description.startsWith(PPL_TASK_DESCRIPTION_QUERY_ID_PREFIX)) {
             final int end = description.indexOf(PPL_TASK_DESCRIPTION_QUERY_ID_END);
-            // A queryId or query holding "]: " makes the split ambiguous, so the body is left out.
-            if (end > 0 && end == description.lastIndexOf(PPL_TASK_DESCRIPTION_QUERY_ID_END)) {
-                return description.substring(end + PPL_TASK_DESCRIPTION_QUERY_ID_END.length());
+            if (end > 0) {
+                // A queryId or query holding "]: " makes the split ambiguous, so the whole description is kept.
+                return end == description.lastIndexOf(PPL_TASK_DESCRIPTION_QUERY_ID_END)
+                    ? description.substring(end + PPL_TASK_DESCRIPTION_QUERY_ID_END.length())
+                    : description;
             }
         }
         return null;
     }
 
-    private static String reflectString(Object target, String method) {
-        if (target == null) {
-            return null;
-        }
-        try {
-            Object o = target.getClass().getMethod(method).invoke(target);
-            return o == null ? null : o.toString();
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-            return null;
-        }
-    }
-
     private final class PendingRecord implements RestAuditContext.ResponseAuditor {
-        private final Task task;
+        private final ActionCompletionEvent event;
         private final Outcome outcome;
         private final RestAuditContext restContext;
         private final AtomicBoolean written = new AtomicBoolean();
         private volatile int[] resultSetCounts;
 
-        PendingRecord(Task task, Outcome outcome, RestAuditContext restContext) {
-            this.task = task;
+        PendingRecord(ActionCompletionEvent event, Outcome outcome, RestAuditContext restContext) {
+            this.event = event;
             this.outcome = outcome;
             this.restContext = restContext;
         }
