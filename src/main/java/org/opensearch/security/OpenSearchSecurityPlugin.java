@@ -1272,6 +1272,9 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
             indexModule.addSearchOperationListener(new GuardedSearchOperationWrapper() {
 
+                private static final String SCROLL_AUTH_LOCAL = "_opendistro_security_scroll_auth_local";
+                private static final String SCROLL_AUTH_USER = "_opendistro_security_scroll_auth";
+
                 @Override
                 public void onPreQueryPhase(SearchContext context) {
                     dlsFlsValve.handleSearchContext(context, threadPool);
@@ -1279,43 +1282,29 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
                 @Override
                 public void onNewReaderContext(ReaderContext readerContext) {
-                    final boolean localClusterNodeRequest = HeaderHelper.isLocalClusterNodeRequest(threadPool.getThreadContext());
-                    if (Origin.LOCAL.toString()
-                        .equals(threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
-                        && (localClusterNodeRequest || HeaderHelper.isDirectRequest(threadPool.getThreadContext()))
-
-                    ) {
-                        readerContext.putInContext("_opendistro_security_scroll_auth_local", Boolean.TRUE);
-                    } else {
-                        readerContext.putInContext(
-                            "_opendistro_security_scroll_auth",
-                            threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER)
-                        );
-                    }
+                    storeRequestIdentity(readerContext);
                 }
 
                 @Override
                 public void onNewScrollContext(ReaderContext readerContext) {
-                    final boolean localClusterNodeRequest = HeaderHelper.isLocalClusterNodeRequest(threadPool.getThreadContext());
-                    if (Origin.LOCAL.toString()
-                        .equals(threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
-                        && (localClusterNodeRequest || HeaderHelper.isDirectRequest(threadPool.getThreadContext()))
+                    storeRequestIdentity(readerContext);
+                }
 
-                    ) {
-                        readerContext.putInContext("_opendistro_security_scroll_auth_local", Boolean.TRUE);
+                private void storeRequestIdentity(ReaderContext readerContext) {
+                    final ThreadContext context = threadPool.getThreadContext();
+                    if (Origin.LOCAL.toString().equals(context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
+                        && (HeaderHelper.isLocalClusterNodeRequest(context) || HeaderHelper.isDirectRequest(context))) {
+                        readerContext.putInContext(SCROLL_AUTH_LOCAL, Boolean.TRUE);
                     } else {
-                        readerContext.putInContext(
-                            "_opendistro_security_scroll_auth",
-                            threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER)
-                        );
+                        readerContext.putInContext(SCROLL_AUTH_USER, context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER));
                     }
                 }
 
                 @Override
                 public void validateReaderContext(ReaderContext readerContext, TransportRequest transportRequest) {
                     if (transportRequest instanceof InternalScrollSearchRequest) {
-                        final Object _isLocal = readerContext.getFromContext("_opendistro_security_scroll_auth_local");
-                        final Object _user = readerContext.getFromContext("_opendistro_security_scroll_auth");
+                        final Object _isLocal = readerContext.getFromContext(SCROLL_AUTH_LOCAL);
+                        final Object _user = readerContext.getFromContext(SCROLL_AUTH_USER);
                         if (_user != null && (_user instanceof User)) {
                             final User scrollUser = (User) _user;
                             final User currentUser = threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
