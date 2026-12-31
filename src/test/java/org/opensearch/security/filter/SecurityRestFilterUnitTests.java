@@ -198,60 +198,70 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
     @Test
     public void testShippedAuditConfigWithoutQueryCompletedFlagDoesNotWrapPplChannel() throws Exception {
         AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(null, threadPool);
-        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl") instanceof StatusCapturingRestChannel);
+        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl") instanceof AuditingRestChannel);
     }
 
     @Test
     public void testQueryCompletedFlagWrapsPplChannel() throws Exception {
         AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
-        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl") instanceof StatusCapturingRestChannel);
+        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl") instanceof AuditingRestChannel);
     }
 
     @Test
     public void testQueryCompletedFlagDoesNotWrapNonPplChannel() throws Exception {
         AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
-        assertFalse(channelPassedToHandler(auditLog, "/_cat/nodes") instanceof StatusCapturingRestChannel);
+        assertFalse(channelPassedToHandler(auditLog, "/_cat/nodes") instanceof AuditingRestChannel);
     }
 
     @Test
     public void testQueryCompletedFlagDoesNotWrapPplExplainChannel() throws Exception {
         AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
-        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl/_explain") instanceof StatusCapturingRestChannel);
+        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl/_explain") instanceof AuditingRestChannel);
     }
 
     @Test
     public void testQueryCompletedFlagWrapsPplChannelWithTrailingSlash() throws Exception {
         AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
-        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl/") instanceof StatusCapturingRestChannel);
+        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl/") instanceof AuditingRestChannel);
     }
 
     @Test
     public void testQueryCompletedFlagDoesNotWrapOtherPplPrefixedChannels() throws Exception {
         AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
-        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl/stats") instanceof StatusCapturingRestChannel);
+        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl/stats") instanceof AuditingRestChannel);
     }
 
     @Test
-    public void testExistingRequestPathTransientIsKept() throws Exception {
-        threadPool.getThreadContext().putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, "/_plugins/_ppl");
+    public void testExistingRestAuditContextIsKept() throws Exception {
+        threadPool.getThreadContext().putTransient(RestAuditContext.TRANSIENT, new RestAuditContext("/_plugins/_ppl"));
         assertEquals("/_plugins/_ppl", requestPathTransientAfter(true, "/_plugins/_ppl/_grammar"));
     }
 
     @Test
     public void testQueryCompletedFlagWrapsPplExplainChannelWithTrailingSlash() throws Exception {
         AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
-        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl/_explain/") instanceof StatusCapturingRestChannel);
+        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl/_explain/") instanceof AuditingRestChannel);
     }
 
     @Test
     public void testQueryCompletedFlagDoesNotWrapPplGrammarChannel() throws Exception {
         AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
-        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl/_grammar") instanceof StatusCapturingRestChannel);
+        assertFalse(channelPassedToHandler(auditLog, "/_plugins/_ppl/_grammar") instanceof AuditingRestChannel);
     }
 
     private String requestPathTransientAfter(Boolean enableQueryCompleted, String path) throws Exception {
         channelPassedToHandler(QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(enableQueryCompleted, threadPool), path);
-        return threadPool.getThreadContext().getTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT);
+        final RestAuditContext context = RestAuditContext.current(threadPool.getThreadContext());
+        return context == null ? null : context.path();
+    }
+
+    /** The channel the handler gets reports to the same context object the ThreadContext holds. */
+    @Test
+    public void testWrappedChannelReportsToTheContextInTheThreadContext() throws Exception {
+        AuditLog auditLog = QueryCompletedAuditTaskListenerTest.auditLogFromShippedConfig(true, threadPool);
+        // TestRestHandler sends 200 on the channel it was given.
+        assertTrue(channelPassedToHandler(auditLog, "/_plugins/_ppl") instanceof AuditingRestChannel);
+        assertEquals(200, RestAuditContext.current(threadPool.getThreadContext()).responseStatus());
     }
 
     @Test

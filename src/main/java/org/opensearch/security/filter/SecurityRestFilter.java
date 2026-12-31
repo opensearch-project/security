@@ -222,7 +222,7 @@ public class SecurityRestFilter {
                     handleSuperAdminPermissionCheck(channel);
                     return;
                 }
-                delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(request, channel, user), client);
+                delegate.handleRequest(request, maybeWrapForQueryCompletedAudit(request, channel, user), client);
                 return;
             }
             if (user != null) {
@@ -242,7 +242,7 @@ public class SecurityRestFilter {
             }
 
             // Caller was authorized, forward the request to the handler
-            delegate.handleRequest(request, maybeCaptureStatusForQueryCompletedAudit(request, channel, user), client);
+            delegate.handleRequest(request, maybeWrapForQueryCompletedAudit(request, channel, user), client);
         }
 
         private void handleSuperAdminPermissionCheck(RestChannel channel) throws Exception {
@@ -265,21 +265,23 @@ public class SecurityRestFilter {
         }
 
         // Other requests keep the original channel and skip the audit gate.
-        private RestChannel maybeCaptureStatusForQueryCompletedAudit(RestRequest request, RestChannel channel, User user) {
+        private RestChannel maybeWrapForQueryCompletedAudit(RestRequest request, RestChannel channel, User user) {
             final String path = request.path();
-            if (!StatusCapturingRestChannel.isPplPath(path) || !(auditLog instanceof AuditLogImpl)) {
+            if (!QueryCompletedAuditTaskListener.isPplPath(path) || !(auditLog instanceof AuditLogImpl)) {
                 return channel;
             }
-            // Set before the gate, so a flag turned on mid-request cannot make _grammar or _explain look like a client run.
-            if (threadContext.getTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT) == null) {
-                threadContext.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, path);
+            // Created before the gate, so a flag turned on mid-request cannot make _grammar or _explain look like a client run.
+            RestAuditContext context = RestAuditContext.current(threadContext);
+            if (context == null) {
+                context = new RestAuditContext(path);
+                threadContext.putTransient(RestAuditContext.TRANSIENT, context);
             }
             final String userName = user == null ? null : user.getName();
-            if (!StatusCapturingRestChannel.isPplQueryResponseRoute(path)
+            if (!QueryCompletedAuditTaskListener.isPplQueryResponseRoute(path)
                 || !((AuditLogImpl) auditLog).isQueryCompletedAuditEnabled(userName, true)) {
                 return channel;
             }
-            return StatusCapturingRestChannel.wrap(channel, threadContext);
+            return AuditingRestChannel.wrap(channel, context);
         }
     }
 

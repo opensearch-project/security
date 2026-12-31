@@ -7,13 +7,11 @@
  */
 package org.opensearch.security.filter;
 
-import java.util.Collections;
+import java.io.IOException;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-import com.google.common.annotations.VisibleForTesting;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -21,9 +19,17 @@ import org.opensearch.ExceptionsHelper;
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.common.xcontent.XContentHelper;
+import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.core.common.bytes.BytesReference;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.tasks.TaskCancelledException;
+import org.opensearch.core.xcontent.DeprecationHandler;
+import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.rest.RestRequest;
+import org.opensearch.rest.RestResponse;
 import org.opensearch.security.auditlog.AuditLog.Origin;
 import org.opensearch.security.auditlog.impl.AbstractAuditLog;
 import org.opensearch.security.auditlog.impl.AuditCategory;
@@ -40,9 +46,9 @@ import org.opensearch.wlm.WorkloadGroupTask;
 
 /**
  * Writes one {@link AuditCategory#QUERY_COMPLETED} audit record per PPL query, as a node-wide
- * {@link TaskOutcomeListener}. It captures the task outcome at completion and writes the
- * record once the response has been delivered, when {@link StatusCapturingRestChannel} has recorded
- * the HTTP status and result-set counts the client received.
+ * {@link TaskOutcomeListener}. For a REST query it leaves the outcome in the request's {@link RestAuditContext} at
+ * completion, and the record is written after {@link AuditingRestChannel} sends the response, with the HTTP status and
+ * result-set counts the client received. A query run through a client has no channel, so its record is written at completion.
  */
 public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
 
@@ -60,36 +66,52 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
     private static final String PPL_TASK_DESCRIPTION_PREFIX = "PPL: ";
     private static final String PPL_TASK_DESCRIPTION_QUERY_ID_PREFIX = "PPL [queryId=";
     private static final String PPL_TASK_DESCRIPTION_QUERY_ID_END = "]: ";
-
-    /** HTTP status {@link StatusCapturingRestChannel} captured for the current request. Request-scoped. */
-    public static final String RESPONSE_STATUS_TRANSIENT = "_opendistro_security_ppl_response_status";
-    /** REST path {@link SecurityRestFilter} saw for a {@code /_plugins/_ppl} request; absent for a call through a client. */
-    public static final String REQUEST_PATH_TRANSIENT = "_opendistro_security_ppl_request_path";
-    public static final String RESULT_ROW_COUNT_TRANSIENT = "_opendistro_security_ppl_row_count";
-    public static final String RESULT_COLUMN_COUNT_TRANSIENT = "_opendistro_security_ppl_column_count";
+    // sql's RestPPLQueryAction.QUERY_API_ENDPOINT, matched by string because Security does not depend on sql.
+    private static final String PPL_QUERY_PATH = "/_plugins/_ppl";
+    // sql's RestPPLGrammarAction route, which runs the PPL action with an empty query as a permission check.
+    private static final String PPL_GRAMMAR_PATH = "/_plugins/_ppl/_grammar";
+    // sql's RestPPLQueryAction.EXPLAIN_API_ENDPOINT.
+    private static final String PPL_EXPLAIN_PATH = "/_plugins/_ppl/_explain";
 
     // 0 is not a valid HTTP status, so a consumer can tell "not captured" from a real code.
     static final int STATUS_NOT_CAPTURED = 0;
 
-    // Core's post-send event removes each parked entry; this LRU cap is a second guard so a task whose
-    // delivery event somehow never fires cannot grow the map without bound.
-    static final int MAX_PARKED_TASKS = 10_000;
-
     private final AuditLogImpl auditLog;
     private final ClusterService clusterService;
     private final ThreadPool threadPool;
-    // Carries the completion outcome from onTaskCompleted to onTaskResponseDelivered, keyed by task id.
-    private final Map<Long, Parked> parked = Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<Long, Parked> eldest) {
-            return size() > MAX_PARKED_TASKS;
-        }
-    });
 
     public QueryCompletedAuditTaskListener(AuditLogImpl auditLog, ClusterService clusterService, ThreadPool threadPool) {
         this.auditLog = auditLog;
         this.clusterService = clusterService;
         this.threadPool = threadPool;
+    }
+
+    // sql treats a request as explain by path.endsWith("/_explain") on the unstripped path, so "_explain/" runs the query.
+    static boolean isPplQueryRoute(String path) {
+        return isPplPath(path) && !PPL_GRAMMAR_PATH.equals(withoutTrailingSlashes(path)) && !path.endsWith("/_explain");
+    }
+
+    // Only sql's RestPPLQueryAction routes send a query response; other routes under /_plugins/_ppl keep their channel.
+    static boolean isPplQueryResponseRoute(String path) {
+        final String p = withoutTrailingSlashes(path);
+        return PPL_QUERY_PATH.equals(p) || (PPL_EXPLAIN_PATH.equals(p) && !path.endsWith("/_explain"));
+    }
+
+    static boolean isPplPath(String path) {
+        final String p = withoutTrailingSlashes(path);
+        return p != null && (p.equals(PPL_QUERY_PATH) || p.startsWith(PPL_QUERY_PATH + "/"));
+    }
+
+    // RestController routing splits on "/" and drops trailing empty segments, so "/_plugins/_ppl/" reaches the same handler.
+    private static String withoutTrailingSlashes(String path) {
+        if (path == null) {
+            return null;
+        }
+        int end = path.length();
+        while (end > 1 && path.charAt(end - 1) == '/') {
+            end--;
+        }
+        return path.substring(0, end);
     }
 
     @Override
@@ -99,7 +121,7 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
 
     @Override
     public void onTaskCompleted(Task task, TaskOutcome outcome) {
-        // Null comes from paths that never fire onTaskResponseDelivered, so a parked entry would never be removed.
+        // Null comes from unregister paths other than TransportAction#execute, which carry no outcome to record.
         if (outcome == null) {
             return;
         }
@@ -107,8 +129,9 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
             final ThreadContext tc = threadPool.getThreadContext();
             final User user = tc.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
             final String userName = user == null ? null : user.getName();
-            final String requestPath = tc.getTransient(REQUEST_PATH_TRANSIENT);
-            if (requestPath != null && !StatusCapturingRestChannel.isPplQueryRoute(requestPath)) {
+            final RestAuditContext restContext = RestAuditContext.current(tc);
+            final String requestPath = restContext == null ? null : restContext.path();
+            if (requestPath != null && !isPplQueryRoute(requestPath)) {
                 return;
             }
             final Origin origin = requestPath != null ? Origin.REST : AbstractAuditLog.getOrigin(tc);
@@ -119,34 +142,23 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
             final String queryText = queryText(task);
             final boolean success = outcome.isSuccess();
             final Exception failure = outcome.getFailure();
-            parked.put(task.getId(), new Parked(success, failure, userName, workloadGroupId, queryText, requestPath, origin));
+            final PendingRecord record = new PendingRecord(
+                task,
+                new Outcome(success, failure, userName, workloadGroupId, queryText, requestPath, origin),
+                restContext
+            );
+            if (restContext == null || !restContext.setResponseAuditor(record)) {
+                record.write();
+            }
         } catch (Exception e) {
             // Capturing must never disturb the request path it runs on.
-            parked.remove(task.getId());
             log.error("Failed to capture QUERY_COMPLETED task data", e);
         }
     }
 
-    @VisibleForTesting
-    boolean isParked(long taskId) {
-        return parked.containsKey(taskId);
-    }
-
-    @Override
-    public void onTaskResponseDelivered(Task task) {
-        final Parked p = parked.remove(task.getId());
-        if (p == null) {
-            return;
-        }
-        try {
-            writeRecord(task, p);
-        } catch (Exception recordingError) {
-            // An audit-write failure must never affect the user's response.
-            log.error("Failed to write QUERY_COMPLETED audit record", recordingError);
-        }
-    }
-
-    private void writeRecord(Task task, Parked p) {
+    private void writeRecord(PendingRecord r) {
+        final Task task = r.task;
+        final Outcome p = r.outcome;
         final String path = p.requestPath;
         if (!auditLog.isQueryCompletedAuditEnabled(p.userName, path != null, path, PPL_ACTION)) {
             return;
@@ -166,13 +178,14 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
         }
         msg.addRequestDurationMillis(durationMillis);
         if (rest) {
-            msg.addResponseStatus(responseStatusForRecord(p.success));
+            msg.addResponseStatus(responseStatusForRecord(r.restContext, p.success));
         }
 
         if (p.success) {
             msg.addRequestResult("success");
-            if (rest) {
-                addResultSet(msg);
+            final int[] counts = r.resultSetCounts;
+            if (rest && counts != null) {
+                msg.addResultSet(counts[1], counts[0]);
             }
         } else {
             msg.addRequestResult("failure");
@@ -185,17 +198,47 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
 
     private void addWlm(AuditMessage msg, String workloadGroupId) {
         if (workloadGroupId != null) {
-            msg.addQueryWlm(workloadGroupId, null, null, null, null, null);
+            msg.addQueryWlm(workloadGroupId);
         }
     }
 
-    private void addResultSet(AuditMessage msg) {
-        final ThreadContext tc = threadPool.getThreadContext();
-        final Integer rowCount = tc.getTransient(RESULT_ROW_COUNT_TRANSIENT);
-        final Integer columnCount = tc.getTransient(RESULT_COLUMN_COUNT_TRANSIENT);
-        if (rowCount != null && columnCount != null) {
-            msg.addResultSet(rowCount, columnCount);
+    // Returns {columnCount, rowCount} from the top-level schema and datarows arrays, or null; entries are skipped, not held.
+    private static int[] countSchemaAndDatarows(BytesReference content) throws IOException {
+        try (
+            XContentParser parser = XContentHelper.createParser(
+                NamedXContentRegistry.EMPTY,
+                DeprecationHandler.IGNORE_DEPRECATIONS,
+                content,
+                XContentType.JSON
+            )
+        ) {
+            if (parser.nextToken() != XContentParser.Token.START_OBJECT) {
+                return null;
+            }
+            int columnCount = -1;
+            int rowCount = -1;
+            while (parser.nextToken() != XContentParser.Token.END_OBJECT) {
+                final String field = parser.currentName();
+                final XContentParser.Token value = parser.nextToken();
+                if ("schema".equals(field) && value == XContentParser.Token.START_ARRAY) {
+                    columnCount = countArrayEntries(parser);
+                } else if ("datarows".equals(field) && value == XContentParser.Token.START_ARRAY) {
+                    rowCount = countArrayEntries(parser);
+                } else {
+                    parser.skipChildren();
+                }
+            }
+            return (columnCount < 0 || rowCount < 0) ? null : new int[] { columnCount, rowCount };
         }
+    }
+
+    private static int countArrayEntries(XContentParser parser) throws IOException {
+        int count = 0;
+        while (parser.nextToken() != XContentParser.Token.END_ARRAY) {
+            count++;
+            parser.skipChildren();
+        }
+        return count;
     }
 
     private Classification classify(Task task, Exception e) {
@@ -224,9 +267,9 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
         return new Classification("error", "engine", messageOf(e));
     }
 
-    private int responseStatusForRecord(boolean success) {
-        final Integer captured = threadPool.getThreadContext().getTransient(RESPONSE_STATUS_TRANSIENT);
-        if (captured != null) {
+    private static int responseStatusForRecord(RestAuditContext restContext, boolean success) {
+        final int captured = restContext == null ? STATUS_NOT_CAPTURED : restContext.responseStatus();
+        if (captured != STATUS_NOT_CAPTURED) {
             return captured;
         }
         return success ? 200 : STATUS_NOT_CAPTURED;
@@ -297,7 +340,57 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
         }
     }
 
-    private static final class Parked {
+    private final class PendingRecord implements RestAuditContext.ResponseAuditor {
+        private final Task task;
+        private final Outcome outcome;
+        private final RestAuditContext restContext;
+        private final AtomicBoolean written = new AtomicBoolean();
+        private volatile int[] resultSetCounts;
+
+        PendingRecord(Task task, Outcome outcome, RestAuditContext restContext) {
+            this.task = task;
+            this.outcome = outcome;
+            this.restContext = restContext;
+        }
+
+        @Override
+        public void onResponse(RestResponse response) {
+            if (response.status() != RestStatus.OK || !isPplQueryResponseRoute(outcome.requestPath)) {
+                return;
+            }
+            final String contentType = response.contentType();
+            if (contentType == null || !contentType.contains("application/json")) {
+                return;
+            }
+            try {
+                final BytesReference content = response.content();
+                if (content != null) {
+                    resultSetCounts = countSchemaAndDatarows(content);
+                }
+            } catch (Exception ignored) {
+                // A malformed or unexpected body must never affect the response; the counts are omitted.
+            }
+        }
+
+        @Override
+        public void afterResponseSent() {
+            write();
+        }
+
+        void write() {
+            if (written.compareAndSet(false, true) == false) {
+                return;
+            }
+            try {
+                writeRecord(this);
+            } catch (Exception recordingError) {
+                // An audit-write failure must never affect the user's response.
+                log.error("Failed to write QUERY_COMPLETED audit record", recordingError);
+            }
+        }
+    }
+
+    private static final class Outcome {
         final boolean success;
         final Exception failure;
         final String userName;
@@ -306,7 +399,7 @@ public class QueryCompletedAuditTaskListener implements TaskOutcomeListener {
         final String requestPath;
         final Origin origin;
 
-        Parked(
+        Outcome(
             boolean success,
             Exception failure,
             String userName,

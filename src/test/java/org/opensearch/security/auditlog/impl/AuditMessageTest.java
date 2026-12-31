@@ -801,17 +801,15 @@ public class AuditMessageTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    public void testAddQueryWlmOmitsNullFields() {
-        message.addQueryWlm("grpA", null, null, null, null, null);
+    public void testAddQueryWlmRecordsWorkloadGroupId() {
+        message.addQueryWlm("grpA");
         final Map<String, Object> wlm = (Map<String, Object>) message.getAsMap().get(AuditMessage.QUERY_WLM);
         assertThat(wlm.get("workload_group_id"), is("grpA"));
-        assertNull(wlm.get("resource_type"));
-        assertNull(wlm.get("resource_limit"));
     }
 
     @Test
     public void testAddQueryWlmAllNullWritesNothing() {
-        message.addQueryWlm(null, null, null, null, null, null);
+        message.addQueryWlm(null);
         assertNull(message.getAsMap().get(AuditMessage.QUERY_WLM));
     }
 

@@ -194,6 +194,8 @@ public final class AuditMessage {
      */
     static final int MAX_ATTEMPTED_USER_LENGTH = 256;
 
+    static final int MAX_FAILURE_MESSAGE_LENGTH = 2048;
+
     private static final String TRUNCATION_MARKER = "...";
 
     private static final DateTimeFormatter DEFAULT_FORMAT = DateTimeFormat.forPattern("yyyy-MM-dd'T'HH:mm:ss.SSSZZ");
@@ -503,8 +505,6 @@ public final class AuditMessage {
         }
     }
 
-    static final int MAX_FAILURE_MESSAGE_LENGTH = 2048;
-
     public void addResponseStatus(int status) {
         auditInfo.put(REST_RESPONSE_STATUS, status);
     }
@@ -538,35 +538,11 @@ public final class AuditMessage {
         auditInfo.put(REQUEST_FAILURE_DETAILS, details);
     }
 
-    // workloadGroupId is client-asserted (the header is not entitlement-checked). Null fields are omitted.
-    public void addQueryWlm(
-        String workloadGroupId,
-        String resiliencyMode,
-        String resourceType,
-        Double resourceLimit,
-        Double resourceThreshold,
-        Double resourceUsage
-    ) {
-        Map<String, Object> wlm = new HashMap<>(6);
+    // workloadGroupId is client-asserted (the header is not entitlement-checked).
+    public void addQueryWlm(String workloadGroupId) {
         if (workloadGroupId != null) {
+            Map<String, Object> wlm = new HashMap<>(1);
             wlm.put("workload_group_id", workloadGroupId);
-        }
-        if (resiliencyMode != null) {
-            wlm.put("resiliency_mode", resiliencyMode);
-        }
-        if (resourceType != null) {
-            wlm.put("resource_type", resourceType);
-        }
-        if (resourceLimit != null) {
-            wlm.put("resource_limit", resourceLimit);
-        }
-        if (resourceThreshold != null) {
-            wlm.put("resource_threshold", resourceThreshold);
-        }
-        if (resourceUsage != null) {
-            wlm.put("resource_usage", resourceUsage);
-        }
-        if (!wlm.isEmpty()) {
             auditInfo.put(QUERY_WLM, wlm);
         }
     }

@@ -23,8 +23,10 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.concurrency.OpenSearchRejectedExecutionException;
+import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.tasks.TaskCancelledException;
 import org.opensearch.core.tasks.TaskId;
+import org.opensearch.rest.BytesRestResponse;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.auditlog.AuditLog.Origin;
@@ -38,6 +40,7 @@ import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.test.AbstractSecurityUnitTest;
 import org.opensearch.security.test.SingleClusterTest;
 import org.opensearch.security.user.User;
+import org.opensearch.sql.opensearch.executor.QueryTimeoutException;
 import org.opensearch.tasks.CancellableTask;
 import org.opensearch.tasks.Task;
 import org.opensearch.tasks.TaskOutcome;
@@ -65,7 +68,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link QueryCompletedAuditTaskListener}: record shape, the failure classification
- * matrix, status/path/count capture via transients, and the audit gate. Security has no sql
+ * matrix, status/path/count capture via the request's {@link RestAuditContext}, and the audit gate. Security has no sql
  * dependency, so a security-local {@link WrappedQueryException} models sql's cause-chained error and
  * a {@link TestPplTask} stands in for sql's PPLQueryTask (it exposes {@code getQueryInsightsQueryText}).
  */
@@ -131,6 +134,7 @@ public class QueryCompletedAuditTaskListenerTest {
         final AuditLogImpl auditLog = mock(AuditLogImpl.class);
         final ThreadContext tc = new ThreadContext(Settings.EMPTY);
         final AtomicReference<AuditMessage> captured = new AtomicReference<>();
+        String responseBody = "{}";
 
         Fixture(boolean auditEnabled) {
             when(auditLog.isQueryCompletedAuditEnabled(any(), anyBoolean())).thenReturn(auditEnabled);
@@ -143,8 +147,8 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     /**
-     * Drives the listener: the REST filter's request path is set, completion carries the outcome, then the channel's capture of status is
-     * simulated, then response delivery writes the record (the real {@code TransportAction} ordering).
+     * Drives the listener: the REST filter's request path and channel are set, completion carries the outcome, then the channel's
+     * capture of status is simulated, then the channel writes the pending record after sending (the real ordering).
      */
     private static AuditMessage run(
         Fixture f,
@@ -163,15 +167,31 @@ public class QueryCompletedAuditTaskListenerTest {
 
         QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(f.auditLog, mockClusterService(), threadPool);
 
-        if (path != null) {
-            f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, path);
-        }
+        final RestAuditContext ctx = path == null ? null : restContextWithChannel(f.tc, path);
         listener.onTaskCompleted(task, success ? TaskOutcome.SUCCESS : TaskOutcome.failure(failure));
-        if (capturedStatus != null) {
-            f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, capturedStatus);
+        if (ctx != null) {
+            if (capturedStatus != null) {
+                ctx.onResponse(
+                    new BytesRestResponse(RestStatus.fromCode(capturedStatus), "application/json; charset=UTF-8", f.responseBody)
+                );
+            }
+            ctx.onResponseSent();
         }
-        listener.onTaskResponseDelivered(task);
         return f.captured.get();
+    }
+
+    /** The context {@link SecurityRestFilter} leaves for a request that {@link AuditingRestChannel} wraps. */
+    static RestAuditContext restContextWithChannel(ThreadContext tc, String path) {
+        RestAuditContext ctx = new RestAuditContext(path);
+        tc.putTransient(RestAuditContext.TRANSIENT, ctx);
+        ctx.attachChannel();
+        return ctx;
+    }
+
+    /** What {@link AuditingRestChannel} does for one response: report it, send it, report it sent. */
+    static void send(RestAuditContext ctx, int status) {
+        ctx.onResponse(new BytesRestResponse(RestStatus.fromCode(status), "application/json; charset=UTF-8", "{}"));
+        ctx.onResponseSent();
     }
 
     private static AuditMessage run(Fixture f, Task task, boolean success, Exception failure, Integer capturedStatus, String wlm) {
@@ -250,8 +270,6 @@ public class QueryCompletedAuditTaskListenerTest {
         assertEquals("wlm", failureDetails(r).get("source"));
         assertEquals(429, r.getAsMap().get(AuditMessage.REST_RESPONSE_STATUS));
         assertEquals("grpA", wlm(r).get("workload_group_id"));
-        assertNull(wlm(r).get("resource_type"));
-        assertNull(wlm(r).get("resource_limit"));
     }
 
     @Test
@@ -290,6 +308,34 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     @Test
+    public void failure_timeout_fromQueryTimeoutExceptionInTheCauseChain() {
+        AuditMessage r = run(
+            new Fixture(true),
+            pplTask(),
+            false,
+            new WrappedQueryException(new QueryTimeoutException("Query execution timed out after 5s")),
+            500,
+            null
+        );
+        assertEquals("cancelled", failureDetails(r).get("type"));
+        assertEquals("timeout", failureDetails(r).get("source"));
+        assertEquals("Query execution timed out after 5s", failureDetails(r).get("message"));
+    }
+
+    @Test
+    public void failureMessage_isTheDeepestNonEmptyMessage() {
+        AuditMessage r = run(
+            new Fixture(true),
+            pplTask(),
+            false,
+            new RuntimeException("Failed to execute PPL: index [x] missing", new RuntimeException("x")),
+            500,
+            null
+        );
+        assertEquals("x", failureDetails(r).get("message"));
+    }
+
+    @Test
     public void failure_cancelApi_fromNonTimeoutCancelReason() {
         AuditMessage r = run(
             new Fixture(true),
@@ -317,6 +363,14 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     @Test
+    public void exceptionWhileCapturing_isSwallowedAndWritesNothing() {
+        Fixture f = new Fixture(true);
+        when(f.auditLog.isQueryCompletedAuditEnabled(any(), anyBoolean())).thenThrow(new IllegalStateException("gate failed"));
+        listener(f).onTaskCompleted(pplTask(), TaskOutcome.SUCCESS);
+        verify(f.auditLog, never()).logQueryCompleted(any());
+    }
+
+    @Test
     public void gateDisabled_writesNothing() {
         Fixture f = new Fixture(false);
         AuditMessage r = run(f, pplTask(), true, null, 200, null);
@@ -334,26 +388,32 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     @Test
-    public void responseDeliveredWithoutCompletion_writesNothing() {
+    public void channelWriteWithoutCompletion_writesNothing() {
         Fixture f = new Fixture(true);
         ThreadPool threadPool = mock(ThreadPool.class);
         when(threadPool.getThreadContext()).thenReturn(f.tc);
-        QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(f.auditLog, mockClusterService(), threadPool);
+        new QueryCompletedAuditTaskListener(f.auditLog, mockClusterService(), threadPool);
 
-        // No onTaskCompleted park: delivery alone must not write.
-        listener.onTaskResponseDelivered(pplTask());
+        send(restContextWithChannel(f.tc, PATH), 200);
         verify(f.auditLog, never()).logQueryCompleted(any());
     }
 
     private static Fixture fixtureWithResultCounts(int columnCount, int rowCount) {
         Fixture f = new Fixture(true);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.RESULT_COLUMN_COUNT_TRANSIENT, columnCount);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.RESULT_ROW_COUNT_TRANSIENT, rowCount);
+        StringBuilder body = new StringBuilder("{\"schema\":[");
+        for (int i = 0; i < columnCount; i++) {
+            body.append(i == 0 ? "" : ",").append("{\"name\":\"c").append(i).append("\",\"type\":\"string\"}");
+        }
+        body.append("],\"datarows\":[");
+        for (int i = 0; i < rowCount; i++) {
+            body.append(i == 0 ? "" : ",").append("[]");
+        }
+        f.responseBody = body.append("],\"total\":").append(rowCount).append(",\"size\":").append(rowCount).append("}").toString();
         return f;
     }
 
     @Test
-    public void success_recordsAuditResultSetFromTransients() {
+    public void success_recordsAuditResultSetFromTheResponseBody() {
         AuditMessage r = run(fixtureWithResultCounts(2, 3), pplTask(), true, null, 200, null);
         assertEquals(3, resultSet(r).get("row_count"));
         assertEquals(2, resultSet(r).get("column_count"));
@@ -380,7 +440,7 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     @Test
-    public void successWithoutResultTransients_omitsAuditResultSet() {
+    public void successWithoutJdbcBody_omitsAuditResultSet() {
         AuditMessage r = run(new Fixture(true), pplTask(), true, null, 200, null);
         assertNull(resultSet(r));
     }
@@ -392,15 +452,14 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     @Test
-    public void secondDeliveryWritesNothing() {
+    public void secondChannelWriteWritesNothing() {
         Fixture f = new Fixture(true);
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
+        final RestAuditContext ctx = restContextWithChannel(f.tc, PATH);
         l.onTaskCompleted(task, TaskOutcome.SUCCESS);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        l.onTaskResponseDelivered(task);
-        l.onTaskResponseDelivered(task);
+        send(ctx, 200);
+        send(ctx, 200);
         verify(f.auditLog, times(1)).logQueryCompleted(any());
     }
 
@@ -409,36 +468,33 @@ public class QueryCompletedAuditTaskListenerTest {
         Fixture f = new Fixture(true);
         QueryCompletedAuditTaskListener l = listener(f);
         CancellableTask task = cancelledPplTask("task cancelled by user");
-        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
+        final RestAuditContext ctx = restContextWithChannel(f.tc, PATH);
         l.onTaskCompleted(task, TaskOutcome.failure(new WrappedQueryException(new RuntimeException("boom"))));
-        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 500);
-        l.onTaskResponseDelivered(task);
+        send(ctx, 500);
         verify(f.auditLog, times(1)).logQueryCompleted(any());
     }
 
     @Test
-    public void nullOutcome_parksNothing() {
+    public void nullOutcome_leavesNothing() {
         Fixture f = new Fixture(true);
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
+        final RestAuditContext ctx = restContextWithChannel(f.tc, PATH);
         l.onTaskCompleted(task, null);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        l.onTaskResponseDelivered(task);
+        send(ctx, 200);
         verify(f.auditLog, never()).logQueryCompleted(any());
     }
 
     @Test
-    public void deliveryClearsParkedEntryEvenWhenWriteFails() {
+    public void failedWriteIsNotRetried() {
         Fixture f = new Fixture(true);
         doThrow(new RuntimeException("audit sink down")).when(f.auditLog).logQueryCompleted(any());
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
+        final RestAuditContext ctx = restContextWithChannel(f.tc, PATH);
         l.onTaskCompleted(task, TaskOutcome.SUCCESS);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        l.onTaskResponseDelivered(task); // write throws, is swallowed; the parked entry is already removed
-        l.onTaskResponseDelivered(task); // entry gone -> no second write attempt
+        send(ctx, 200); // write throws and is swallowed
+        send(ctx, 200);
         verify(f.auditLog, times(1)).logQueryCompleted(any());
     }
 
@@ -486,12 +542,11 @@ public class QueryCompletedAuditTaskListenerTest {
 
         QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(auditLog, mockClusterService(), threadPool);
         Task task = new TestPplTask(QUERY);
-        if (requestPath != null) {
-            tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, requestPath);
-        }
+        final RestAuditContext ctx = requestPath == null ? null : restContextWithChannel(tc, requestPath);
         listener.onTaskCompleted(task, TaskOutcome.SUCCESS);
-        tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        listener.onTaskResponseDelivered(task);
+        if (ctx != null) {
+            send(ctx, 200);
+        }
         return TestAuditlogImpl.messages.size();
     }
 
@@ -505,6 +560,15 @@ public class QueryCompletedAuditTaskListenerTest {
     @Test
     public void flagAloneWithNoDisabledCategoriesKey_writesOneRecord() {
         assertEquals(1, recordsWritten(auditLogWithFilter(Map.of("enable_query_completed", true)), "pplUser", PATH));
+    }
+
+    @Test
+    public void queryCompletedInDisabledCategories_writesNoRecord() {
+        AuditLogImpl auditLog = auditLogWithFilter(
+            Map.of("enable_query_completed", true, "disabled_categories", List.of("QUERY_COMPLETED"))
+        );
+        assertEquals(0, recordsWritten(auditLog, "pplUser", PATH));
+        assertNull(recordForRunWithoutRestRequest(auditLog));
     }
 
     @Test
@@ -572,19 +636,16 @@ public class QueryCompletedAuditTaskListenerTest {
         assertEquals(0, recordsWithIgnoreRequests(List.of(QueryCompletedAuditTaskListener.PPL_ACTION), null));
     }
 
-    // --- onTaskCompleted gates on the 2-arg audit-enabled check before reflecting or parking ---
-
-    /** 2-arg gate off at completion parks nothing, so no record is written even though the 4-arg gate is on. */
+    /** 2-arg gate off at completion leaves nothing pending, so no record is written even though the 4-arg gate is on. */
     @Test
-    public void completionGateOff_parksNothingAndWritesNoRecord() {
+    public void completionGateOff_leavesNothingAndWritesNoRecord() {
         Fixture f = new Fixture(true); // 4-arg gate (writeRecord) on
         when(f.auditLog.isQueryCompletedAuditEnabled(any(), anyBoolean())).thenReturn(false); // 2-arg (completion) gate off
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, PATH);
+        final RestAuditContext ctx = restContextWithChannel(f.tc, PATH);
         l.onTaskCompleted(task, TaskOutcome.SUCCESS);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        l.onTaskResponseDelivered(task);
+        send(ctx, 200);
         verify(f.auditLog, never()).logQueryCompleted(any());
     }
 
@@ -676,26 +737,44 @@ public class QueryCompletedAuditTaskListenerTest {
         assertNull(requestBodyForDescription(new ForeignPplTask("PPL [queryId=a]: x]: " + QUERY)));
     }
 
-    private static Task pplTaskWithId(long id) {
-        Task task = mock(Task.class);
-        when(task.getAction()).thenReturn(QueryCompletedAuditTaskListener.PPL_ACTION);
-        when(task.getId()).thenReturn(id);
-        return task;
-    }
-
-    /** The parked map is bounded; once MAX_PARKED_TASKS newer entries arrive, the eldest is evicted. */
+    /** With no channel to write it, the record is written at completion and nothing is left pending. */
     @Test
-    public void parkedMapEvictsEldestWhenDeliveriesNeverFire() {
+    public void restPathWithoutChannel_writesAtCompletion() {
         Fixture f = new Fixture(true);
         QueryCompletedAuditTaskListener l = listener(f);
-        Task eldest = pplTaskWithId(1L);
-        l.onTaskCompleted(eldest, TaskOutcome.SUCCESS);
-        for (int i = 0; i < QueryCompletedAuditTaskListener.MAX_PARKED_TASKS; i++) {
-            l.onTaskCompleted(pplTaskWithId(1000L + i), TaskOutcome.SUCCESS);
-        }
-        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        l.onTaskResponseDelivered(eldest); // the eldest entry was evicted -> nothing to write
+        RestAuditContext ctx = new RestAuditContext(PATH);
+        f.tc.putTransient(RestAuditContext.TRANSIENT, ctx);
+        l.onTaskCompleted(new TestPplTask(QUERY), TaskOutcome.SUCCESS);
+        verify(f.auditLog, times(1)).logQueryCompleted(any());
+        send(ctx, 200);
+        verify(f.auditLog, times(1)).logQueryCompleted(any());
+        assertEquals(200, f.captured.get().getAsMap().get(AuditMessage.REST_RESPONSE_STATUS));
+    }
+
+    /** With a channel, completion only leaves the record; the channel's write produces it. */
+    @Test
+    public void restPathWithChannel_leavesRecordForTheChannel() {
+        Fixture f = new Fixture(true);
+        QueryCompletedAuditTaskListener l = listener(f);
+        final RestAuditContext ctx = restContextWithChannel(f.tc, PATH);
+        l.onTaskCompleted(new TestPplTask(QUERY), TaskOutcome.SUCCESS);
         verify(f.auditLog, never()).logQueryCompleted(any());
+        send(ctx, 403);
+        verify(f.auditLog, times(1)).logQueryCompleted(any());
+        assertEquals(403, f.captured.get().getAsMap().get(AuditMessage.REST_RESPONSE_STATUS));
+    }
+
+    /** A second PPL task completing in a context whose record is already pending is written at once, not dropped. */
+    @Test
+    public void secondCompletionInSameContext_writesAtCompletion() {
+        Fixture f = new Fixture(true);
+        QueryCompletedAuditTaskListener l = listener(f);
+        final RestAuditContext ctx = restContextWithChannel(f.tc, PATH);
+        l.onTaskCompleted(new TestPplTask(QUERY), TaskOutcome.SUCCESS);
+        l.onTaskCompleted(new TestPplTask(QUERY), TaskOutcome.SUCCESS);
+        verify(f.auditLog, times(1)).logQueryCompleted(any());
+        send(ctx, 200);
+        verify(f.auditLog, times(2)).logQueryCompleted(any());
     }
 
     private static void assertOneRecordForPath(String path) {
@@ -761,28 +840,22 @@ public class QueryCompletedAuditTaskListenerTest {
         ThreadContext tc = new ThreadContext(Settings.EMPTY);
         tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("pluginUser"));
         tc.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN, Origin.LOCAL.toString());
-        // Present on purpose: a client-run record must not copy them even when the context carries them.
-        tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        tc.putTransient(QueryCompletedAuditTaskListener.RESULT_ROW_COUNT_TRANSIENT, 3);
-        tc.putTransient(QueryCompletedAuditTaskListener.RESULT_COLUMN_COUNT_TRANSIENT, 2);
         ThreadPool threadPool = mock(ThreadPool.class);
         when(threadPool.getThreadContext()).thenReturn(tc);
         QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(auditLog, mockClusterService(), threadPool);
         Task task = new ForeignPplTask("PPL: " + QUERY);
+        // No channel: the record is written at completion.
         listener.onTaskCompleted(task, TaskOutcome.SUCCESS);
-        listener.onTaskResponseDelivered(task);
         return TestAuditlogImpl.messages.isEmpty() ? null : TestAuditlogImpl.messages.get(0);
     }
 
-    private static void assertNothingParkedOrWrittenForPath(String path) {
+    private static void assertNothingPendingOrWrittenForPath(String path) {
         Fixture f = new Fixture(true);
         QueryCompletedAuditTaskListener l = listener(f);
         Task task = new TestPplTask(QUERY);
-        f.tc.putTransient(QueryCompletedAuditTaskListener.REQUEST_PATH_TRANSIENT, path);
+        final RestAuditContext ctx = restContextWithChannel(f.tc, path);
         l.onTaskCompleted(task, TaskOutcome.SUCCESS);
-        assertFalse(l.isParked(task.getId()));
-        f.tc.putTransient(QueryCompletedAuditTaskListener.RESPONSE_STATUS_TRANSIENT, 200);
-        l.onTaskResponseDelivered(task);
+        send(ctx, 200);
         verify(f.auditLog, never()).logQueryCompleted(any());
     }
 
@@ -792,17 +865,17 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     @Test
-    public void grammarPathWithTrailingSlash_parksAndWritesNothing() {
-        assertNothingParkedOrWrittenForPath("/_plugins/_ppl/_grammar/");
+    public void grammarPathWithTrailingSlash_leavesAndWritesNothing() {
+        assertNothingPendingOrWrittenForPath("/_plugins/_ppl/_grammar/");
     }
 
     @Test
-    public void grammarPath_parksAndWritesNothing() {
-        assertNothingParkedOrWrittenForPath("/_plugins/_ppl/_grammar");
+    public void grammarPath_leavesAndWritesNothing() {
+        assertNothingPendingOrWrittenForPath("/_plugins/_ppl/_grammar");
     }
 
     @Test
-    public void explainPath_parksAndWritesNothing() {
-        assertNothingParkedOrWrittenForPath("/_plugins/_ppl/_explain");
+    public void explainPath_leavesAndWritesNothing() {
+        assertNothingPendingOrWrittenForPath("/_plugins/_ppl/_explain");
     }
 }
