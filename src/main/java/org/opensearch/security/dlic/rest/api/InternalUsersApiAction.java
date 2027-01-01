@@ -178,7 +178,7 @@ public class InternalUsersApiAction extends AbstractApiAction {
             }
             content.put("name", username);
             // FIXME add better solution for account and internal users
-            final var updateConfiguration = userService.createOrUpdateAccount(content);
+            final var updateConfiguration = userService.createOrUpdateAccount(content, securityConfiguration.configuration());
             // remove extra user in case we deal with the new one. not nice better to redesign account users.
             if (!securityConfiguration.entityExists()) updateConfiguration.remove(securityConfiguration.entityName());
             return ValidationResult.success(SecurityConfiguration.of(content, username, updateConfiguration));

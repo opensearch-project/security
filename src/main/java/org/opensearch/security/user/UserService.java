@@ -65,10 +65,6 @@ public class UserService {
 
     final static String FAILED_ACCOUNT_RETRIEVAL_MESSAGE = "The account specified could not be accessed at this time.";
 
-    private static CType<?> getUserConfigName() {
-        return CType.INTERNALUSERS;
-    }
-
     static final List<String> RESTRICTED_FROM_USERNAME = ImmutableList.of(
         ":" // Not allowed in basic auth, see https://stackoverflow.com/a/33391003/533057
     );
@@ -114,15 +110,18 @@ public class UserService {
      * This function will handle the creation or update of a user account.
      *
      * @param contentAsNode An object node of different account configurations.
+     * @param internalUsersConfiguration The mutable snapshot validated by the caller, including its write preconditions.
      * @return InternalUserConfiguration with the new/updated user
      * @throws UserServiceException
      * @throws IOException
      */
-    public SecurityDynamicConfiguration<?> createOrUpdateAccount(ObjectNode contentAsNode) throws IOException {
+    public SecurityDynamicConfiguration<?> createOrUpdateAccount(
+        ObjectNode contentAsNode,
+        SecurityDynamicConfiguration<?> internalUsersConfiguration
+    ) throws IOException {
 
         SecurityJsonNode securityJsonNode = new SecurityJsonNode(contentAsNode);
 
-        final SecurityDynamicConfiguration<?> internalUsersConfiguration = load(getUserConfigName(), false);
         String accountName = securityJsonNode.get("name").asString();
 
         if (accountName == null || accountName.length() == 0) { // Fail if field is present but empty
