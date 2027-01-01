@@ -12,8 +12,28 @@ import org.apache.lucene.tests.util.LuceneTestCase;
 
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.security.auditlog.AuditLog.Origin;
 
 public class HeaderHelperTests extends LuceneTestCase {
+
+    public void testLocalOriginRequiresDirectOrLocalNodeRequest() {
+        final ThreadContext context = new ThreadContext(Settings.EMPTY);
+        assertFalse(HeaderHelper.isLocalOriginRequest(context));
+        context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN, Origin.LOCAL.toString());
+        assertTrue(HeaderHelper.isLocalOriginRequest(context));
+
+        context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_CHANNEL_TYPE, "transport");
+        assertFalse(HeaderHelper.isLocalOriginRequest(context));
+        context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_INTERCLUSTER_REQUEST, Boolean.TRUE);
+        assertTrue(HeaderHelper.isLocalOriginRequest(context));
+    }
+
+    public void testLocalNodeRequestDoesNotImplyLocalOrigin() {
+        final ThreadContext context = new ThreadContext(Settings.EMPTY);
+        context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN, Origin.REST.toString());
+        context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_INTERCLUSTER_REQUEST, Boolean.TRUE);
+        assertFalse(HeaderHelper.isLocalOriginRequest(context));
+    }
 
     public void testPrivilegedConfigRequestRequiresTrustedHeader() {
         final ThreadContext context = new ThreadContext(Settings.EMPTY);

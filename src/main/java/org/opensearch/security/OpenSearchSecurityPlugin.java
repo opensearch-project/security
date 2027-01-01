@@ -159,7 +159,6 @@ import org.opensearch.security.action.onbehalf.CreateOnBehalfOfTokenAction;
 import org.opensearch.security.action.whoami.TransportWhoAmIAction;
 import org.opensearch.security.action.whoami.WhoAmIAction;
 import org.opensearch.security.auditlog.AuditLog;
-import org.opensearch.security.auditlog.AuditLog.Origin;
 import org.opensearch.security.auditlog.AuditLogSslExceptionHandler;
 import org.opensearch.security.auditlog.NullAuditLog;
 import org.opensearch.security.auditlog.config.AuditConfig;
@@ -1292,8 +1291,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
                 private void storeRequestIdentity(ReaderContext readerContext) {
                     final ThreadContext context = threadPool.getThreadContext();
-                    if (Origin.LOCAL.toString().equals(context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
-                        && (HeaderHelper.isLocalClusterNodeRequest(context) || HeaderHelper.isDirectRequest(context))) {
+                    if (HeaderHelper.isLocalOriginRequest(context)) {
                         readerContext.putInContext(SCROLL_AUTH_LOCAL, Boolean.TRUE);
                     } else {
                         readerContext.putInContext(SCROLL_AUTH_USER, context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER));

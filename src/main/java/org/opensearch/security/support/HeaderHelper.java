@@ -31,12 +31,19 @@ import java.io.Serializable;
 import com.google.common.base.Strings;
 
 import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.security.auditlog.AuditLog.Origin;
 import org.opensearch.security.user.User;
 
 public class HeaderHelper {
 
     public static boolean isLocalClusterNodeRequest(final ThreadContext context) {
         return context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_INTERCLUSTER_REQUEST) == Boolean.TRUE;
+    }
+
+    /** A local origin must also be accompanied by a local cluster node or direct request. */
+    public static boolean isLocalOriginRequest(final ThreadContext context) {
+        return Origin.LOCAL.toString().equals(context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
+            && (isLocalClusterNodeRequest(context) || isDirectRequest(context));
     }
 
     public static boolean isDirectRequest(final ThreadContext context) {

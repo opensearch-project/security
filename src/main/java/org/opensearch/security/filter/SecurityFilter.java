@@ -338,10 +338,7 @@ public class SecurityFilter implements ActionFilter {
 
             }
 
-            if (Origin.LOCAL.toString().equals(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
-                && (localClusterNodeRequest || HeaderHelper.isDirectRequest(threadContext))
-                && (injectedRoles == null)
-                && (user == null)) {
+            if (HeaderHelper.isLocalOriginRequest(threadContext) && injectedRoles == null && user == null) {
 
                 proceedKeepingCause(chain, task, action, request, listener);
                 return;
