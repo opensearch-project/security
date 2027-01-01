@@ -226,12 +226,12 @@ public class SecurityFilter implements ActionFilter {
                 threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, user);
             }
             final boolean userIsAdmin = isUserAdmin(user, adminDns);
-            final boolean fromSameClusterNode = HeaderHelper.isLocalClusterNodeRequest(threadContext);
+            final boolean localClusterNodeRequest = HeaderHelper.isLocalClusterNodeRequest(threadContext);
             final boolean remoteClusterNodeRequest = HeaderHelper.isRemoteClusterNodeRequest(threadContext);
             final boolean confRequest = HeaderHelper.isPrivilegedConfigRequest(threadContext);
             final boolean passThroughRequest = action.startsWith("indices:admin/seq_no") || action.equals(WhoAmIAction.NAME);
 
-            final boolean internalRequest = (fromSameClusterNode || HeaderHelper.isDirectRequest(threadContext))
+            final boolean internalRequest = (localClusterNodeRequest || HeaderHelper.isDirectRequest(threadContext))
                 && action.startsWith("internal:")
                 && !action.startsWith("internal:transport/proxy");
 
@@ -351,11 +351,11 @@ public class SecurityFilter implements ActionFilter {
                     return;
                 }
 
-                if ((fromSameClusterNode || remoteClusterNodeRequest || request.remoteAddress() == null)
+                if ((localClusterNodeRequest || remoteClusterNodeRequest || request.remoteAddress() == null)
                     && !compatConfig.transportInterClusterAuthEnabled()) {
                     proceedKeepingCause(chain, task, action, request, listener);
                     return;
-                } else if ((fromSameClusterNode
+                } else if ((localClusterNodeRequest
                     || remoteClusterNodeRequest
                     || request.remoteAddress() == null
                     || HeaderHelper.isDualModeRequest(threadContext)) && compatConfig.transportInterClusterPassiveAuthEnabled()) {
