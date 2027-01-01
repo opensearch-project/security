@@ -1291,7 +1291,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
                 private void storeRequestIdentity(ReaderContext readerContext) {
                     final ThreadContext context = threadPool.getThreadContext();
-                    if (HeaderHelper.isLocalOriginRequest(context)) {
+                    if (HeaderHelper.isLocallyInitiatedRequest(context)) {
                         readerContext.putInContext(SCROLL_AUTH_LOCAL, Boolean.TRUE);
                     } else {
                         readerContext.putInContext(SCROLL_AUTH_USER, context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER));

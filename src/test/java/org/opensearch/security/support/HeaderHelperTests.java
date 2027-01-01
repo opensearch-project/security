@@ -16,23 +16,27 @@ import org.opensearch.security.auditlog.AuditLog.Origin;
 
 public class HeaderHelperTests extends LuceneTestCase {
 
-    public void testLocalOriginRequiresDirectOrLocalNodeRequest() {
+    public void testLocalOriginRequiresDirectExecutionOrSameClusterTransport() {
         final ThreadContext context = new ThreadContext(Settings.EMPTY);
-        assertFalse(HeaderHelper.isLocalOriginRequest(context));
+        assertFalse(HeaderHelper.isLocallyInitiatedRequest(context));
         context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN, Origin.LOCAL.toString());
-        assertTrue(HeaderHelper.isLocalOriginRequest(context));
+        assertTrue(HeaderHelper.isDirectRequest(context));
+        assertFalse(HeaderHelper.isLocalClusterNodeRequest(context));
+        assertTrue(HeaderHelper.isLocallyInitiatedRequest(context));
 
         context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_CHANNEL_TYPE, "transport");
-        assertFalse(HeaderHelper.isLocalOriginRequest(context));
+        assertFalse(HeaderHelper.isLocallyInitiatedRequest(context));
         context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_INTERCLUSTER_REQUEST, Boolean.TRUE);
-        assertTrue(HeaderHelper.isLocalOriginRequest(context));
+        assertTrue(HeaderHelper.isLocallyInitiatedRequest(context));
     }
 
-    public void testLocalNodeRequestDoesNotImplyLocalOrigin() {
+    public void testRestRequestForwardedBySameClusterNodeKeepsRestOrigin() {
         final ThreadContext context = new ThreadContext(Settings.EMPTY);
         context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN, Origin.REST.toString());
+        context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_CHANNEL_TYPE, "transport");
         context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_INTERCLUSTER_REQUEST, Boolean.TRUE);
-        assertFalse(HeaderHelper.isLocalOriginRequest(context));
+        assertTrue(HeaderHelper.isLocalClusterNodeRequest(context));
+        assertFalse(HeaderHelper.isLocallyInitiatedRequest(context));
     }
 
     public void testPrivilegedConfigRequestRequiresTrustedHeader() {

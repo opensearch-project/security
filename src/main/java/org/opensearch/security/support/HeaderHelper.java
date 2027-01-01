@@ -36,12 +36,19 @@ import org.opensearch.security.user.User;
 
 public class HeaderHelper {
 
+    /**
+     * Checks the immediate transport peer. A node in this cluster can forward a request
+     * that originally arrived over REST and still carries {@link Origin#REST}.
+     */
     public static boolean isLocalClusterNodeRequest(final ThreadContext context) {
         return context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_INTERCLUSTER_REQUEST) == Boolean.TRUE;
     }
 
-    /** A local origin must also be accompanied by a local cluster node or direct request. */
-    public static boolean isLocalOriginRequest(final ThreadContext context) {
+    /**
+     * Requires {@link Origin#LOCAL} and either direct execution or a transport hop
+     * from a node in this cluster. Direct execution includes an absent channel marker.
+     */
+    public static boolean isLocallyInitiatedRequest(final ThreadContext context) {
         return Origin.LOCAL.toString().equals(context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
             && (isLocalClusterNodeRequest(context) || isDirectRequest(context));
     }
