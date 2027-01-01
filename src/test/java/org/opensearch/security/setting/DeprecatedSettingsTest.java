@@ -122,6 +122,30 @@ public class DeprecatedSettingsTest {
     }
 
     @Test
+    public void testForServiceDeprecationMessageOnInternalUsersYamlLoad() throws Exception {
+        ConfigHelper.fromYamlString(
+            "---\n"
+                + "_meta:\n"
+                + "  type: \"internalusers\"\n"
+                + "  config_version: 2\n"
+                + "service_user:\n"
+                + "  hash: \"$2y$12$NmKhjNssNgSIj8iXT7SYxeXvMA1E95a9tCO2ryF5mpHFsmbuKVoGy\"\n"
+                + "  service: true",
+            CType.INTERNALUSERS,
+            DEFAULT_CONFIG_VERSION,
+            0,
+            0
+        );
+        verify(logger).deprecate(
+            "service",
+            "In OpenSearch {} the setting '{}' is deprecated, it should be removed from the relevant config file using the following location information: {}",
+            Version.CURRENT,
+            "service",
+            "In InternalUser, the field is ignored because service accounts were removed"
+        );
+    }
+
+    @Test
     public void testForExceptionOnUnknownAuthcAuthzSettingsOnYamlLoad() throws Exception {
         try {
             ConfigHelper.fromYamlString(

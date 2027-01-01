@@ -165,11 +165,7 @@ public class SecurityRequestHandler<T extends TransportRequest> extends Security
                 return;
             }
 
-            boolean skipSecurityIfDualMode = getThreadContext().getTransient(
-                ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY
-            ) == Boolean.TRUE;
-
-            if (skipSecurityIfDualMode) {
+            if (HeaderHelper.isDualModeRequest(getThreadContext())) {
                 populateDualModeContext(request);
 
                 super.messageReceivedDecorate(request, handler, transportChannel, task);

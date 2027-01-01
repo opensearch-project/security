@@ -96,7 +96,7 @@ public class AllowlistApiAction extends AbstractApiAction {
             .onChangeRequest(RestRequest.Method.PATCH, this::processPatchRequest)
             .onChangeRequest(
                 RestRequest.Method.PUT,
-                request -> loadConfigurationWithRequestContent("config", request).map(this::addEntityToConfig)
+                request -> loadConfigurationWithEntityContent("config", request).map(this::addEntityToConfig)
             )
             .override(RestRequest.Method.DELETE, methodNotImplementedHandler);
     }

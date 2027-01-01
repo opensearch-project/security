@@ -134,7 +134,7 @@ public class SystemIndexSearcherWrapper implements CheckedFunction<DirectoryRead
             return true;
         }
 
-        if ("true".equals(HeaderHelper.getSafeFromHeader(threadContext, ConfigConstants.OPENDISTRO_SECURITY_CONF_REQUEST_HEADER))) {
+        if (HeaderHelper.isPrivilegedConfigRequest(threadContext)) {
             return true;
         }
 

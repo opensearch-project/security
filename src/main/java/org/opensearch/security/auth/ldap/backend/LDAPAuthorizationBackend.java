@@ -12,9 +12,6 @@
 package org.opensearch.security.auth.ldap.backend;
 
 import java.nio.file.Path;
-import java.security.KeyStore;
-import java.security.PrivateKey;
-import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collection;
@@ -41,9 +38,7 @@ import org.opensearch.security.auth.AuthorizationBackend;
 import org.opensearch.security.auth.ldap.util.ConfigConstants;
 import org.opensearch.security.auth.ldap.util.LdapHelper;
 import org.opensearch.security.auth.ldap.util.Utils;
-import org.opensearch.security.auth.ldap2.LDAPCredentialConfig;
-import org.opensearch.security.ssl.util.SSLConfigConstants;
-import org.opensearch.security.support.PemKeyReader;
+import org.opensearch.security.auth.ldap2.LDAPConnectionFactoryFactory;
 import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 
@@ -61,18 +56,9 @@ import org.ldaptive.ReturnAttributes;
 import org.ldaptive.SearchScope;
 import org.ldaptive.sasl.Mechanism;
 import org.ldaptive.sasl.SaslConfig;
-import org.ldaptive.ssl.AllowAnyHostnameVerifier;
-import org.ldaptive.ssl.AllowAnyTrustManager;
-import org.ldaptive.ssl.CredentialConfig;
-import org.ldaptive.ssl.CredentialConfigFactory;
-import org.ldaptive.ssl.SslConfig;
-
-import static org.opensearch.security.ssl.SecureSSLSettings.SSLSetting.SECURITY_SSL_TRANSPORT_KEYSTORE_PASSWORD;
-import static org.opensearch.security.ssl.SecureSSLSettings.SSLSetting.SECURITY_SSL_TRANSPORT_TRUSTSTORE_PASSWORD;
 
 public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
-    private static final List<String> DEFAULT_TLS_PROTOCOLS = Arrays.asList("TLSv1.2", "TLSv1.3");
     static final int ONE_PLACEHOLDER = 1;
     static final int TWO_PLACEHOLDER = 2;
     static final String DEFAULT_ROLEBASE = "";
@@ -129,6 +115,8 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
             DefaultConnectionFactory connFactory = new DefaultConnectionFactory(builder.build());
             try (var conn = connFactory.getConnection()) {
                 conn.open();
+            } finally {
+                connFactory.close();
             }
             return null;
         });
@@ -178,7 +166,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
         ConnectionConfig.Builder builder = ConnectionConfig.builder().url(urlBuilder.toString());
 
-        configureSSL(builder, settings, configPath);
+        LDAPConnectionFactoryFactory.configureSSL(builder, settings, configPath);
         configureBindCredentials(builder, settings);
 
         long connectTimeout = settings.getAsLong(ConfigConstants.LDAP_CONNECT_TIMEOUT, 5000L);
@@ -206,108 +194,6 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
         }
     }
 
-    private static void configureSSL(ConnectionConfig.Builder builder, Settings settings, Path configPath) throws Exception {
-        final boolean enableSSL = settings.getAsBoolean(ConfigConstants.LDAPS_ENABLE_SSL, false);
-        final boolean enableStartTLS = settings.getAsBoolean(ConfigConstants.LDAPS_ENABLE_START_TLS, false);
-
-        if (!enableSSL && !enableStartTLS) {
-            return;
-        }
-
-        final boolean enableClientAuth = settings.getAsBoolean(
-            ConfigConstants.LDAPS_ENABLE_SSL_CLIENT_AUTH,
-            ConfigConstants.LDAPS_ENABLE_SSL_CLIENT_AUTH_DEFAULT
-        );
-        final boolean trustAll = settings.getAsBoolean(ConfigConstants.LDAPS_TRUST_ALL, false);
-        final boolean verifyHostnames = !trustAll
-            && settings.getAsBoolean(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, ConfigConstants.LDAPS_VERIFY_HOSTNAMES_DEFAULT);
-
-        final boolean pem = settings.get(ConfigConstants.LDAPS_PEMTRUSTEDCAS_FILEPATH, null) != null
-            || settings.get(ConfigConstants.LDAPS_PEMTRUSTEDCAS_CONTENT, null) != null;
-
-        SslConfig sslConfig = new SslConfig();
-
-        if (pem) {
-            X509Certificate[] trustCerts = PemKeyReader.loadCertificatesFromStream(
-                PemKeyReader.resolveStream(ConfigConstants.LDAPS_PEMTRUSTEDCAS_CONTENT, settings)
-            );
-            if (trustCerts == null) {
-                trustCerts = PemKeyReader.loadCertificatesFromFile(
-                    PemKeyReader.resolve(ConfigConstants.LDAPS_PEMTRUSTEDCAS_FILEPATH, settings, configPath, !trustAll)
-                );
-            }
-
-            X509Certificate authCert = PemKeyReader.loadCertificateFromStream(
-                PemKeyReader.resolveStream(ConfigConstants.LDAPS_PEMCERT_CONTENT, settings)
-            );
-            if (authCert == null) {
-                authCert = PemKeyReader.loadCertificateFromFile(
-                    PemKeyReader.resolve(ConfigConstants.LDAPS_PEMCERT_FILEPATH, settings, configPath, enableClientAuth)
-                );
-            }
-
-            PrivateKey authKey = PemKeyReader.loadKeyFromStream(
-                settings.get(ConfigConstants.LDAPS_PEMKEY_PASSWORD),
-                PemKeyReader.resolveStream(ConfigConstants.LDAPS_PEMKEY_CONTENT, settings)
-            );
-            if (authKey == null) {
-                authKey = PemKeyReader.loadKeyFromFile(
-                    settings.get(ConfigConstants.LDAPS_PEMKEY_PASSWORD),
-                    PemKeyReader.resolve(ConfigConstants.LDAPS_PEMKEY_FILEPATH, settings, configPath, enableClientAuth)
-                );
-            }
-
-            CredentialConfig cc = CredentialConfigFactory.createX509CredentialConfig(trustCerts, authCert, authKey);
-            sslConfig.setCredentialConfig(cc);
-        } else {
-            KeyStore trustStore = PemKeyReader.loadKeyStore(
-                PemKeyReader.resolve(SSLConfigConstants.SECURITY_SSL_TRANSPORT_TRUSTSTORE_FILEPATH, settings, configPath, !trustAll),
-                SECURITY_SSL_TRANSPORT_TRUSTSTORE_PASSWORD.getSetting(settings),
-                settings.get(SSLConfigConstants.SECURITY_SSL_TRANSPORT_TRUSTSTORE_TYPE)
-            );
-
-            KeyStore keyStore = PemKeyReader.loadKeyStore(
-                PemKeyReader.resolve(SSLConfigConstants.SECURITY_SSL_TRANSPORT_KEYSTORE_FILEPATH, settings, configPath, enableClientAuth),
-                SECURITY_SSL_TRANSPORT_KEYSTORE_PASSWORD.getSetting(settings, SSLConfigConstants.DEFAULT_STORE_PASSWORD),
-                settings.get(SSLConfigConstants.SECURITY_SSL_TRANSPORT_KEYSTORE_TYPE)
-            );
-
-            String keyStorePassword = SECURITY_SSL_TRANSPORT_KEYSTORE_PASSWORD.getSetting(
-                settings,
-                SSLConfigConstants.DEFAULT_STORE_PASSWORD
-            );
-            List<String> trustAliases = settings.getAsList(ConfigConstants.LDAPS_JKS_TRUST_ALIAS, null);
-            String keyAlias = settings.get(ConfigConstants.LDAPS_JKS_CERT_ALIAS, null);
-
-            CredentialConfig cc = LDAPCredentialConfig.of(
-                trustStore,
-                trustAliases == null ? null : trustAliases.toArray(new String[0]),
-                keyStore,
-                keyStorePassword,
-                keyAlias
-            );
-            sslConfig.setCredentialConfig(cc);
-        }
-
-        if (trustAll) {
-            sslConfig.setTrustManagers(new AllowAnyTrustManager());
-        }
-        if (!verifyHostnames) {
-            sslConfig.setHostnameVerifier(new AllowAnyHostnameVerifier());
-        }
-
-        List<String> ciphers = settings.getAsList(ConfigConstants.LDAPS_ENABLED_SSL_CIPHERS, Collections.emptyList());
-        if (!ciphers.isEmpty()) {
-            sslConfig.setEnabledCipherSuites(ciphers.toArray(new String[0]));
-        }
-
-        List<String> protocols = settings.getAsList(ConfigConstants.LDAPS_ENABLED_SSL_PROTOCOLS, DEFAULT_TLS_PROTOCOLS);
-        sslConfig.setEnabledProtocols(protocols.toArray(new String[0]));
-
-        builder.sslConfig(sslConfig);
-        builder.useStartTLS(enableStartTLS);
-    }
-
     @Override
     public User addRoles(User user, AuthenticationContext context) throws OpenSearchSecurityException {
         if (user == null) {
@@ -333,23 +219,20 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
             return user;
         }
 
-        ConnectionFactory connectionFactory = null;
-
-        try {
+        try (LdapHelper ldap = LdapHelper.owning(getConnectionFactory(settings, configPath))) {
             Set<String> additionalRoles = new HashSet<>();
 
             if (dn == null) {
-                connectionFactory = getConnectionFactory(settings, configPath);
 
                 if (isValidDn(authenticatedUser)) {
-                    entry = LdapHelper.lookup(connectionFactory, authenticatedUser, this.returnAttributes, this.shouldFollowReferrals);
+                    entry = ldap.lookup(authenticatedUser, this.returnAttributes, this.shouldFollowReferrals);
                     if (entry == null) {
                         throw new OpenSearchSecurityException("No user '" + authenticatedUser + "' found");
                     }
                 } else {
                     entry = LDAPAuthenticationBackend.exists(
                         user.getName(),
-                        connectionFactory,
+                        ldap,
                         settings,
                         userBaseSettings,
                         this.returnAttributes,
@@ -393,10 +276,6 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
                 userRoleAttributeValue = Utils.getSingleStringValue(userRoleAttribute);
             }
 
-            if (connectionFactory == null) {
-                connectionFactory = getConnectionFactory(settings, configPath);
-            }
-
             if (rolesearchEnabled) {
                 for (Map.Entry<String, Settings> roleSearchSettingsEntry : roleBaseSettings) {
                     Settings roleSearchSettings = roleSearchSettingsEntry.getValue();
@@ -410,8 +289,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
                         )
                         .build();
 
-                    List<LdapEntry> rolesResult = LdapHelper.search(
-                        connectionFactory,
+                    List<LdapEntry> rolesResult = ldap.search(
                         roleSearchSettings.get(ConfigConstants.LDAP_AUTHCZ_BASE, DEFAULT_ROLEBASE),
                         filter,
                         SearchScope.SUBTREE,
@@ -432,6 +310,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
             if (nestedRoleMatcher != null) {
                 final Set<LdapName> nestedReturn = new HashSet<>(ldapRoles);
+                final Map<NestedRoleKey, Integer> expandedDepths = new HashMap<>();
 
                 for (final LdapName roleLdapName : ldapRoles) {
                     Set<Map.Entry<String, Settings>> nameRoleSearchBaseKeys = resultRoleSearchBaseKeys.get(roleLdapName);
@@ -442,24 +321,25 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
                     final Set<LdapName> nestedRoles = resolveNestedRoles(
                         roleLdapName,
-                        connectionFactory,
+                        ldap,
                         userRoleNames,
                         0,
                         rolesearchEnabled,
-                        nameRoleSearchBaseKeys
+                        nameRoleSearchBaseKeys,
+                        expandedDepths
                     );
                     nestedReturn.addAll(nestedRoles);
                 }
 
                 for (final LdapName roleLdapName : nestedReturn) {
-                    final String role = getRoleFromEntry(connectionFactory, roleLdapName, roleName);
+                    final String role = getRoleFromEntry(ldap, roleLdapName, roleName);
                     if (role != null && !excludeRolesMatcher.test(role)) {
                         additionalRoles.add(role);
                     }
                 }
             } else {
                 for (final LdapName roleLdapName : ldapRoles) {
-                    final String role = getRoleFromEntry(connectionFactory, roleLdapName, roleName);
+                    final String role = getRoleFromEntry(ldap, roleLdapName, roleName);
                     if (role != null && !excludeRolesMatcher.test(role)) {
                         additionalRoles.add(role);
                     }
@@ -471,18 +351,33 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
         } catch (final Exception e) {
             throw new OpenSearchSecurityException(e.toString(), e);
-        } finally {
-            closeConnectionFactory(connectionFactory);
         }
     }
 
     protected Set<LdapName> resolveNestedRoles(
         final LdapName roleDn,
-        final ConnectionFactory connectionFactory,
+        final LdapHelper ldap,
         String userRoleName,
         int depth,
         final boolean rolesearchEnabled,
         Set<Map.Entry<String, Settings>> roleSearchBaseSettingsSet
+    ) throws OpenSearchSecurityException, LdapException {
+        return resolveNestedRoles(roleDn, ldap, userRoleName, depth, rolesearchEnabled, roleSearchBaseSettingsSet, new HashMap<>());
+    }
+
+    /**
+     * Resolves the roles that {@code roleDn} is nested in. {@code expandedDepths} is shared by all calls for one user, so a
+     * group reached through several paths or a cycle is looked up and searched once, unless it is reached again at a
+     * smaller depth, where the depth limit allows more of its parents to be resolved.
+     */
+    private Set<LdapName> resolveNestedRoles(
+        final LdapName roleDn,
+        final LdapHelper ldap,
+        String userRoleName,
+        int depth,
+        final boolean rolesearchEnabled,
+        Set<Map.Entry<String, Settings>> roleSearchBaseSettingsSet,
+        final Map<NestedRoleKey, Integer> expandedDepths
     ) throws OpenSearchSecurityException, LdapException {
 
         if (nestedRoleMatcher.test(roleDn.toString())) {
@@ -491,12 +386,20 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
         depth++;
 
+        final NestedRoleKey key = new NestedRoleKey(roleDn, Set.copyOf(roleSearchBaseSettingsSet));
+        final Integer expandedDepth = expandedDepths.get(key);
+        if (expandedDepth != null && expandedDepth <= depth) {
+            // The earlier expansion already added everything this one would find.
+            return Collections.emptySet();
+        }
+        expandedDepths.put(key, depth);
+
         final Set<LdapName> result = new HashSet<>(20);
         final HashMultimap<LdapName, Map.Entry<String, Settings>> resultRoleSearchBaseKeys = HashMultimap.create();
 
         final LdapEntry e0;
         try {
-            e0 = LdapHelper.lookup(connectionFactory, roleDn.toString(), this.returnAttributes, this.shouldFollowReferrals);
+            e0 = ldap.lookup(roleDn.toString(), this.returnAttributes, this.shouldFollowReferrals);
         } catch (LdapException e) {
             if (e.getResultCode() == ResultCode.INVALID_DN_SYNTAX) {
                 log.warn("Skipping nested role with invalid DN {}", roleDn);
@@ -533,8 +436,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
                     .parameters(roleDn.toString(), roleDn.toString())
                     .build();
 
-                List<LdapEntry> foundEntries = LdapHelper.search(
-                    connectionFactory,
+                List<LdapEntry> foundEntries = ldap.search(
                     roleSearchSettings.get(ConfigConstants.LDAP_AUTHCZ_BASE, DEFAULT_ROLEBASE),
                     filter,
                     SearchScope.SUBTREE,
@@ -542,6 +444,12 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
                     this.shouldFollowReferrals
                 );
 
+                log.trace(
+                    "Results for LDAP group search for {} in base {}: {} entries",
+                    roleDn,
+                    roleSearchBaseSettingsEntry.getKey(),
+                    foundEntries.size()
+                );
                 if (foundEntries != null) {
                     for (final LdapEntry entry : foundEntries) {
                         try {
@@ -570,17 +478,22 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
                 final Set<LdapName> in = resolveNestedRoles(
                     nm,
-                    connectionFactory,
+                    ldap,
                     userRoleName,
                     depth,
                     rolesearchEnabled,
-                    nameRoleSearchBaseKeys
+                    nameRoleSearchBaseKeys,
+                    expandedDepths
                 );
                 result.addAll(in);
             }
         }
 
         return result;
+    }
+
+    /** A group DN together with the role search bases used to find the groups it is a member of. */
+    private record NestedRoleKey(LdapName roleDn, Set<Map.Entry<String, Settings>> roleSearchBases) {
     }
 
     @Override
@@ -600,7 +513,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
         return true;
     }
 
-    private String getRoleFromEntry(final ConnectionFactory connectionFactory, final LdapName ldapName, final String role) {
+    private String getRoleFromEntry(final LdapHelper ldap, final LdapName ldapName, final String role) {
         if (ldapName == null || Strings.isNullOrEmpty(role)) {
             return null;
         }
@@ -610,12 +523,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
         }
 
         try {
-            final LdapEntry roleEntry = LdapHelper.lookup(
-                connectionFactory,
-                ldapName.toString(),
-                this.returnAttributes,
-                this.shouldFollowReferrals
-            );
+            final LdapEntry roleEntry = ldap.lookup(ldapName.toString(), this.returnAttributes, this.shouldFollowReferrals);
             if (roleEntry != null) {
                 final LdapAttribute roleAttribute = roleEntry.getAttribute(role);
                 if (roleAttribute != null) {
@@ -628,13 +536,4 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
         return null;
     }
 
-    private static void closeConnectionFactory(ConnectionFactory connectionFactory) {
-        if (connectionFactory instanceof AutoCloseable) {
-            try {
-                ((AutoCloseable) connectionFactory).close();
-            } catch (Exception e) {
-                // ignore
-            }
-        }
-    }
 }

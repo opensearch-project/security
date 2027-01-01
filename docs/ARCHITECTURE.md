@@ -10,7 +10,6 @@
       - [Rest vs Transport flow](#rest-vs-transport-flow)
       - [Plugin Authorization Flows](#plugin-authorization-flows)
       - [Extension On Behalf Of Authorization Flows](#extension-on-behalf-of-authorization-flows)
-      - [Extension Service Account Authorization](#extension-service-account-authorization)
 
 # OpenSearch Security Plugin Architecture
 
@@ -233,36 +232,4 @@ sequenceDiagram
         E->>OS: Return extension response
         OS->>C: Result
     end
-```
-
-#### Extension Service Account Authorization
-
-Service account information is provided to the extension on initialization.  This allows extension to make requests against the OpenSearch Cluster without needing an incoming request.  Since this request is down in the context of a different identity it can have different permissions from that of an On Behalf Of user such as modification to a persistent data store used by the extension.
-
-```mermaid
-sequenceDiagram
-    title Authorization with Service Account
-    autonumber
-    participant C as Client
-    participant E as Extension
-    participant OS as OpenSearch
-    participant SP as SecurityPlugin
-
-    OS->>OS: Initialize Extensions
-    OS->>SP: Register extension service account
-    SP->>OS: Service account token
-    OS->>E: Initialization extension<br>include Service account token
-    Note over E: Extension is initalized
-    C->>E: Request
-    E->>OS: Check extension data store<br>include Service account token
-    OS->>SP: Request
-    SP->>SP: Add Auth information from request context
-    alt Allowed
-        SP->>OS: Continue request
-        OS->>E: REST API Result
-    else Denied
-        SP->>OS: Access denied
-        OS->>E: 403 Forbidden
-    end
-    E->>C: Return extension response
 ```

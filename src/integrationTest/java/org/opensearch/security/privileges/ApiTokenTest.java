@@ -58,10 +58,6 @@ public class ApiTokenTest {
     private static final String OBO_DESCRIPTION = "{\"description\":\"Testing\", \"service\":\"self-issued\"}";
     private static final String signingKey = Base64.getEncoder()
         .encodeToString("jwt signing key for an on behalf of token authentication backend for testing".getBytes(StandardCharsets.UTF_8));
-    private static final String encryptionKey = Base64.getEncoder().encodeToString("encryptionKey".getBytes(StandardCharsets.UTF_8));
-    public static final String ADMIN_USER_NAME = "admin";
-    public static final String REGULAR_USER_NAME = "regular_user";
-    public static final String DEFAULT_PASSWORD = "secret";
     public static final String NEW_PASSWORD = "testPassword123!!";
     public static final String TEST_TOKEN_PAYLOAD = """
         {
@@ -101,7 +97,7 @@ public class ApiTokenTest {
         """;
 
     public static final String CURRENT_AND_NEW_PASSWORDS = "{ \"current_password\": \""
-        + DEFAULT_PASSWORD
+        + TestSecurityConfig.DEFAULT_TEST_PASSWORD
         + "\", \"password\": \""
         + NEW_PASSWORD
         + "\" }";
@@ -111,7 +107,7 @@ public class ApiTokenTest {
     }
 
     private static OnBehalfOfConfig defaultOnBehalfOfConfig() {
-        return new OnBehalfOfConfig().enabled(true).signingKey(signingKey).encryptionKey(encryptionKey);
+        return new OnBehalfOfConfig().enabled(true).signingKey(signingKey).encryptionKey(TestSecurityConfig.DEFAULT_TEST_PASSWORD);
     }
 
     @ClassRule
@@ -495,6 +491,50 @@ public class ApiTokenTest {
             TestRestClient.HttpResponse forbiddenResponse = client.postJson("other-index/_doc", "{\"field\": \"value\"}");
             assertThat(forbiddenResponse.getStatusCode(), equalTo(HttpStatus.SC_FORBIDDEN));
         }
+    }
+
+    @Test
+    public void testDocumentUpdateWithApiToken() {
+        try (TestRestClient client = updateClient("direct", "indices_all")) {
+            client.postJson("update-direct/_update/1", "{\"doc\":{\"field\":\"updated\"}}").assertStatusCode(HttpStatus.SC_OK);
+            assertThat(client.get("update-direct/_doc/1").getTextFromJsonBody("/_source/field"), equalTo("updated"));
+        }
+    }
+
+    @Test
+    public void testDocumentUpdateInBulkWithApiToken() {
+        try (TestRestClient client = updateClient("bulk", "indices_all")) {
+            var response = client.postJson("update-bulk/_bulk", """
+                {"update":{"_id":"1"}}
+                {"doc":{"field":"updated"}}
+                """);
+            response.assertStatusCode(HttpStatus.SC_OK);
+            assertThat(response.getTextFromJsonBody("/items/0/update/result"), equalTo("updated"));
+        }
+    }
+
+    @Test
+    public void testDocumentUpdateWithReadOnlyApiToken() {
+        try (TestRestClient client = updateClient("readonly", "read")) {
+            client.postJson("update-readonly/_update/1", "{\"doc\":{\"field\":\"updated\"}}").assertStatusCode(HttpStatus.SC_FORBIDDEN);
+            assertThat(client.get("update-readonly/_doc/1").getTextFromJsonBody("/_source/field"), equalTo("original"));
+        }
+    }
+
+    private TestRestClient updateClient(String suffix, String permission) {
+        String index = "update-" + suffix;
+        try (TestRestClient admin = cluster.getRestClient(ADMIN_USER)) {
+            admin.putJson(index + "/_doc/1?refresh=true", "{\"field\":\"original\"}").assertStatusCode(HttpStatus.SC_CREATED);
+        }
+        String token = generateApiToken("""
+            {
+              "name": "token-%s",
+              "cluster_permissions": ["indices:data/write/bulk"],
+              "index_permissions": [{"index_pattern": ["%s"], "allowed_actions": ["%s"]}],
+              "duration_seconds": 3600
+            }
+            """.formatted(index, index, permission));
+        return cluster.getRestClient(new BasicHeader("Authorization", "ApiKey " + token));
     }
 
     @Test

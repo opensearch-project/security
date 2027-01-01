@@ -12,9 +12,13 @@
 package org.opensearch.security.auth.ldap2;
 
 import java.security.KeyStore;
+import java.security.PrivateKey;
+import java.security.cert.X509Certificate;
 import java.util.Arrays;
 
 import org.opensearch.security.ssl.config.KeyStoreUtils;
+import org.opensearch.security.ssl.util.SSLConfigConstants;
+import org.opensearch.security.support.PemKeyReader;
 
 import org.ldaptive.ssl.CredentialConfig;
 import org.ldaptive.ssl.CredentialConfigFactory;
@@ -30,6 +34,12 @@ import org.ldaptive.ssl.CredentialConfigFactory;
 public final class LDAPCredentialConfig {
 
     private LDAPCredentialConfig() {}
+
+    public static CredentialConfig fromPem(X509Certificate[] trusted, X509Certificate[] chain, PrivateKey key) throws Exception {
+        String password = SSLConfigConstants.DEFAULT_STORE_PASSWORD;
+        KeyStore keys = PemKeyReader.toKeystore("ldap", password.toCharArray(), chain, key);
+        return of(PemKeyReader.toTruststore("ldap", trusted), null, keys, keys == null ? null : password, null);
+    }
 
     /**
      * @param trustStoreAliases trusted certificate aliases, or {@code null} to trust every certificate of {@code trustStore}

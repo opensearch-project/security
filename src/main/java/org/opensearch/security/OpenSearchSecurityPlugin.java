@@ -49,6 +49,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -64,6 +65,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.lucene.search.QueryCachingPolicy;
 import org.apache.lucene.search.Weight;
+import org.bouncycastle.crypto.CryptoServicesRegistrar;
 import org.bouncycastle.util.encoders.Hex;
 
 import org.opensearch.OpenSearchException;
@@ -98,7 +100,6 @@ import org.opensearch.common.settings.SettingsFilter;
 import org.opensearch.common.util.BigArrays;
 import org.opensearch.common.util.PageCacheRecycler;
 import org.opensearch.common.util.concurrent.ThreadContext;
-import org.opensearch.common.xcontent.XContentConstraints;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.action.ActionResponse;
 import org.opensearch.core.common.io.stream.NamedWriteableRegistry;
@@ -121,14 +122,17 @@ import org.opensearch.identity.PluginSubject;
 import org.opensearch.identity.Subject;
 import org.opensearch.index.IndexModule;
 import org.opensearch.index.cache.query.QueryCache;
+import org.opensearch.index.security.ReadAccessPolicyProvider;
 import org.opensearch.indices.IndicesService;
 import org.opensearch.indices.SystemIndexDescriptor;
+import org.opensearch.plugins.AccessPolicyProviderPlugin;
 import org.opensearch.plugins.ClusterPlugin;
 import org.opensearch.plugins.ExtensiblePlugin;
 import org.opensearch.plugins.ExtensionAwarePlugin;
 import org.opensearch.plugins.IdentityPlugin;
 import org.opensearch.plugins.MapperPlugin;
 import org.opensearch.plugins.Plugin;
+import org.opensearch.plugins.ReloadablePlugin;
 import org.opensearch.plugins.SecureHttpTransportSettingsProvider;
 import org.opensearch.plugins.SecureSettingsFactory;
 import org.opensearch.plugins.SecureTransportSettingsProvider;
@@ -165,6 +169,7 @@ import org.opensearch.security.auditlog.impl.AuditCategory;
 import org.opensearch.security.auditlog.impl.AuditLogImpl;
 import org.opensearch.security.auth.BackendRegistry;
 import org.opensearch.security.auth.RolesInjector;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.authtoken.jwt.LegacyRolesClaimFormat;
 import org.opensearch.security.authtoken.jwt.OnBehalfOfKeys;
 import org.opensearch.security.compliance.ComplianceIndexingOperationListener;
@@ -180,6 +185,7 @@ import org.opensearch.security.configuration.Salt;
 import org.opensearch.security.configuration.SecurityConfigVersionHandler;
 import org.opensearch.security.configuration.SecurityFlsDlsIndexSearcherWrapper;
 import org.opensearch.security.dlic.rest.api.Endpoint;
+import org.opensearch.security.dlic.rest.api.RegisteredActions;
 import org.opensearch.security.dlic.rest.api.SecurityRestApiActions;
 import org.opensearch.security.dlic.rest.api.ssl.CertificatesActionType;
 import org.opensearch.security.dlic.rest.api.ssl.TransportCertificatesInfoNodesAction;
@@ -205,6 +211,7 @@ import org.opensearch.security.privileges.RestLayerPrivilegesEvaluator;
 import org.opensearch.security.privileges.RoleMapper;
 import org.opensearch.security.privileges.actionlevel.RoleBasedActionPrivileges;
 import org.opensearch.security.privileges.dlsfls.DlsFlsBaseContext;
+import org.opensearch.security.privileges.dlsfls.ReadAccessPolicyProviderImpl;
 import org.opensearch.security.resources.PluginDefaultRolesHelper;
 import org.opensearch.security.resources.ResourceAccessControlClient;
 import org.opensearch.security.resources.ResourceAccessHandler;
@@ -227,6 +234,7 @@ import org.opensearch.security.rest.SecurityInfoAction;
 import org.opensearch.security.rest.SecurityWhoAmIAction;
 import org.opensearch.security.rest.TenantInfoAction;
 import org.opensearch.security.securityconf.DynamicConfigFactory;
+import org.opensearch.security.securityconf.DynamicConfigSecrets;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.securityconf.impl.v7.RoleV7;
 import org.opensearch.security.setting.OpensearchDynamicSetting;
@@ -238,12 +246,14 @@ import org.opensearch.security.ssl.ExternalSecurityKeyStore;
 import org.opensearch.security.ssl.OpenSearchSecureSettingsFactory;
 import org.opensearch.security.ssl.OpenSearchSecuritySSLPlugin;
 import org.opensearch.security.ssl.SslExceptionHandler;
+import org.opensearch.security.ssl.config.CertType;
 import org.opensearch.security.ssl.http.netty.ValidatingDispatcher;
 import org.opensearch.security.ssl.transport.DefaultPrincipalExtractor;
 import org.opensearch.security.ssl.transport.PrincipalExtractor;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
 import org.opensearch.security.state.SecurityMetadata;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.FipsMode;
 import org.opensearch.security.support.GuardedSearchOperationWrapper;
 import org.opensearch.security.support.HeaderHelper;
 import org.opensearch.security.support.ModuleInfo;
@@ -297,7 +307,9 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         MapperPlugin,
         IdentityPlugin,
         ExtensionAwarePlugin,
-        ExtensiblePlugin
+        ExtensiblePlugin,
+        ReloadablePlugin,
+        AccessPolicyProviderPlugin
 
 {
 
@@ -314,14 +326,18 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     public static final String PLUGINS_PREFIX = "_plugins/_security";
 
     private boolean sslCertReloadEnabled;
+    // Set in createComponents (not in SSL-only mode); used by the transport SPI's node certificate check.
+    private volatile InterClusterRequestEvaluator nodeCertificateEvaluator;
     private volatile SecurityInterceptor si;
     private volatile PrivilegesConfiguration privilegesConfiguration;
+    private volatile ReadAccessPolicyProvider readAccessPolicyProvider;
     private volatile RoleMapper roleMapper;
     private volatile UserService userService;
     private volatile RestLayerPrivilegesEvaluator restLayerEvaluator;
     private volatile ConfigurationRepository cr;
     private volatile ApiTokenRepository apiTokenRepository;
     private final RolePermissionValidator rolePermissionValidator = new RolePermissionValidator();
+    private final RegisteredActions registeredActions = new RegisteredActions();
     private volatile AdminDNs adminDns;
     private volatile ClusterService cs;
     private volatile AtomicReference<DiscoveryNode> localNode = new AtomicReference<>();
@@ -331,6 +347,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     private volatile Client localClient;
     private final boolean disabled;
     private final Settings pluginSettings;
+    private final DynamicConfigSecrets dynamicConfigSecrets;
     private volatile SecurityTokenManager tokenManager;
     private volatile DynamicConfigFactory dcf;
     private final List<String> demoCertHashes = new ArrayList<String>(3);
@@ -362,8 +379,22 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     }
 
     @Override
+    public ReadAccessPolicyProvider getReadAccessPolicyProvider() {
+        ReadAccessPolicyProvider readAccessPolicyProvider = this.readAccessPolicyProvider;
+        if (readAccessPolicyProvider == null) {
+            // Fail instead of returning no restrictions, so that a changed initialization order cannot disable DLS/FLS
+            throw new IllegalStateException("getReadAccessPolicyProvider() was called before createComponents()");
+        }
+        return readAccessPolicyProvider;
+    }
+
+    @Override
     public void close() throws IOException {
         super.close();
+        if (cr != null) {
+            cr.close();
+        }
+        dynamicConfigSecrets.close();
         if (auditLog != null) {
             auditLog.close();
         }
@@ -600,16 +631,71 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         return settings.getAsBoolean(SECURITY_SSL_CERTIFICATES_HOT_RELOAD_ENABLED, false);
     }
 
-    static void validateFipsMode(final String fipsModeEnvValue, final Settings settings) {
-        if ("true".equalsIgnoreCase(fipsModeEnvValue)) {
+    static void validateFipsMode(final Settings settings) {
+        validateFipsMode(settings, FipsMode.isEnabled(), CryptoServicesRegistrar::isInApprovedOnlyMode);
+    }
+
+    static void validateFipsMode(final Settings settings, final boolean isFipsMode, final BooleanSupplier isInApprovedOnlyMode) {
+        if (isFipsMode) {
+            List<String> violations = new ArrayList<>();
+
+            if (!isInApprovedOnlyMode.getAsBoolean()) {
+                violations.add(
+                    "BCFIPS security provider is not running in FIPS approved-only mode. Ensure cluster is starting with '-Dorg.bouncycastle.fips.approved_only=true'"
+                );
+            }
+
             String hashingAlgorithm = PasswordHasherFactory.ALGORITHM.get(settings);
             if (!PasswordHasherFactory.PBKDF2.equalsIgnoreCase(hashingAlgorithm)) {
-                throw new IllegalStateException(
-                    "FIPS mode is enabled (OPENSEARCH_FIPS_MODE=true) but password hashing algorithm is set to '"
+                violations.add(
+                    "Password hashing algorithm is set to '"
                         + hashingAlgorithm
                         + "'. Only PBKDF2 is allowed in FIPS mode. Set '"
                         + PasswordHasherFactory.ALGORITHM.getKey()
                         + "' to 'pbkdf2'. Note: changing the hashing algorithm requires all existing passwords to be rehashed."
+                );
+            }
+
+            // A configured minimum below that floor would let the API accept passwords the hasher then refuses at runtime.
+            final int minPasswordLength = settings.getAsInt(ConfigConstants.SECURITY_RESTAPI_PASSWORD_MIN_LENGTH, -1);
+            if (minPasswordLength >= 0 && minPasswordLength < PasswordValidator.FIPS_MIN_PASSWORD_LENGTH) {
+                violations.add(
+                    "Password minimum length '%s' is set to %d, but FIPS mode requires at least %d characters because shorter passwords cannot be hashed with PBKDF2."
+                        .formatted(
+                            ConfigConstants.SECURITY_RESTAPI_PASSWORD_MIN_LENGTH,
+                            minPasswordLength,
+                            PasswordValidator.FIPS_MIN_PASSWORD_LENGTH
+                        )
+                );
+            }
+
+            final int pbkdf2Length = PasswordHasherFactory.PBKDF2_LENGTH.get(settings);
+            if (pbkdf2Length < PasswordHasherFactory.FIPS_MIN_PBKDF2_LENGTH) {
+                violations.add(
+                    "PBKDF2 key length '%s' is set to %d bits, but FIPS mode requires at least %d bits (NIST SP 800-132).".formatted(
+                        PasswordHasherFactory.PBKDF2_LENGTH.getKey(),
+                        pbkdf2Length,
+                        PasswordHasherFactory.FIPS_MIN_PBKDF2_LENGTH
+                    )
+                );
+            }
+
+            final int pbkdf2Iterations = PasswordHasherFactory.PBKDF2_ITERATIONS.get(settings);
+            if (pbkdf2Iterations < PasswordHasherFactory.FIPS_MIN_PBKDF2_ITERATIONS) {
+                violations.add(
+                    "PBKDF2 iteration count '%s' is set to %d, but FIPS mode requires at least %d, the minimum that NIST SP 800-132 recommends."
+                        .formatted(
+                            PasswordHasherFactory.PBKDF2_ITERATIONS.getKey(),
+                            pbkdf2Iterations,
+                            PasswordHasherFactory.FIPS_MIN_PBKDF2_ITERATIONS
+                        )
+                );
+            }
+
+            if (!violations.isEmpty()) {
+                throw new IllegalStateException(
+                    "FIPS mode is enabled (OPENSEARCH_FIPS_MODE=true) but the following configuration issues were found:\n- "
+                        + String.join("\n- ", violations)
                 );
             }
         }
@@ -619,6 +705,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         super(settings, configPath, isDisabled(settings));
 
         this.pluginSettings = settings;
+        this.dynamicConfigSecrets = new DynamicConfigSecrets(settings);
         disabled = isDisabled(settings);
         sslCertReloadEnabled = isSslCertReloadEnabled(settings);
 
@@ -748,7 +835,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             );
         }
 
-        validateFipsMode(System.getenv("OPENSEARCH_FIPS_MODE"), settings);
+        validateFipsMode(settings);
 
         if (!client && !settings.getAsBoolean(ConfigConstants.SECURITY_ALLOW_UNSAFE_DEMOCERTIFICATES, false)) {
             // check for demo certificates
@@ -1001,7 +1088,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                         rsIndexHandler,
                         resourcePluginInfo,
                         apiTokenRepository,
-                        rolePermissionValidator
+                        rolePermissionValidator,
+                        registeredActions
                     )
                 );
 
@@ -1184,6 +1272,9 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
             indexModule.addSearchOperationListener(new GuardedSearchOperationWrapper() {
 
+                private static final String SCROLL_AUTH_LOCAL = "_opendistro_security_scroll_auth_local";
+                private static final String SCROLL_AUTH_USER = "_opendistro_security_scroll_auth";
+
                 @Override
                 public void onPreQueryPhase(SearchContext context) {
                     dlsFlsValve.handleSearchContext(context, threadPool);
@@ -1191,43 +1282,29 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
                 @Override
                 public void onNewReaderContext(ReaderContext readerContext) {
-                    final boolean localClusterNodeRequest = HeaderHelper.isLocalClusterNodeRequest(threadPool.getThreadContext());
-                    if (Origin.LOCAL.toString()
-                        .equals(threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
-                        && (localClusterNodeRequest || HeaderHelper.isDirectRequest(threadPool.getThreadContext()))
-
-                    ) {
-                        readerContext.putInContext("_opendistro_security_scroll_auth_local", Boolean.TRUE);
-                    } else {
-                        readerContext.putInContext(
-                            "_opendistro_security_scroll_auth",
-                            threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER)
-                        );
-                    }
+                    storeRequestIdentity(readerContext);
                 }
 
                 @Override
                 public void onNewScrollContext(ReaderContext readerContext) {
-                    final boolean localClusterNodeRequest = HeaderHelper.isLocalClusterNodeRequest(threadPool.getThreadContext());
-                    if (Origin.LOCAL.toString()
-                        .equals(threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
-                        && (localClusterNodeRequest || HeaderHelper.isDirectRequest(threadPool.getThreadContext()))
+                    storeRequestIdentity(readerContext);
+                }
 
-                    ) {
-                        readerContext.putInContext("_opendistro_security_scroll_auth_local", Boolean.TRUE);
+                private void storeRequestIdentity(ReaderContext readerContext) {
+                    final ThreadContext context = threadPool.getThreadContext();
+                    if (Origin.LOCAL.toString().equals(context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
+                        && (HeaderHelper.isLocalClusterNodeRequest(context) || HeaderHelper.isDirectRequest(context))) {
+                        readerContext.putInContext(SCROLL_AUTH_LOCAL, Boolean.TRUE);
                     } else {
-                        readerContext.putInContext(
-                            "_opendistro_security_scroll_auth",
-                            threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER)
-                        );
+                        readerContext.putInContext(SCROLL_AUTH_USER, context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER));
                     }
                 }
 
                 @Override
                 public void validateReaderContext(ReaderContext readerContext, TransportRequest transportRequest) {
                     if (transportRequest instanceof InternalScrollSearchRequest) {
-                        final Object _isLocal = readerContext.getFromContext("_opendistro_security_scroll_auth_local");
-                        final Object _user = readerContext.getFromContext("_opendistro_security_scroll_auth");
+                        final Object _isLocal = readerContext.getFromContext(SCROLL_AUTH_LOCAL);
+                        final Object _user = readerContext.getFromContext(SCROLL_AUTH_USER);
                         if (_user != null && (_user instanceof User)) {
                             final User scrollUser = (User) _user;
                             final User currentUser = threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
@@ -1525,6 +1602,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     ) {
         sslConfig.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
         if (sslConfig.isSslOnlyMode()) {
+            // In SSL-only mode, Security applies no DLS/FLS/field masking, like the DLS/FLS valve and reader wrapper
+            readAccessPolicyProvider = ReadAccessPolicyProvider.unrestricted();
             initStandaloneAuditIfEnabled(localClient, threadPool, clusterService, environment);
             return super.createComponents(
                 localClient,
@@ -1548,6 +1627,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         final List<Object> components = new ArrayList<Object>();
 
         if (client || disabled) {
+            // Without an active Security plugin, there are no DLS/FLS/field masking restrictions
+            readAccessPolicyProvider = ReadAccessPolicyProvider.unrestricted();
             if (disabled) {
                 initStandaloneAuditIfEnabled(localClient, threadPool, clusterService, environment);
             }
@@ -1567,6 +1648,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         final IndexNameExpressionResolver resolver = new IndexNameExpressionResolver(threadPool.getThreadContext());
 
         final InterClusterRequestEvaluator interClusterRequestEvaluator = InterClusterRequestEvaluatorFactory.create(settings);
+        nodeCertificateEvaluator = interClusterRequestEvaluator;
 
         UserFactory userFactory = new UserFactory.Caching(settings);
 
@@ -1616,7 +1698,9 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         userService = new UserService(cs, cr, passwordHasher, settings, localClient);
 
         final XFFResolver xffResolver = new XFFResolver(threadPool);
-        backendRegistry = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, cih);
+        final PasswordVerificationThrottle passwordVerificationThrottle = new PasswordVerificationThrottle(settings);
+        passwordVerificationThrottle.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
+        backendRegistry = new BackendRegistry(settings, adminDns, xffResolver, auditLog, threadPool, cih, passwordVerificationThrottle);
         backendRegistry.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
         cr.subscribeOnChange(configMap -> { backendRegistry.invalidateCache(); });
 
@@ -1631,7 +1715,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         this.roleMapper = roleMapper;
         // Secure settings are only readable during node construction, so the keystore keys are loaded here.
         final OnBehalfOfKeys oboKeystoreKeys = OnBehalfOfKeys.load(settings, configPath);
-        tokenManager = new SecurityTokenManager(cs, threadPool, userService, roleMapper, oboKeystoreKeys);
+        tokenManager = new SecurityTokenManager(cs, threadPool, roleMapper, oboKeystoreKeys);
         apiTokenRepository = new ApiTokenRepository(localClient, clusterService);
 
         PrivilegesConfiguration privilegesConfiguration = new PrivilegesConfiguration(
@@ -1654,6 +1738,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         this.privilegesConfiguration = privilegesConfiguration;
 
         dlsFlsBaseContext = new DlsFlsBaseContext(privilegesConfiguration, threadPool.getThreadContext(), adminDns);
+        readAccessPolicyProvider = new ReadAccessPolicyProviderImpl(dlsFlsBaseContext);
 
         if (sslConfig.isSslOnlyMode()) {
             dlsFlsValve = new DlsFlsRequestValve.NoopDlsFlsRequestValve();
@@ -1736,8 +1821,10 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             threadPool,
             cih,
             passwordHasher,
+            passwordVerificationThrottle,
             apiTokenRepository,
-            oboKeystoreKeys
+            oboKeystoreKeys,
+            dynamicConfigSecrets
         );
         dcf.registerDCFListener(backendRegistry);
         dcf.registerDCFListener(compatConfig);
@@ -1801,6 +1888,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         components.add(passwordHasher);
         components.add(apiTokenRepository);
         components.add(rolePermissionValidator);
+        components.add(registeredActions);
 
         components.add(sslSettingsManager);
         if (isSslCertReloadEnabled(settings) && sslCertificatesHotReloadEnabled(settings)) {
@@ -1852,6 +1940,9 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         if (!sslConfig.isSslOnlyMode()) {
             builder.put(NetworkModule.TRANSPORT_TYPE_KEY, "org.opensearch.security.ssl.http.netty.SecuritySSLNettyTransport");
             builder.put(NetworkModule.HTTP_TYPE_KEY, "org.opensearch.security.http.SecurityHttpServerTransport");
+            if (FipsMode.isEnabled() && !settings.hasValue(ConfigConstants.SECURITY_RESTAPI_PASSWORD_MIN_LENGTH)) {
+                builder.put(ConfigConstants.SECURITY_RESTAPI_PASSWORD_MIN_LENGTH, PasswordValidator.FIPS_MIN_PASSWORD_LENGTH);
+            }
         }
         return builder.build();
     }
@@ -1860,6 +1951,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     public List<Setting<?>> getSettings() {
         List<Setting<?>> settings = new ArrayList<Setting<?>>();
         settings.addAll(super.getSettings());
+        settings.add(DynamicConfigSecrets.SETTING);
 
         settings.add(Setting.boolSetting(ConfigConstants.SECURITY_SSL_ONLY, false, Property.NodeScope, Property.Filtered));
 
@@ -2085,6 +2177,15 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         settings.add(
             Setting.simpleString(
                 ConfigConstants.SECURITY_AUDIT_CONFIG_DEFAULT_PREFIX + ConfigConstants.SECURITY_AUDIT_OPENSEARCH_TYPE,
+                Property.NodeScope,
+                Property.Filtered
+            )
+        );
+        // TODO: default to true in 4.0
+        settings.add(
+            Setting.boolSetting(
+                ConfigConstants.SECURITY_AUDIT_CONFIG_DEFAULT_PREFIX + ConfigConstants.SECURITY_AUDIT_OPENSEARCH_INDEX_TEMPLATE_ENABLED,
+                false,
                 Property.NodeScope,
                 Property.Filtered
             )
@@ -2417,6 +2518,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 Property.NodeScope
             )
         );
+        // Registered in every mode, because SecurityRestApiActions registers an update consumer wherever it is built.
+        settings.add(SecuritySettings.RESTAPI_MAX_STRING_LENGTH);
 
         if (!sslConfig.isSslOnlyMode()) {
             settings.add(
@@ -2464,6 +2567,10 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             settings.add(Setting.boolSetting(ConfigConstants.SECURITY_DISABLED, false, Property.NodeScope, Property.Filtered));
 
             settings.add(SecuritySettings.CACHE_TTL_SETTING);
+            settings.add(SecuritySettings.PASSWORD_VERIFICATION_THROTTLING_ENABLED_SETTING);
+            settings.add(SecuritySettings.MAX_CONCURRENT_PASSWORD_VERIFICATIONS_SETTING);
+            settings.add(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_TTL_SETTING);
+            settings.add(SecuritySettings.INCORRECT_CREDENTIAL_CACHE_MAX_SIZE_SETTING);
 
             // Security
             settings.add(
@@ -2532,16 +2639,6 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                     ConfigConstants.SECURITY_RESTAPI_PASSWORD_SCORE_BASED_VALIDATION_STRENGTH,
                     PasswordValidator.ScoreStrength.STRONG.name(),
                     PasswordValidator.ScoreStrength::fromConfiguration,
-                    Property.NodeScope,
-                    Property.Filtered
-                )
-            );
-            settings.add(
-                Setting.intSetting(
-                    ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH,
-                    ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT,
-                    1,
-                    XContentConstraints.DEFAULT_MAX_STRING_LEN,
                     Property.NodeScope,
                     Property.Filtered
                 )
@@ -2697,6 +2794,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
             settings.add(SecuritySettings.USER_ATTRIBUTE_SERIALIZATION_ENABLED_SETTING);
             settings.add(SecuritySettings.DLS_WRITE_BLOCKED);
+            settings.add(DlsFlsValveImpl.Mode.SETTING);
 
             settings.add(Setting.groupSetting(ConfigConstants.OPENSEARCH_SECURITY_DLS_REQUEST_HEADERS_CONFIG + ".", Property.NodeScope
             // do not make this Property.Dynamic - as a security measure,
@@ -2715,6 +2813,16 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
             ResourceSharingFeatureFlagSetting.RESOURCE_SHARING_ENABLED_UPGRADER,
             ResourceSharingProtectedResourcesSetting.PROTECTED_TYPES_UPGRADER
         );
+    }
+
+    @Override
+    public void reload(Settings settings) {
+        DynamicConfigFactory factory = dcf;
+        if (factory == null) {
+            dynamicConfigSecrets.reload(settings);
+        } else {
+            factory.reloadSecrets(settings);
+        }
     }
 
     @Override
@@ -2912,9 +3020,46 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 sslSettingsManager,
                 evaluateSslExceptionHandler(),
                 securityRestHandler,
-                sslConfig
+                sslConfig,
+                migrateSettings(settings),
+                this::isNodeCertificate
             )
         );
+    }
+
+    /**
+     * Whether a peer certificate chain is a node of this cluster, by the rules transport uses for inter-node requests
+     * (nodes_dn, the dynamic nodes DN list, the node OID). Empty in SSL-only mode, where no evaluator exists.
+     */
+    private Optional<Boolean> isNodeCertificate(final X509Certificate[] peerCerts) {
+        final InterClusterRequestEvaluator evaluator = nodeCertificateEvaluator;
+        if (evaluator == null) {
+            return Optional.empty();
+        }
+        // The node's own transport certificates, as the transport passes its local certificates: the OID evaluator
+        // compares them with the peer.
+        final X509Certificate[] localCerts = sslSettingsManager.sslContextHandler(CertType.TRANSPORT)
+            .map(
+                handler -> handler.keyMaterialCertificates()
+                    .map(org.opensearch.security.ssl.config.Certificate::x509Certificate)
+                    .toArray(X509Certificate[]::new)
+            )
+            .orElse(null);
+        return isNodeCertificate(evaluator, principalExtractor, localCerts, peerCerts);
+    }
+
+    static Optional<Boolean> isNodeCertificate(
+        final InterClusterRequestEvaluator evaluator,
+        final PrincipalExtractor principalExtractor,
+        final X509Certificate[] localCerts,
+        final X509Certificate[] peerCerts
+    ) {
+        if (evaluator == null || principalExtractor == null || peerCerts == null || peerCerts.length == 0) {
+            return Optional.empty();
+        }
+        final String principal = principalExtractor.extractPrincipal(peerCerts[0], PrincipalExtractor.Type.TRANSPORT);
+        // There is no transport request for this check; the built-in evaluators (nodes_dn, OID) do not read it.
+        return Optional.of(evaluator.isInterClusterRequest(null, localCerts, peerCerts, principal));
     }
 
     @Override

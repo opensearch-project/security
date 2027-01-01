@@ -25,10 +25,15 @@ import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.security.support.ConfigConstants;
 
 /**
- * Defines which indices and documents are implicitly accessible although a user does not have
- * explicit permissions for it. This is required for executing TLQ in DLS queries. In this case
- * the user does not have direct access to the index for the term lookup. However, we need to allow
- * access for executing the actual TLQ. The document allow list is scoped to individual requests.
+ * Grants temporary access to documents or indices through an internal {@link ThreadContext} header.
+ * A role-defined document-level security policy uses this grant to fetch terms from a lookup document
+ * that the caller may lack permission to read. Dashboards multitenancy also uses it for redirected
+ * index access.
+ * <p>
+ * An entry with a document ID permits a matching GET. An entry with {@link #ANY_DOCUMENT_ID}
+ * permits search and index-settings requests when every requested index has such an entry.
+ * The header can propagate to child requests, so the caller of {@link #applyTo} determines
+ * the grant's scope through the thread context in which it dispatches the request.
  */
 public class DocumentAllowList {
 

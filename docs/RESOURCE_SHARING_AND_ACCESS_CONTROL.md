@@ -621,6 +621,20 @@ The **Migration API** is a one-time utility for cluster admins to migrate legacy
 ### **Description:**
 Read documents from a plugin’s index and migrate ownership and backend role-based access into the centralized sharing model.
 
+A type can be migrated before it is in `protected_types`. A protected type requires every resource to have a sharing record. So when a type with resources and no records becomes protected, each resource returns 403 until it is migrated. To avoid that:
+
+1. Migrate the type while it is not protected.
+2. Add it to `protected_types`.
+3. Run the same migrate call again.
+
+While a type is not protected, nothing keeps its records current. So the records that migrate writes for such a type carry a mark, and the response lists the type in `unprotectedTypes`. The call after protection handles the marked records:
+
+- It replaces each marked record from its document, so a change of owner or backend roles since the first call is in the record. The response lists these records in `refreshedRecords`.
+- It deletes each marked record whose resource is gone, so a new resource with the same id does not take the old record. The response lists these records in `removedRecords`.
+- It creates records for the resources written between the two calls.
+
+A share, revoke or patch through the sharing API rewrites a record without its mark, so the next migrate call keeps that record as it is, with the grants of the first call. Until step 3 runs, a marked record does not show changes made to the resource after the first call. A record whose document changes while step 3 runs keeps its mark, and the next migrate call replaces it.
+
 **Request Body**
 
 | Parameter              | Type   | Required | Description                                                                                                                                         |
@@ -630,6 +644,29 @@ Read documents from a plugin’s index and migrate ownership and backend role-ba
 | `backend_roles_path`   | string | yes      | JSON Pointer to the backend_roles field (must point to a JSON array)                                                                                |
 | `default_owner`        | string | yes      | Name of the user to be used as owner for resource without owner information                                                                         |
 | `default_access_level` | object | yes      | Default access level to assign migrated backend_roles. Must be one from the available action-groups for this type. See `resource-access-levels.yml`. |
+| `inherit_from`         | object | no       | `resource_type`, `id_path` and an optional `access_levels` map. Each document takes its owner, tenant and sharing from the record of the `resource_type` resource whose id is at `id_path`. See below. |
+| `query`                | object | no       | Query DSL object. Only the documents in `source_index` that match it are migrated. Without it, every document is read. It can use `bool`, `constant_score`, `term`, `terms` without a lookup, `exists`, `ids` and `match_all`. |
+| `general_access`       | object | no       | Access level per resource type. Every record that the call creates for the type gets this `general_access`, so every authenticated user has that access. The type must be stored in `source_index`. A marked record that the call replaces also gets it. Other existing records do not change: the response lists them in `existingWithoutGeneralAccess`. |
+
+Use `query` when an index holds documents that are not resources, or to migrate an index in parts. For example, `{"bool": {"must_not": {"exists": {"field": "chunk_number"}}}}` leaves out the chunk documents of a model index. A document that the query leaves out is not read, so it is not listed in `skippedResources`.
+
+Use `query` and `general_access` together to migrate a resource that was public. Migrate the public documents first with `general_access`, then the rest of the index without it. A second call skips the records that the first call created.
+
+**Owner of a child resource**
+
+When a document has no value at its owner path and its provider declares `parentType()` and `parentIdField()`, the migrated record takes `created_by` and the tenant from the parent's sharing record, as a child written under a plugin subject does. The child gets no copy of the parent's recipients: they reach it through `parent_id` when its access is checked, so a later change to the parent's sharing also applies to the child. The child keeps the backend roles at its own `backend_roles_path`. In one call, children that take their owner from a parent are migrated after the other documents, and a child whose parent is also such a child is migrated after it. When the parent document exists but has no record yet, the child is not migrated and counts as failed; migrate the parents first and run the call again. When the parent document is gone, the child gets `default_owner`. A second run does not change the owner of an existing record, so migrate the parent type first: when the parent type is in another index that has no sharing records yet, the call answers 400. The response lists children that took their owner from a parent in `resourcesWithParentOwner`.
+
+**Sharing from another resource**
+
+`inherit_from` is for a type whose access moves from another resource type onto each resource, for example from a group onto the models in it. Each document whose `id_path` holds an id takes the sharing of that resource's record. It also takes the owner and tenant when it has no owner of its own. The record gets no `parent_id`, so a later change to the other resource does not apply to it. `access_levels` maps an access level of `resource_type` to one of the document's type; a level that is not in the map keeps its name. A level with no recipients is skipped. A document is not migrated, and counts as failed, in two cases. Its source record has a level with no counterpart for its type, or the resource at `id_path` exists but has no sharing record; migrate the `resource_type` index first. When that resource is gone, the document gets `default_owner` and no sharing. A rerun does not copy sharing onto a record that exists. A `general_access` in the request replaces the one that the document takes from that resource. `resource_type` must be a registered type. `inherit_from` applies to every type in `source_index`. The call answers 400 when a document's type declares a parent through `parentType()`. The index listener adds that parent back on the next write, and the copied sharing would then remain after a revoke on the parent. The 400 for a parent index that has no sharing records yet applies here too.
+
+```json
+"inherit_from": {
+  "resource_type": "ml-model-group",
+  "id_path": "/model_group_id",
+  "access_levels": { "ml_read_only": "ml_read_only" }
+}
+```
 
 **Example Request**
 `POST /_plugins/_security/api/resources/migrate`
@@ -653,7 +690,12 @@ Read documents from a plugin’s index and migrate ownership and backend role-ba
 {
   "summary": "Migration complete. migrated 10; skippedNoType 1; skippedExisting 0; failed 1",
   "resourcesWithDefaultOwner": ["doc-17"],
-  "skippedResources": ["doc-22"]
+  "resourcesWithParentOwner": ["doc-31"],
+  "existingWithoutGeneralAccess": [],
+  "skippedResources": ["doc-22"],
+  "refreshedRecords": [],
+  "removedRecords": [],
+  "unprotectedTypes": []
 }
 ```
 

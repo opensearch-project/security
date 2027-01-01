@@ -32,6 +32,7 @@ import org.opensearch.security.auth.Destroyable;
 import org.opensearch.security.auth.ImpersonationBackend;
 import org.opensearch.security.auth.ldap.backend.LDAPAuthenticationBackend;
 import org.opensearch.security.auth.ldap.util.ConfigConstants;
+import org.opensearch.security.auth.ldap.util.LdapHelper;
 import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 import org.opensearch.security.util.SettingsBasedSSLConfigurator.SSLConfigException;
@@ -52,10 +53,9 @@ public class LDAPAuthenticationBackend2 implements AuthenticationBackend, Impers
 
     private final Settings settings;
 
-    private PooledConnectionFactory pooledConnectionFactory;
-    private ConnectionFactory connectionFactory;
-    private ConnectionFactory authConnectionFactory;
-    private LDAPUserSearcher userSearcher;
+    private final ConnectionFactory connectionFactory;
+
+    private final LDAPUserSearcher userSearcher;
     private final int customAttrMaxValueLen;
     private final WildcardMatcher allowlistedCustomLdapAttrMatcher;
     private final String[] returnAttributes;
@@ -66,23 +66,27 @@ public class LDAPAuthenticationBackend2 implements AuthenticationBackend, Impers
 
         LDAPConnectionFactoryFactory ldapConnectionFactoryFactory = new LDAPConnectionFactoryFactory(settings, configPath);
 
-        this.pooledConnectionFactory = ldapConnectionFactoryFactory.createPooledConnectionFactory();
-        this.connectionFactory = ldapConnectionFactoryFactory.createConnectionFactory(this.pooledConnectionFactory);
+        try {
+            this.connectionFactory = ldapConnectionFactoryFactory.createConnectionFactory();
 
-        if (this.pooledConnectionFactory != null) {
-            this.authConnectionFactory = ldapConnectionFactoryFactory.createBasicConnectionFactory();
-        } else {
-            this.authConnectionFactory = this.connectionFactory;
+            this.userSearcher = new LDAPUserSearcher(settings);
+            this.returnAttributes = settings.getAsList(ConfigConstants.LDAP_RETURN_ATTRIBUTES, Arrays.asList(ReturnAttributes.ALL.value()))
+                .toArray(new String[0]);
+            this.shouldFollowReferrals = settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT);
+            customAttrMaxValueLen = settings.getAsInt(ConfigConstants.LDAP_CUSTOM_ATTR_MAXVAL_LEN, 36);
+            allowlistedCustomLdapAttrMatcher = WildcardMatcher.from(
+                settings.getAsList(ConfigConstants.LDAP_CUSTOM_ATTR_WHITELIST, Collections.singletonList("*"))
+            );
+        } catch (Exception e) {
+            // The pool is already open, and this backend will never be destroyed otherwise
+            try {
+                destroy();
+            } catch (Exception cleanupFailure) {
+                // Keep the original failure as the cause
+                e.addSuppressed(cleanupFailure);
+            }
+            throw e;
         }
-
-        this.userSearcher = new LDAPUserSearcher(settings);
-        this.returnAttributes = settings.getAsList(ConfigConstants.LDAP_RETURN_ATTRIBUTES, Arrays.asList(ReturnAttributes.ALL.value()))
-            .toArray(new String[0]);
-        this.shouldFollowReferrals = settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT);
-        customAttrMaxValueLen = settings.getAsInt(ConfigConstants.LDAP_CUSTOM_ATTR_MAXVAL_LEN, 36);
-        allowlistedCustomLdapAttrMatcher = WildcardMatcher.from(
-            settings.getAsList(ConfigConstants.LDAP_CUSTOM_ATTR_WHITELIST, Collections.singletonList("*"))
-        );
     }
 
     @Override
@@ -96,7 +100,10 @@ public class LDAPAuthenticationBackend2 implements AuthenticationBackend, Impers
         byte[] password = context.getCredentials().getPassword();
 
         try {
-            LdapEntry entry = userSearcher.exists(connectionFactory, user, this.returnAttributes, this.shouldFollowReferrals);
+            LdapEntry entry;
+            try (LdapHelper ldap = new LdapHelper(connectionFactory)) {
+                entry = userSearcher.exists(ldap, user, this.returnAttributes, this.shouldFollowReferrals);
+            }
 
             // fake a user that no exists
             // makes guessing if a user exists or not harder when looking on the
@@ -166,13 +173,8 @@ public class LDAPAuthenticationBackend2 implements AuthenticationBackend, Impers
         return AccessController.doPrivileged(() -> {
             String userName = user.getName();
 
-            try {
-                LdapEntry userEntry = this.userSearcher.exists(
-                    connectionFactory,
-                    userName,
-                    this.returnAttributes,
-                    this.shouldFollowReferrals
-                );
+            try (LdapHelper ldap = new LdapHelper(connectionFactory)) {
+                LdapEntry userEntry = this.userSearcher.exists(ldap, userName, this.returnAttributes, this.shouldFollowReferrals);
 
                 if (userEntry != null) {
                     return Optional.of(
@@ -197,7 +199,7 @@ public class LDAPAuthenticationBackend2 implements AuthenticationBackend, Impers
 
     private void authenticateByLdapServer(final String dn, byte[] password) throws LdapException {
         // Create a new connection factory with the user's credentials for authentication
-        ConnectionConfig originalConfig = ((DefaultConnectionFactory) authConnectionFactory).getConnectionConfig();
+        ConnectionConfig originalConfig = connectionFactory.getConnectionConfig();
         ConnectionConfig authConfig = ConnectionConfig.builder()
             .url(originalConfig.getLdapUrl())
             .connectionStrategy(originalConfig.getConnectionStrategy())
@@ -213,16 +215,17 @@ public class LDAPAuthenticationBackend2 implements AuthenticationBackend, Impers
         AccessController.doPrivilegedChecked(() -> {
             try (var conn = userAuthFactory.getConnection()) {
                 conn.open();
+            } finally {
+                userAuthFactory.close();
             }
             return null;
         });
     }
 
     @Override
-    public void destroy() {
-        if (this.pooledConnectionFactory != null) {
-            this.pooledConnectionFactory.close();
-            this.pooledConnectionFactory = null;
+    public synchronized void destroy() {
+        if (this.connectionFactory instanceof PooledConnectionFactory pool && pool.isInitialized()) {
+            pool.close();
         }
     }
 

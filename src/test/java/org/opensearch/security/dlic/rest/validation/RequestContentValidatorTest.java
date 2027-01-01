@@ -1307,4 +1307,75 @@ public class RequestContentValidatorTest {
         assertStringLengthError(validationResult, ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT);
     }
 
+    @Test
+    public void testStringLengthValidationDefaultAllowsSamlMetadataSize() throws Exception {
+        final RequestContentValidator validator = stringValidator(Settings.EMPTY, DataType.STRING);
+        // Size of an IdP metadata document that a 4096-character limit rejected.
+        final JsonNode payload = DefaultObjectMapper.objectMapper().createObjectNode().put("description", repeat('a', 14_234));
+        when(httpRequest.content()).thenReturn(new BytesArray(payload.toString()));
+        assertTrue(validator.validate(request).isValid());
+    }
+
+    @Test
+    public void testStringLengthValidationSkipsStoredValueOnPatch() throws Exception {
+        final RequestContentValidator validator = stringValidator(
+            settingsWithMaxStringLength(CONFIGURED_MAX_STRING_LENGTH),
+            DataType.STRING
+        );
+        final String stored = repeat('a', CONFIGURED_MAX_STRING_LENGTH + 1);
+        final ObjectNode original = DefaultObjectMapper.objectMapper().createObjectNode().put("description", stored);
+        original.putArray("backend_roles").add("old");
+        final ObjectNode patched = DefaultObjectMapper.objectMapper().createObjectNode().put("description", stored);
+        patched.putArray("backend_roles").add("new");
+        assertTrue(validator.validate(request, patched, original).isValid());
+    }
+
+    @Test
+    public void testStringLengthValidationSkipsStoredValueWithOriginalContent() throws Exception {
+        final RequestContentValidator validator = stringValidator(
+            settingsWithMaxStringLength(CONFIGURED_MAX_STRING_LENGTH),
+            DataType.ARRAY
+        );
+        final String stored = repeat('x', CONFIGURED_MAX_STRING_LENGTH + 1);
+        final ObjectNode original = DefaultObjectMapper.objectMapper().createObjectNode();
+        original.putArray("backend_roles").add(stored);
+        // The stored value moves to a new array position; it is still the stored value.
+        final ObjectNode patched = DefaultObjectMapper.objectMapper().createObjectNode();
+        patched.putArray("backend_roles").add("added").add(stored);
+        assertTrue(validator.withOriginalContent(original).validate(request, patched).isValid());
+    }
+
+    @Test
+    public void testStringLengthValidationRejectsStoredValueAddedAgain() throws Exception {
+        final RequestContentValidator validator = stringValidator(
+            settingsWithMaxStringLength(CONFIGURED_MAX_STRING_LENGTH),
+            DataType.ARRAY
+        );
+        final String stored = repeat('x', CONFIGURED_MAX_STRING_LENGTH + 1);
+        final ObjectNode original = DefaultObjectMapper.objectMapper().createObjectNode();
+        original.putArray("backend_roles").add(stored);
+        final ObjectNode patched = DefaultObjectMapper.objectMapper().createObjectNode();
+        patched.putArray("backend_roles").add(stored).add(stored);
+        final ValidationResult<JsonNode> validationResult = validator.withOriginalContent(original).validate(request, patched);
+        assertFalse(validationResult.isValid());
+        assertStringLengthError(validationResult, CONFIGURED_MAX_STRING_LENGTH);
+    }
+
+    @Test
+    public void testStringLengthValidationRejectsChangedLongValueOnPatch() throws Exception {
+        final RequestContentValidator validator = stringValidator(
+            settingsWithMaxStringLength(CONFIGURED_MAX_STRING_LENGTH),
+            DataType.STRING
+        );
+        final JsonNode original = DefaultObjectMapper.objectMapper()
+            .createObjectNode()
+            .put("description", repeat('a', CONFIGURED_MAX_STRING_LENGTH + 1));
+        final JsonNode patched = DefaultObjectMapper.objectMapper()
+            .createObjectNode()
+            .put("description", repeat('b', CONFIGURED_MAX_STRING_LENGTH + 1));
+        final ValidationResult<JsonNode> validationResult = validator.validate(request, patched, original);
+        assertFalse(validationResult.isValid());
+        assertStringLengthError(validationResult, CONFIGURED_MAX_STRING_LENGTH);
+    }
+
 }

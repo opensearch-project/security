@@ -78,6 +78,27 @@ public class LdapClientCertificateTest {
     }
 
     @Test
+    public void ldap2_pem_presentsIntermediateCertificate() throws Exception {
+        List<X509Certificate[]> received = new CopyOnWriteArrayList<>();
+        try (SSLServerSocket server = clientCertRecordingServer(received)) {
+            Settings settings = baseSettings(server.getLocalPort()).put(
+                ConfigConstants.LDAPS_PEMTRUSTEDCAS_FILEPATH,
+                classpathFile("ldap/root-ca.pem")
+            )
+                .put(ConfigConstants.LDAPS_PEMCERT_FILEPATH, classpathFile("ldap/spock.crtfull.pem"))
+                .put(ConfigConstants.LDAPS_PEMKEY_FILEPATH, classpathFile("ldap/spock.key.pem"))
+                .build();
+            openAndClose(new LDAPConnectionFactoryFactory(settings, null).createBasicConnectionFactory().getConnection());
+        }
+        assertFalse("no client certificate received", received.isEmpty());
+        for (X509Certificate[] chain : received) {
+            org.junit.Assert.assertTrue("missing intermediate CA", chain.length >= 2);
+            assertEquals(pemCertificate("ldap/spock.crt.pem"), chain[0]);
+            assertEquals(chain[0].getIssuerX500Principal(), chain[1].getSubjectX500Principal());
+        }
+    }
+
+    @Test
     public void ldap_keystore_presentsCertAlias() throws Exception {
         for (String alias : List.of("kirk", "spock")) {
             assertOnlyPresented(certificate(alias), port -> {
@@ -91,6 +112,26 @@ public class LdapClientCertificateTest {
         }
     }
 
+    @Test
+    public void ldap_pem_presentsPemCertificate() throws Exception {
+        assertOnlyPresented(pemCertificate("ldap/spock.crt.pem"), port -> {
+            Settings settings = baseSettings(port).put(ConfigConstants.LDAPS_PEMTRUSTEDCAS_FILEPATH, classpathFile("ldap/root-ca.pem"))
+                .put(ConfigConstants.LDAPS_PEMCERT_FILEPATH, classpathFile("ldap/spock.crt.pem"))
+                .put(ConfigConstants.LDAPS_PEMKEY_FILEPATH, classpathFile("ldap/spock.key.pem"))
+                .build();
+            try {
+                ConnectionFactory factory = LDAPAuthorizationBackend.getConnectionFactory(settings, null);
+                try {
+                    openAndClose(factory.getConnection());
+                } finally {
+                    factory.close();
+                }
+            } catch (Exception e) {
+                // the server does not speak LDAP; only the certificate received matters
+            }
+        });
+    }
+
     @FunctionalInterface
     private interface ClientCall {
         void connect(int port) throws Exception;
@@ -98,12 +139,13 @@ public class LdapClientCertificateTest {
 
     /** Runs {@code call} against a fresh server and asserts every handshake presented exactly {@code expected}. */
     private static void assertOnlyPresented(X509Certificate expected, ClientCall call) throws Exception {
-        List<X509Certificate> received = new CopyOnWriteArrayList<>();
+        List<X509Certificate[]> received = new CopyOnWriteArrayList<>();
         try (SSLServerSocket server = clientCertRecordingServer(received)) {
             call.connect(server.getLocalPort());
         }
         assertFalse("no client certificate received", received.isEmpty());
-        for (X509Certificate certificate : received) {
+        for (X509Certificate[] chain : received) {
+            X509Certificate certificate = chain[0];
             assertEquals(expected.getSubjectX500Principal(), certificate.getSubjectX500Principal());
         }
     }
@@ -128,6 +170,8 @@ public class LdapClientCertificateTest {
             .putList(ConfigConstants.LDAP_HOSTS, "localhost:" + port)
             .put(ConfigConstants.LDAPS_ENABLE_SSL, true)
             .put(ConfigConstants.LDAPS_ENABLE_SSL_CLIENT_AUTH, true)
+            // The recording server speaks TLS only, so a SASL bind will never receive an LDAP response.
+            .put(ConfigConstants.LDAP_RESPONSE_TIMEOUT, 1000)
             .put("path.home", ".");
     }
 
@@ -168,16 +212,16 @@ public class LdapClientCertificateTest {
     }
 
     /**
-     * TLS server on loopback that requires a client certificate and records the leaf of every chain it receives,
+     * TLS server on loopback that requires a client certificate and records every chain it receives,
      * accepting any, until it is closed.
      */
-    private static SSLServerSocket clientCertRecordingServer(List<X509Certificate> received) throws Exception {
+    private static SSLServerSocket clientCertRecordingServer(List<X509Certificate[]> received) throws Exception {
         KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(FileHelper.getKeystoreFromClassPath("ldap/node-0-keystore", PASSWORD), PASSWORD.toCharArray());
         TrustManager recordingTrustManager = new X509TrustManager() {
             @Override
             public void checkClientTrusted(X509Certificate[] chain, String authType) {
-                received.add(chain[0]);
+                received.add(chain.clone());
             }
 
             @Override

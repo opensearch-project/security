@@ -25,6 +25,7 @@ import org.junit.runners.Parameterized;
 import org.junit.runners.Parameterized.Parameters;
 
 import org.opensearch.action.admin.indices.refresh.RefreshRequest;
+import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.test.framework.TestSecurityConfig;
 import org.opensearch.test.framework.cluster.ClusterManager;
 import org.opensearch.test.framework.cluster.LocalCluster;
@@ -43,6 +44,7 @@ import static org.opensearch.test.framework.matcher.RestIndexMatchers.OnUserInde
 import static org.opensearch.test.framework.matcher.RestMatchers.isForbidden;
 import static org.opensearch.test.framework.matcher.RestMatchers.isInternalServerError;
 import static org.opensearch.test.framework.matcher.RestMatchers.isOk;
+import static org.junit.Assume.assumeFalse;
 
 @RunWith(Parameterized.class)
 public class SnapshotAuthorizationIntTests {
@@ -284,6 +286,78 @@ public class SnapshotAuthorizationIntTests {
             delete("_snapshot/test_repository/single_index_snapshot");
             delete(index_awx1, system_index_plugin_not_existing);
         }
+    }
+
+    private static final String SECURITY_INDEX_SNAPSHOT = "_snapshot/test_repository/security_index_snapshot";
+
+    /**
+     * Restores a snapshot which contains the security index. Restoring the security index is not supported for
+     * regular users. This applies no matter how the indices are selected, and whether the request renames them.
+     *
+     * @param renamed whether the request renames the restored indices to an index name the user may write to
+     * @param selection the request attributes which select the indices, empty to select all indices of the snapshot
+     */
+    private void restoreSnapshotWithSecurityIndex(boolean renamed, Object... selection) throws Exception {
+        if (!renamed) {
+            // The admin certificate user cannot restore an index over the open index of the same name
+            assumeFalse(user == SUPER_UNLIMITED_USER);
+        }
+        List<Object> body = new ArrayList<>(List.of(selection));
+        body.addAll(List.of("include_global_state", false));
+        if (renamed) {
+            body.addAll(List.of("rename_pattern", "^\\.opendistro_security$", "rename_replacement", index_awx1.name()));
+        }
+
+        try (TestRestClient restClient = cluster.getRestClient(user)) {
+            createInitialTestSnapshot(
+                SECURITY_INDEX_SNAPSHOT,
+                json("indices", ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX, "include_global_state", false)
+            );
+
+            TestRestClient.HttpResponse httpResponse = restClient.post(
+                SECURITY_INDEX_SNAPSHOT + "/_restore?wait_for_completion=true",
+                json(body.toArray())
+            );
+
+            if (user == SUPER_UNLIMITED_USER) {
+                assertThat(httpResponse, isOk());
+            } else {
+                assertThat(httpResponse, isForbidden());
+            }
+        } finally {
+            delete(SECURITY_INDEX_SNAPSHOT);
+            delete(index_awx1);
+        }
+    }
+
+    @Test
+    public void restore_securityIndex_renamed() throws Exception {
+        restoreSnapshotWithSecurityIndex(true, "indices", ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX);
+    }
+
+    @Test
+    public void restore_securityIndex_byPattern_renamed() throws Exception {
+        restoreSnapshotWithSecurityIndex(true, "indices", "*");
+    }
+
+    @Test
+    public void restore_securityIndex_all_renamed() throws Exception {
+        restoreSnapshotWithSecurityIndex(true, "indices", "_all");
+    }
+
+    @Test
+    public void restore_securityIndex_withoutIndices_renamed() throws Exception {
+        restoreSnapshotWithSecurityIndex(true);
+    }
+
+    @Test
+    public void restore_securityIndex_all_notRenamed() throws Exception {
+        restoreSnapshotWithSecurityIndex(false, "indices", "_all");
+    }
+
+    @Test
+    public void restore_securityIndex_withoutIndices_notRenamed() throws Exception {
+        restoreSnapshotWithSecurityIndex(false);
     }
 
     @Test

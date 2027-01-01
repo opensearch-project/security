@@ -185,6 +185,24 @@ public class LdapBackendTestNewStyleConfig {
     }
 
     @Test
+    public void testLdapsFailoverToSecondHost() throws Exception {
+
+        // .invalid never resolves (RFC 6761), so the backend fails over to localhost; the server certificate is checked
+        // against the SNI name, so that must be the host actually reached, not the first configured one
+        final Settings settings = Settings.builder()
+            .putList(ConfigConstants.LDAP_HOSTS, "ldap.invalid:" + ldapsPort, "localhost:" + ldapsPort)
+            .put("users.u1.search", "(uid={0})")
+            .put(ConfigConstants.LDAPS_ENABLE_SSL, true)
+            .put(SSLConfigConstants.SECURITY_SSL_TRANSPORT_TRUSTSTORE_FILEPATH, FileHelper.resolveStore("ldap/truststore").path())
+            .put("path.home", ".")
+            .build();
+
+        User user = new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
+        Assert.assertNotNull(user);
+        assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
+    }
+
+    @Test
     public void testLdapsReopenOnAnotherThread() throws Exception {
 
         final Settings settings = Settings.builder()
@@ -253,14 +271,14 @@ public class LdapBackendTestNewStyleConfig {
             .put("path.home", ".")
             .build();
 
-        try {
-            new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
-            Assert.fail("Expected Exception");
-        } catch (Exception e) {
-            // ldaptive 2.x throws various exceptions depending on pooling and timing
-            Assert.assertNotNull("Expected exception with cause", e.getCause());
-        }
-
+        Exception error = Assert.assertThrows(
+            Exception.class,
+            () -> new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"))
+        );
+        assertThat(
+            org.apache.commons.lang3.exception.ExceptionUtils.getRootCause(error).getMessage(),
+            is("SSLv3 is not supported for LDAP")
+        );
     }
 
     @Test
@@ -275,19 +293,14 @@ public class LdapBackendTestNewStyleConfig {
             .put("path.home", ".")
             .build();
 
-        try {
-            new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
-            Assert.fail("Expected Exception");
-        } catch (Exception e) {
-            // ldaptive 2.x throws ConnectException (subclass of LdapException), IllegalStateException, or IllegalArgumentException
-            Assert.assertTrue(
-                "Expected LdapException, IllegalStateException, or IllegalArgumentException but got: " + e.getCause().getClass(),
-                e.getCause() instanceof org.ldaptive.LdapException
-                    || e.getCause() instanceof IllegalStateException
-                    || e.getCause() instanceof IllegalArgumentException
-            );
-        }
-
+        Exception error = Assert.assertThrows(
+            Exception.class,
+            () -> new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"))
+        );
+        assertThat(
+            org.apache.commons.lang3.exception.ExceptionUtils.getRootCause(error).getMessage(),
+            is("No supported LDAP cipher suites in [AAA]")
+        );
     }
 
     @Test
@@ -391,12 +404,10 @@ public class LdapBackendTestNewStyleConfig {
             .put("users.u1.search", "(uid={0})")
             .build();
 
-        final ConnectionFactory cf = LDAPAuthorizationBackend.getConnectionFactory(settings, null);
-        try {
-            final LdapEntry ref1 = LdapHelper.lookup(cf, "cn=Ref1,ou=people,o=TEST", ReturnAttributes.ALL_USER.value(), true);
+        try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, null))) {
+            final LdapEntry ref1 = ldap.lookup("cn=Ref1,ou=people,o=TEST", ReturnAttributes.ALL_USER.value(), true);
             assertThat(ref1.getDn(), is("cn=refsolved,ou=people,o=TEST"));
-        } finally {
-            cf.close();
+
         }
 
     }
@@ -410,18 +421,15 @@ public class LdapBackendTestNewStyleConfig {
             .put(ConfigConstants.FOLLOW_REFERRALS, false)
             .build();
 
-        final ConnectionFactory cf = LDAPAuthorizationBackend.getConnectionFactory(settings, null);
-        try {
+        try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, null))) {
             // If following is off then should fail to return the result provided by following
-            final LdapEntry ref1 = LdapHelper.lookup(
-                cf,
+            final LdapEntry ref1 = ldap.lookup(
                 "cn=Ref1,ou=people,o=TEST",
                 ReturnAttributes.ALL_USER.value(),
                 settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT)
             );
             Assert.assertNull(ref1);
-        } finally {
-            cf.close();
+
         }
     }
 

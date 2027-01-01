@@ -11,6 +11,9 @@
 
 package org.opensearch.security.dlic.dlsfls;
 
+import java.util.Collection;
+
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.apache.http.HttpStatus;
 import org.junit.Assert;
 import org.junit.Test;
@@ -18,6 +21,7 @@ import org.junit.Test;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.WriteRequest.RefreshPolicy;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
 
@@ -25,6 +29,15 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 
 public class FlsDlsTestMulti extends AbstractDlsFlsTest {
+
+    @ParametersFactory
+    public static Collection<Object[]> params() {
+        return evaluatorsUnderTest();
+    }
+
+    public FlsDlsTestMulti(PrivilegeEvaluationMode evaluatorUnderTest) {
+        super(evaluatorUnderTest);
+    }
 
     protected void populateData(Client tc) {
 
@@ -302,14 +315,8 @@ public class FlsDlsTestMulti extends AbstractDlsFlsTest {
         );
         Assert.assertTrue(res.getBody().contains("thesuggestion"));
 
-        assertThat(
-            HttpStatus.SC_OK,
-            is(
-                (res = rh.executePostRequest("/deals/_search?pretty", query, encodeBasicHeader("dept_manager_multi", "password")))
-                    .getStatusCode()
-            )
-        );
-        Assert.assertTrue(res.getBody().contains("thesuggestion"));
+        res = rh.executePostRequest("/deals/_search?pretty", query, encodeBasicHeader("dept_manager_multi", "password"));
+        assertThat(res.getStatusCode(), is(HttpStatus.SC_FORBIDDEN));
     }
 
     @Test
@@ -337,14 +344,8 @@ public class FlsDlsTestMulti extends AbstractDlsFlsTest {
         );
         Assert.assertTrue(res.getBody().contains("thesuggestion"));
 
-        assertThat(
-            HttpStatus.SC_OK,
-            is(
-                (res = rh.executePostRequest("/deals/_search?pretty", query, encodeBasicHeader("dept_manager_multi", "password")))
-                    .getStatusCode()
-            )
-        );
-        Assert.assertTrue(res.getBody().contains("thesuggestion"));
+        res = rh.executePostRequest("/deals/_search?pretty", query, encodeBasicHeader("dept_manager_multi", "password"));
+        assertThat(res.getStatusCode(), is(HttpStatus.SC_FORBIDDEN));
     }
 
 }

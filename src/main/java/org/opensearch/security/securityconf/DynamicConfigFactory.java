@@ -31,7 +31,9 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
@@ -40,11 +42,13 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.action.apitokens.ApiTokenRepository;
 import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.auth.internal.InternalAuthenticationBackend;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.authtoken.jwt.OnBehalfOfKeys;
 import org.opensearch.security.configuration.ClusterInfoHolder;
 import org.opensearch.security.configuration.ConfigurationChangeListener;
@@ -148,8 +152,15 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
     private final Client client;
     private final ApiTokenRepository apiTokenRepository;
     private final OnBehalfOfKeys oboKeystoreKeys;
+    private final DynamicConfigSecrets dynamicConfigSecrets;
 
     SecurityDynamicConfiguration<?> config;
+    private final AtomicReference<DynamicConfigModel> currentDynamicConfigModel = new AtomicReference<>();
+
+    // Logins that already picked the previous auth domains can keep using their LDAP pools and SAML resolvers until then.
+    // Normal logins take milliseconds, so only a login stuck on a very slow LDAP server is cut off.
+    @VisibleForTesting
+    static final TimeValue DESTROY_REPLACED_MODEL_DELAY = TimeValue.timeValueSeconds(30);
 
     public DynamicConfigFactory(
         ConfigurationRepository cr,
@@ -159,19 +170,22 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
         ThreadPool threadPool,
         ClusterInfoHolder cih,
         PasswordHasher passwordHasher,
+        PasswordVerificationThrottle passwordVerificationThrottle,
         ApiTokenRepository apiTokenRepository,
-        OnBehalfOfKeys oboKeystoreKeys
+        OnBehalfOfKeys oboKeystoreKeys,
+        DynamicConfigSecrets dynamicConfigSecrets
     ) {
         super();
         this.cr = cr;
         this.opensearchSettings = opensearchSettings;
         this.configPath = configPath;
         this.cih = cih;
-        this.iab = new InternalAuthenticationBackend(passwordHasher);
+        this.iab = new InternalAuthenticationBackend(passwordHasher, passwordVerificationThrottle);
         this.threadPool = threadPool;
         this.client = client;
         this.apiTokenRepository = apiTokenRepository;
         this.oboKeystoreKeys = oboKeystoreKeys;
+        this.dynamicConfigSecrets = dynamicConfigSecrets;
 
         if (opensearchSettings.getAsBoolean(ConfigConstants.SECURITY_UNSUPPORTED_LOAD_STATIC_RESOURCES, true)) {
             try {
@@ -286,7 +300,8 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
             iab,
             this.cih,
             apiTokenRepository,
-            oboKeystoreKeys
+            oboKeystoreKeys,
+            dynamicConfigSecrets
         );
         ium = new InternalUsersModelV7(internalusers, roles, rolesmapping);
 
@@ -301,7 +316,26 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
 
         log.debug("Dispatched config update notification to different subscribers");
 
+        // The subscribers now use the new model, so the components of the previous model can be released
+        final DynamicConfigModel previousDcm = currentDynamicConfigModel.getAndSet(dcm);
+        if (previousDcm != null) {
+            destroyAfterInFlightRequests(previousDcm);
+        }
+
         initialized.set(true);
+    }
+
+    /**
+     * Requests that started before the reload can still use the authenticators and backends of the replaced model,
+     * so their resources (for example LDAP connection pools) are released only after a delay.
+     */
+    private void destroyAfterInFlightRequests(final DynamicConfigModel replacedDcm) {
+        try {
+            threadPool.schedule(replacedDcm::destroy, DESTROY_REPLACED_MODEL_DELAY, ThreadPool.Names.GENERIC);
+        } catch (RejectedExecutionException e) {
+            // The node is shutting down, so no request will use the replaced model anymore
+            replacedDcm.destroy();
+        }
     }
 
     private static <T> void mergeStaticConfigWithWarning(
@@ -351,6 +385,19 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
     @Override
     public boolean isInitialized() {
         return initialized.get();
+    }
+
+    public void reloadSecrets(Settings settings) {
+        // Config updates hold the repository monitor while resolving secrets. Take the same
+        // locks in the same order and validate the same configuration that onChange will read.
+        synchronized (cr) {
+            if (isInitialized()) {
+                ConfigV7 current = getConfigV7(cr.getConfiguration(CType.CONFIG));
+                dynamicConfigSecrets.reload(settings, current, () -> onChange(ConfigurationMap.EMPTY));
+            } else {
+                dynamicConfigSecrets.reload(settings);
+            }
+        }
     }
 
     public void registerDCFListener(Object listener) {

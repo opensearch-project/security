@@ -16,6 +16,7 @@ import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
+import javax.naming.ldap.LdapName;
 
 import org.hamcrest.MatcherAssert;
 import org.junit.AfterClass;
@@ -36,13 +37,20 @@ import org.opensearch.security.test.helper.file.FileHelper;
 import org.opensearch.security.user.AuthCredentials;
 import org.opensearch.security.user.User;
 
+import org.ldaptive.Connection;
 import org.ldaptive.ConnectionFactory;
 import org.ldaptive.LdapAttribute;
 import org.ldaptive.LdapEntry;
+import org.ldaptive.ResultCode;
 import org.ldaptive.ReturnAttributes;
+import org.ldaptive.SearchOperationHandle;
+import org.ldaptive.SearchRequest;
+import org.ldaptive.SearchResponse;
+import org.mockito.Mockito;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
@@ -226,14 +234,14 @@ public class LdapBackendTest {
             .put("path.home", ".")
             .build();
 
-        boolean exceptionThrown = false;
-        try {
-            new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
-        } catch (Exception e) {
-            exceptionThrown = true;
-            Assert.assertNotNull(e.getCause());
-        }
-        Assert.assertTrue("Expected exception to be thrown for SSLv3 protocol", exceptionThrown);
+        Exception error = Assert.assertThrows(
+            Exception.class,
+            () -> new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"))
+        );
+        assertThat(
+            org.apache.commons.lang3.exception.ExceptionUtils.getRootCause(error).getMessage(),
+            is("SSLv3 is not supported for LDAP")
+        );
     }
 
     @Test
@@ -248,14 +256,14 @@ public class LdapBackendTest {
             .put("path.home", ".")
             .build();
 
-        boolean exceptionThrown = false;
-        try {
-            new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
-        } catch (Exception e) {
-            exceptionThrown = true;
-            Assert.assertNotNull(e.getCause());
-        }
-        Assert.assertTrue("Expected exception to be thrown for unknown cipher", exceptionThrown);
+        Exception error = Assert.assertThrows(
+            Exception.class,
+            () -> new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"))
+        );
+        assertThat(
+            org.apache.commons.lang3.exception.ExceptionUtils.getRootCause(error).getMessage(),
+            is("No supported LDAP cipher suites in [AAA]")
+        );
     }
 
     @Test
@@ -385,12 +393,10 @@ public class LdapBackendTest {
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
             .build();
 
-        final ConnectionFactory cf = LDAPAuthorizationBackend.getConnectionFactory(settings, null);
-        try {
-            final LdapEntry ref1 = LdapHelper.lookup(cf, "cn=Ref1,ou=people,o=TEST", ReturnAttributes.ALL_USER.value(), true);
+        try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, null))) {
+            final LdapEntry ref1 = ldap.lookup("cn=Ref1,ou=people,o=TEST", ReturnAttributes.ALL_USER.value(), true);
             assertThat(ref1.getDn(), is("cn=refsolved,ou=people,o=TEST"));
-        } finally {
-            cf.close();
+
         }
     }
 
@@ -403,18 +409,15 @@ public class LdapBackendTest {
             .put(ConfigConstants.FOLLOW_REFERRALS, false)
             .build();
 
-        final ConnectionFactory cf = LDAPAuthorizationBackend.getConnectionFactory(settings, null);
-        try {
+        try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, null))) {
             // If following is off then should fail to return the result provided by following
-            final LdapEntry ref1 = LdapHelper.lookup(
-                cf,
+            final LdapEntry ref1 = ldap.lookup(
                 "cn=Ref1,ou=people,o=TEST",
                 ReturnAttributes.ALL_USER.value(),
                 settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT)
             );
             Assert.assertNull(ref1);
-        } finally {
-            cf.close();
+
         }
     }
 
@@ -814,7 +817,78 @@ public class LdapBackendTest {
         assertThat(nestedAttrRoles("referralref"), containsInAnyOrder("rolemo4", "nested3", "nested4"));
     }
 
+    @Test
+    public void testNestedRolesInCycleAreSearchedOnce() throws Exception {
+        final List<String> searchedGroups;
+        try (NestedRoleSearchRecorder recorder = NestedRoleSearchRecorder.record(LDAPAuthorizationBackend.class)) {
+            assertThat(nestedAttrRoles("cycleuser"), containsInAnyOrder("cyclea", "cycleb"));
+            searchedGroups = recorder.searchedGroups();
+        }
+        assertThat(searchedGroups, containsInAnyOrder("cn=cyclea,ou=groups,o=TEST", "cn=cycleb,ou=groups,o=TEST"));
+    }
+
+    @Test
+    public void testNestedRoleReachedAgainAtSmallerDepthIsExpandedAgain() throws Exception {
+        assertThat(
+            nestedAttrRoles("reexpanduser", 2),
+            containsInAnyOrder("reexpanda", "reexpandc", "reexpandd", "reexpande", "reexpandf", "reexpandg")
+        );
+    }
+
+    @Test
+    public void testNestedRoleReachedThroughTwoPathsIsSearchedOnce() throws Exception {
+        final List<String> searchedGroups;
+        try (NestedRoleSearchRecorder recorder = NestedRoleSearchRecorder.record(LDAPAuthorizationBackend.class)) {
+            assertThat(nestedAttrRoles("diamonduser"), containsInAnyOrder("diamondbottom", "diamondleft", "diamondright", "diamondtop"));
+            searchedGroups = recorder.searchedGroups();
+        }
+        assertThat(
+            searchedGroups,
+            containsInAnyOrder(
+                "cn=diamondbottom,ou=groups,o=TEST",
+                "cn=diamondleft,ou=groups,o=TEST",
+                "cn=diamondright,ou=groups,o=TEST",
+                "cn=diamondtop,ou=groups,o=TEST"
+            )
+        );
+    }
+
+    @Test
+    public void testResolveNestedRolesSkipsDnRejectedByServer() throws Exception {
+        final ConnectionFactory factory = Mockito.mock(ConnectionFactory.class);
+        final Connection connection = Mockito.mock(Connection.class);
+        final SearchOperationHandle operation = Mockito.mock(SearchOperationHandle.class);
+        Mockito.when(factory.getConnection()).thenReturn(connection);
+        Mockito.when(connection.operation(Mockito.any(SearchRequest.class))).thenReturn(operation);
+        Mockito.when(operation.execute()).thenReturn(SearchResponse.builder().resultCode(ResultCode.INVALID_DN_SYNTAX).build());
+        try (LdapHelper ldap = new LdapHelper(factory)) {
+            final Set<LdapName> nestedRoles = new NestedRoleResolver().resolve(new LdapName("CN=SCA-LDAP\\0ACNF,ou=groups,o=TEST"), ldap);
+
+            assertThat(nestedRoles, is(empty()));
+        }
+    }
+
+    private class NestedRoleResolver extends LDAPAuthorizationBackend {
+        NestedRoleResolver() throws Exception {
+            super(
+                Settings.builder()
+                    .putList(ConfigConstants.LDAP_HOSTS, "localhost:" + ldapPort)
+                    .put(ConfigConstants.LDAP_AUTHZ_RESOLVE_NESTED_ROLES, true)
+                    .build(),
+                null
+            );
+        }
+
+        Set<LdapName> resolve(final LdapName roleDn, final LdapHelper connection) throws Exception {
+            return resolveNestedRoles(roleDn, connection, "description", 0, true, Set.of());
+        }
+    }
+
     private Set<String> nestedAttrRoles(final String username) throws Exception {
+        return nestedAttrRoles(username, ConfigConstants.LDAP_AUTHZ_MAX_NESTED_DEPTH_DEFAULT);
+    }
+
+    private Set<String> nestedAttrRoles(final String username, final int maxNestedDepth) throws Exception {
         final Settings settings = Settings.builder()
             .putList(ConfigConstants.LDAP_HOSTS, "localhost:" + ldapPort)
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
@@ -825,6 +899,7 @@ public class LdapBackendTest {
             .put(ConfigConstants.LDAP_AUTHZ_ROLESEARCH, "(uniqueMember={0})")
             .put(ConfigConstants.LDAP_AUTHZ_USERROLENAME, "description") // no memberOf OID
             .put(ConfigConstants.LDAP_AUTHZ_ROLESEARCH_ENABLED, true)
+            .put(ConfigConstants.LDAP_AUTHZ_MAX_NESTED_DEPTH, maxNestedDepth)
             .build();
 
         final User user = new LDAPAuthorizationBackend(settings, null).addRoles(new User(username), ctx(username, username));

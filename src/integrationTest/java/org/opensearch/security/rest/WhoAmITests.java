@@ -34,6 +34,7 @@ import org.opensearch.test.framework.AuditFilters;
 import org.opensearch.test.framework.TestSecurityConfig;
 import org.opensearch.test.framework.TestSecurityConfig.Role;
 import org.opensearch.test.framework.audit.AuditLogsRule;
+import org.opensearch.test.framework.certificate.CertificateData;
 import org.opensearch.test.framework.cluster.ClusterManager;
 import org.opensearch.test.framework.cluster.LocalCluster;
 import org.opensearch.test.framework.cluster.TestRestClient;
@@ -55,15 +56,11 @@ import static org.junit.Assert.assertTrue;
 
 public class WhoAmITests {
     protected final static TestSecurityConfig.User WHO_AM_I = new TestSecurityConfig.User("who_am_i_user").roles(
-        new Role("who_am_i_role").clusterPermissions("security:whoamiprotected")
+        new Role("who_am_i_role").clusterPermissions("cluster:admin/opendistro_security/whoamiprotected")
     );
 
     protected final static TestSecurityConfig.User AUDIT_LOG_VERIFIER = new TestSecurityConfig.User("audit_log_verifier").roles(
         new Role("audit_log_verifier_role").clusterPermissions("*").indexPermissions("*").on("*")
-    );
-
-    protected final static TestSecurityConfig.User WHO_AM_I_LEGACY = new TestSecurityConfig.User("who_am_i_user_legacy").roles(
-        new Role("who_am_i_role_legacy").clusterPermissions("cluster:admin/opendistro_security/whoamiprotected")
     );
 
     protected final static TestSecurityConfig.User WHO_AM_I_NO_PERM = new TestSecurityConfig.User("who_am_i_user_no_perm").roles(
@@ -74,7 +71,7 @@ public class WhoAmITests {
 
     protected final String expectedAuthorizedBody = "{\"dn\":null,\"is_admin\":false,\"is_node_certificate_request\":false}";
     protected final String expectedUnuauthorizedBody =
-        "no permissions for [any of [cluster:admin/opendistro_security/whoamiprotected, security:whoamiprotected]] and User [name=who_am_i_user_no_perm, backend_roles=[], requestedTenant=null]";
+        "no permissions for [cluster:admin/opendistro_security/whoamiprotected] and User [name=who_am_i_user_no_perm, backend_roles=[], requestedTenant=null]";
 
     public static final String WHOAMI_ENDPOINT = "_plugins/_security/whoami";
     public static final String WHOAMI_PROTECTED_ENDPOINT = "_plugins/_security/whoamiprotected";
@@ -82,7 +79,7 @@ public class WhoAmITests {
     @ClassRule
     public static LocalCluster cluster = new LocalCluster.Builder().clusterManager(ClusterManager.THREE_CLUSTER_MANAGERS)
         .authc(AUTHC_HTTPBASIC_INTERNAL)
-        .users(WHO_AM_I, WHO_AM_I_LEGACY, WHO_AM_I_NO_PERM, AUDIT_LOG_VERIFIER)
+        .users(WHO_AM_I, WHO_AM_I_NO_PERM, AUDIT_LOG_VERIFIER)
         .audit(
             new AuditConfiguration(true).compliance(new AuditCompliance().enabled(true))
                 .filters(new AuditFilters().enabledRest(true).enabledTransport(true).resolveBulkRequests(true))
@@ -101,21 +98,6 @@ public class WhoAmITests {
             // audit log, named route
             auditLogsRule.assertExactlyOne(userAuthenticatedPredicate(WHO_AM_I, GET, "/" + WHOAMI_PROTECTED_ENDPOINT));
             auditLogsRule.assertExactlyOne(privilegePredicateRESTLayer(GRANTED_PRIVILEGES, WHO_AM_I, GET, "/" + WHOAMI_PROTECTED_ENDPOINT));
-
-            assertResponse(client.get(WHOAMI_ENDPOINT), HttpStatus.SC_OK, expectedAuthorizedBody);
-        }
-    }
-
-    @Test
-    public void testWhoAmIWithGetPermissionsLegacy() {
-        try (TestRestClient client = cluster.getRestClient(WHO_AM_I_LEGACY)) {
-            assertResponse(client.get(WHOAMI_PROTECTED_ENDPOINT), HttpStatus.SC_OK, expectedAuthorizedBody);
-
-            // audit log, named route
-            auditLogsRule.assertExactlyOne(userAuthenticatedPredicate(WHO_AM_I_LEGACY, GET, "/" + WHOAMI_PROTECTED_ENDPOINT));
-            auditLogsRule.assertExactlyOne(
-                privilegePredicateRESTLayer(GRANTED_PRIVILEGES, WHO_AM_I_LEGACY, GET, "/" + WHOAMI_PROTECTED_ENDPOINT)
-            );
 
             assertResponse(client.get(WHOAMI_ENDPOINT), HttpStatus.SC_OK, expectedAuthorizedBody);
         }
@@ -148,10 +130,6 @@ public class WhoAmITests {
             assertThat(client.post(WHOAMI_ENDPOINT).getStatusCode(), equalTo(HttpStatus.SC_OK));
         }
 
-        try (TestRestClient client = cluster.getRestClient(WHO_AM_I_LEGACY)) {
-            assertThat(client.post(WHOAMI_ENDPOINT).getStatusCode(), equalTo(HttpStatus.SC_OK));
-        }
-
         try (TestRestClient client = cluster.getRestClient(WHO_AM_I_NO_PERM)) {
             assertThat(client.post(WHOAMI_ENDPOINT).getStatusCode(), equalTo(HttpStatus.SC_OK));
         }
@@ -162,6 +140,26 @@ public class WhoAmITests {
 
         // No audit logs generated because `/whoami` is passthrough at Transport Layer, and POST route is not a NamedRoute
         auditLogsRule.assertAuditLogsCount(0, 0);
+    }
+
+    @Test
+    public void testWhoAmIWithAdminCertificate() {
+        try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+            TestRestClient.HttpResponse response = client.get(WHOAMI_ENDPOINT);
+            assertThat(response.getStatusCode(), equalTo(HttpStatus.SC_OK));
+            assertTrue(response.getBooleanFromJsonBody("/is_admin"));
+        }
+    }
+
+    @Test
+    public void testWhoAmIWithNonAdminCertificateDoesNotRequireLogin() {
+        // Only a SuperAdmin certificate is authenticated on whoami. Any other certificate still skips authentication.
+        CertificateData userCertificate = cluster.getTestCertificates().issueUserCertificate("client", "not_an_admin");
+        try (TestRestClient client = cluster.getRestClient(userCertificate)) {
+            TestRestClient.HttpResponse response = client.get(WHOAMI_ENDPOINT);
+            assertThat(response.getStatusCode(), equalTo(HttpStatus.SC_OK));
+            assertFalse(response.getBooleanFromJsonBody("/is_admin"));
+        }
     }
 
     @Test

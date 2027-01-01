@@ -9,6 +9,7 @@
 package org.opensearch.security.resources;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -27,6 +28,7 @@ import com.google.common.collect.ImmutableSet;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.lucene.index.IndexableField;
+import org.apache.lucene.util.BytesRef;
 
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.core.xcontent.ToXContentObject;
@@ -56,8 +58,14 @@ public class ResourcePluginInfo {
 
     private final Set<ResourceSharingExtension> resourceSharingExtensions = new HashSet<>();
 
-    // type <-> resource provider
+    // type <-> resource provider, for every type an extension registers
+    private final Map<String, ResourceProvider> registeredTypeToProvider = new HashMap<>();
+
+    // type <-> resource provider, for the protected types only
     private final Map<String, ResourceProvider> typeToProvider = new HashMap<>();
+
+    // The protected types that typeToProvider was last built from, so a new registration keeps them
+    private List<String> appliedProtectedTypes;
 
     // request type <-> resolver of the resource that governs access to requests of that type. Read on the privilege path,
     // more than once per request, so it is held in a concurrent map rather than behind the registration lock.
@@ -75,8 +83,33 @@ public class ResourcePluginInfo {
     // default access level per type (for migration)
     private final Map<String, String> typeToDefaultAccessLevel = new HashMap<>();
 
-    // Resource indices of the protected types, recomputed on change because every index and delete operation reads it
-    private volatile Set<String> protectedResourceIndices = Collections.emptySet();
+    // Read without the lock by every index and delete operation, so recomputed on change rather than per call
+    private volatile RegistryView view = new RegistryView(Set.of(), Map.of(), Map.of());
+
+    /**
+     * The resource indices of the protected types, the providers of the protected types on each resource index, and the
+     * providers of every registered type on each resource index.
+     */
+    private record RegistryView(Set<String> protectedIndices, Map<String, IndexProviders> providersByIndex, Map<
+        String,
+        IndexProviders> registeredProvidersByIndex) {
+    }
+
+    /** The providers on one resource index, and whether two of them read the same type field. */
+    private record IndexProviders(List<ResourceProvider> providers, boolean sharedTypeField) {
+        static IndexProviders of(List<ResourceProvider> providers) {
+            Set<String> fields = new HashSet<>();
+            boolean shared = false;
+            for (ResourceProvider provider : providers) {
+                String field = provider.typeField();
+                if (field != null && !fields.add(field)) {
+                    shared = true;
+                    break;
+                }
+            }
+            return new IndexProviders(List.copyOf(providers), shared);
+        }
+    }
 
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();    // make the updates/reads thread-safe
 
@@ -84,28 +117,39 @@ public class ResourcePluginInfo {
         lock.writeLock().lock();
         try {
             this.protectedTypesSetting = protectedTypesSetting;
-            refreshProtectedResourceIndices(currentProtectedTypes());
+            refreshView(currentProtectedTypes());
         } finally {
             lock.writeLock().unlock();
         }
     }
 
     /**
-     * Recomputes {@link #protectedResourceIndices}. Must be called with the write lock held, so a reader cannot observe
-     * a snapshot that disagrees with {@link #typeToProvider}.
+     * Rebuilds {@link #typeToProvider} from the registered providers and recomputes {@link #view}. Must be called with
+     * the write lock held, so a reader cannot observe a view that disagrees with {@link #typeToProvider}.
      *
      * @param protectedTypes the types to treat as protected
      */
-    private void refreshProtectedResourceIndices(List<String> protectedTypes) {
-        if (protectedTypes == null || protectedTypes.isEmpty()) {
-            protectedResourceIndices = Collections.emptySet();
-            return;
+    private void refreshView(List<String> protectedTypes) {
+        appliedProtectedTypes = protectedTypes;
+        typeToProvider.clear();
+        Map<String, List<ResourceProvider>> byIndex = new HashMap<>();
+        Map<String, List<ResourceProvider>> registeredByIndex = new HashMap<>();
+        Set<String> protectedIndices = new HashSet<>();
+        for (ResourceProvider provider : registeredTypeToProvider.values()) {
+            registeredByIndex.computeIfAbsent(provider.resourceIndexName(), index -> new ArrayList<>()).add(provider);
+            if (protectedTypes != null && protectedTypes.contains(provider.resourceType())) {
+                typeToProvider.put(provider.resourceType(), provider);
+                byIndex.computeIfAbsent(provider.resourceIndexName(), index -> new ArrayList<>()).add(provider);
+                protectedIndices.add(provider.resourceIndexName());
+            }
         }
-        protectedResourceIndices = typeToProvider.entrySet()
-            .stream()
-            .filter(e -> protectedTypes.contains(e.getKey()))
-            .map(e -> e.getValue().resourceIndexName())
-            .collect(Collectors.toUnmodifiableSet());
+        view = new RegistryView(Set.copyOf(protectedIndices), indexProviders(byIndex), indexProviders(registeredByIndex));
+    }
+
+    private static Map<String, IndexProviders> indexProviders(Map<String, List<ResourceProvider>> byIndex) {
+        Map<String, IndexProviders> providersByIndex = new HashMap<>();
+        byIndex.forEach((index, providers) -> providersByIndex.put(index, IndexProviders.of(providers)));
+        return Map.copyOf(providersByIndex);
     }
 
     public void setResourceSharingExtensions(Set<ResourceSharingExtension> extensions) {
@@ -116,7 +160,7 @@ public class ResourcePluginInfo {
             }
             validateTypeFields(extensions);
             resourceSharingExtensions.clear();
-            typeToProvider.clear();
+            registeredTypeToProvider.clear();
             requestTypeToGatingResolver.clear();
 
             // Providers may share a resource index, but must then agree on the workspaces field: DLS filters a single
@@ -126,7 +170,7 @@ public class ResourcePluginInfo {
             for (ResourceSharingExtension extension : extensions) {
                 for (var rp : extension.getResourceProviders()) {
                     // Enforce resource-type unique-ness
-                    if (typeToProvider.putIfAbsent(rp.resourceType(), rp) != null) {
+                    if (registeredTypeToProvider.putIfAbsent(rp.resourceType(), rp) != null) {
                         throw new OpenSearchSecurityException(
                             String.format(
                                 "Resource type [%s] is already registered. Please provide a different unique-name for the resource declared by %s.",
@@ -153,10 +197,11 @@ public class ResourcePluginInfo {
                     }
                 }
             }
-            registerGatingResolvers(extensions, typeToProvider.keySet());
+            registerGatingResolvers(extensions, registeredTypeToProvider.keySet());
             resourceSharingExtensions.addAll(extensions);
-            refreshProtectedResourceIndices(currentProtectedTypes());
         } finally {
+            // Also after a rejected registration, so the lock-free readers see the same providers as the locked ones
+            refreshView(protectedTypesSetting != null ? currentProtectedTypes() : appliedProtectedTypes);
             lock.writeLock().unlock();
         }
     }
@@ -224,22 +269,7 @@ public class ResourcePluginInfo {
         lock.writeLock().lock();
         try {
             validateProtectedTypes(protectedTypes, resourceSharingExtensions);
-            // Rebuild mappings based on the current allowlist
-            typeToProvider.clear();
-
-            if (protectedTypes == null || protectedTypes.isEmpty()) {
-                refreshProtectedResourceIndices(protectedTypes);
-                return;
-            }
-
-            for (ResourceSharingExtension extension : resourceSharingExtensions) {
-                for (var rp : extension.getResourceProviders()) {
-                    final String type = rp.resourceType();
-                    if (!protectedTypes.contains(type)) continue;
-                    typeToProvider.put(rp.resourceType(), rp);
-                }
-            }
-            refreshProtectedResourceIndices(protectedTypes);
+            refreshView(protectedTypes);
         } finally {
             lock.writeLock().unlock();
         }
@@ -329,26 +359,40 @@ public class ResourcePluginInfo {
      * @return the first non-{@code null} string or UTF-8-decoded binary value of the field, or {@code null} if no such value exists
      */
     public static String extractFieldFromIndexOp(String fieldName, Engine.Index indexOp) {
-        String fieldValue = null;
         for (IndexableField f : indexOp.parsedDoc().rootDoc().getFields(fieldName)) {
-            if (f.stringValue() != null) {
-                fieldValue = f.stringValue();
-                break;
-            }
-            if (f.binaryValue() != null) { // e.g., BytesRef-backed
-                fieldValue = f.binaryValue().utf8ToString();
-                break;
+            String text = fieldText(f);
+            if (text != null) {
+                return text;
             }
         }
-        return fieldValue;
+        return null;
     }
 
     /**
-     * Extracts all values of a multi-valued field from the Lucene document backing an {@link Engine.Index} op —
-     * e.g. the set of workspace IDs a resource belongs to (see {@link ResourceProvider#workspacesField()}). Unlike
+     * The value of one Lucene field of a parsed document as text: its string, its number, or its bytes as UTF-8. A point
+     * field holds the value packed for range search, which is not text, so it gives {@code null}; the number then comes
+     * from the doc values or the stored field of the same name. Numeric doc values hold the mapper's encoding, so only
+     * integer types read back as written.
+     */
+    private static String fieldText(IndexableField f) {
+        if (f.stringValue() != null) {
+            return f.stringValue();
+        }
+        if (f.fieldType().pointDimensionCount() > 0) {
+            return null;
+        }
+        if (f.numericValue() != null) {
+            return f.numericValue().toString();
+        }
+        BytesRef bytes = f.binaryValue();
+        return bytes == null ? null : bytes.utf8ToString();
+    }
+
+    /**
+     * Extracts all values of a multi-valued field from the Lucene document backing an {@link Engine.Index} op,
+     * for example the set of workspace IDs a resource belongs to (see {@link ResourceProvider#workspacesField()}). Unlike
      * {@link #extractFieldFromIndexOp} it collects every {@link IndexableField} for {@code fieldName}, which is how a
-     * {@code keyword} array surfaces (one field per element). Values only surface for indexed/stored mappings, not
-     * {@code doc_values}-only fields.
+     * {@code keyword} array surfaces (one field per element). Indexed, stored and doc-values fields all surface.
      *
      * @param fieldName the multi-valued field to extract; must not be {@code null}
      * @param indexOp   the index op whose parsed document is inspected; must not be {@code null}
@@ -357,10 +401,9 @@ public class ResourcePluginInfo {
     public static Set<String> extractMultiValuedFieldFromIndexOp(String fieldName, Engine.Index indexOp) {
         Set<String> values = new HashSet<>();
         for (IndexableField f : indexOp.parsedDoc().rootDoc().getFields(fieldName)) {
-            if (f.stringValue() != null) {
-                values.add(f.stringValue());
-            } else if (f.binaryValue() != null) { // e.g., BytesRef-backed
-                values.add(f.binaryValue().utf8ToString());
+            String text = fieldText(f);
+            if (text != null) {
+                values.add(text);
             }
         }
         return values;
@@ -383,28 +426,44 @@ public class ResourcePluginInfo {
      * @return the provider, or {@code null} if no provider matches, or more than one does
      */
     public ResourceProvider resolveResourceProvider(String resourceIndex, Function<String, String> fieldValue) {
-        lock.readLock().lock();
-        try {
-            ResourceProvider match = null;
-            for (ResourceProvider provider : typeToProvider.values()) {
-                if (!provider.resourceIndexName().equals(resourceIndex) || !provider.matchesResource(fieldValue)) {
-                    continue;
-                }
-                if (match != null) {
-                    log.warn(
-                        "A document in index [{}] matches resource types [{}] and [{}]; it is not treated as a resource",
-                        resourceIndex,
-                        match.resourceType(),
-                        provider.resourceType()
-                    );
-                    return null;
-                }
-                match = provider;
-            }
-            return match;
-        } finally {
-            lock.readLock().unlock();
+        IndexProviders candidates = view.providersByIndex().get(resourceIndex);
+        if (candidates == null) {
+            return null;
         }
+        return resolveAmong(resourceIndex, candidates, fieldValue);
+    }
+
+    private static ResourceProvider resolveAmong(String resourceIndex, IndexProviders candidates, Function<String, String> fieldValue) {
+        // Only shared type fields are worth caching: a lookup map costs more than reading two distinct fields
+        Function<String, String> reader = candidates.sharedTypeField() ? readOnce(fieldValue) : fieldValue;
+        ResourceProvider match = null;
+        for (ResourceProvider provider : candidates.providers()) {
+            if (!provider.matchesResource(reader)) {
+                continue;
+            }
+            if (match != null) {
+                log.warn(
+                    "A document in index [{}] matches resource types [{}] and [{}]; it is not treated as a resource",
+                    resourceIndex,
+                    match.resourceType(),
+                    provider.resourceType()
+                );
+                return null;
+            }
+            match = provider;
+        }
+        return match;
+    }
+
+    private static Function<String, String> readOnce(Function<String, String> fieldValue) {
+        Map<String, String> read = new HashMap<>();
+        // containsKey, not computeIfAbsent, so an absent field (null) is cached too
+        return field -> {
+            if (!read.containsKey(field)) {
+                read.put(field, fieldValue.apply(field));
+            }
+            return read.get(field);
+        };
     }
 
     /** Whether {@code resourceType} is listed in the protected-types setting. */
@@ -592,21 +651,54 @@ public class ResourcePluginInfo {
         }
     }
 
-    public Set<String> getResourceIndices() {
+    /** The resource types that extensions register, protected or not. */
+    public Set<String> registeredTypes() {
         lock.readLock().lock();
         try {
-            return typeToProvider.values().stream().map(ResourceProvider::resourceIndexName).collect(Collectors.toSet());
+            return Set.copyOf(registeredTypeToProvider.keySet());
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** The provider of a registered resource type, protected or not, or {@code null}. */
+    public ResourceProvider getRegisteredProvider(String resourceType) {
+        lock.readLock().lock();
+        try {
+            return registeredTypeToProvider.get(resourceType);
         } finally {
             lock.readLock().unlock();
         }
     }
 
     /**
-     * The resource indices of the currently protected types, as an immutable snapshot. Consulted on every index and
+     * As {@link #resolveResourceProvider}, over every registered provider of the index, protected or not. The migrate API
+     * uses it so that a type can be migrated before it is protected.
+     */
+    public ResourceProvider resolveRegisteredProvider(String resourceIndex, Function<String, String> fieldValue) {
+        IndexProviders candidates = view.registeredProvidersByIndex().get(resourceIndex);
+        return candidates == null ? null : resolveAmong(resourceIndex, candidates, fieldValue);
+    }
+
+    /**
+     * The resource indices of every registered type, protected or not. The index listener is attached to these, and they
+     * are system indices, so a type that becomes protected later already has the listener on its index.
+     */
+    public Set<String> getResourceIndices() {
+        lock.readLock().lock();
+        try {
+            return registeredTypeToProvider.values().stream().map(ResourceProvider::resourceIndexName).collect(Collectors.toSet());
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * The resource indices of the currently protected types, as an immutable view. Consulted on every index and
      * delete operation in the cluster, so it is not recomputed per call.
      */
     public Set<String> getResourceIndicesForProtectedTypes() {
-        return protectedResourceIndices;
+        return view.protectedIndices();
     }
 
     /** The types currently listed as protected, or null before the setting is wired. */

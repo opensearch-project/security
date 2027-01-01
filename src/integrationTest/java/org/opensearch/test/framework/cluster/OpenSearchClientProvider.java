@@ -33,8 +33,7 @@ import java.io.StringWriter;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.security.KeyStore;
-import java.security.cert.Certificate;
+import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
 import java.util.Collection;
@@ -78,11 +77,11 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.security.support.PemKeyReader;
 import org.opensearch.test.framework.certificate.CertificateData;
 import org.opensearch.test.framework.certificate.TestCertificates;
+import org.opensearch.test.framework.certificate.TestKeyStores;
 
 import jakarta.json.stream.JsonGenerator;
 import reactor.netty.http.HttpProtocol;
 
-import static org.opensearch.security.ssl.util.SSLConfigConstants.DEFAULT_STORE_TYPE;
 import static org.opensearch.test.framework.cluster.TestRestClientConfiguration.getBasicAuthHeader;
 
 /**
@@ -320,29 +319,18 @@ public interface OpenSearchClientProvider {
     }
 
     private SSLContext getSSLContext(CertificateData useCertificateData) {
-        X509Certificate[] trustCertificates;
-
         try {
-            trustCertificates = PemKeyReader.loadCertificatesFromFile(getTestCertificates().getRootCertificate());
+            X509Certificate[] trustCertificates = PemKeyReader.loadCertificatesFromFile(getTestCertificates().getRootCertificate());
+            TrustManagerFactory tmf = TestKeyStores.createTrustManagerFactory(trustCertificates);
 
-            TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            KeyStore ks = KeyStore.getInstance(DEFAULT_STORE_TYPE);
-
-            ks.load(null);
-
-            for (int i = 0; i < trustCertificates.length; i++) {
-                ks.setCertificateEntry("caCert-" + i, trustCertificates[i]);
-            }
             KeyManager[] keyManagers = null;
             if (useCertificateData != null) {
-                Certificate[] chainOfTrust = { useCertificateData.certificate() };
-                ks.setKeyEntry("admin-certificate", useCertificateData.getKey(), null, chainOfTrust);
-                KeyManagerFactory keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-                keyManagerFactory.init(ks, null);
+                KeyManagerFactory keyManagerFactory = TestKeyStores.createKeyManagerFactory(
+                    (PrivateKey) useCertificateData.getKey(),
+                    useCertificateData.certificate()
+                );
                 keyManagers = keyManagerFactory.getKeyManagers();
             }
-
-            tmf.init(ks);
 
             SSLContext sslContext = SSLContext.getInstance("TLS");
 

@@ -15,10 +15,12 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateException;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 import javax.crypto.Cipher;
 
@@ -85,8 +87,18 @@ public class SslSettingsManager {
 
     private final Map<CertType, SslContextHandler> sslSettingsContexts;
 
+    private final List<Runnable> transportReloadListeners = new CopyOnWriteArrayList<>();
+
     public SslSettingsManager(final Environment environment) {
         this.sslSettingsContexts = buildSslContexts(environment);
+    }
+
+    /**
+     * Registers a listener that runs after the transport (or transport client) context was reloaded with new certificates
+     * that passed the checks. It does not run when a reload finds no change or fails.
+     */
+    public void addTransportReloadListener(final Runnable listener) {
+        transportReloadListeners.add(listener);
     }
 
     public Optional<SslConfiguration> sslConfiguration(final CertType certType) {
@@ -133,11 +145,25 @@ public class SslSettingsManager {
             try {
                 if (sscContextHandler.reloadSslContext()) {
                     LOGGER.info("{} SSL context reloaded", certType.id());
+                    if (CertType.TRANSPORT.equals(certType) || CertType.TRANSPORT_CLIENT.equals(certType)) {
+                        notifyTransportReloadListeners(certType);
+                    }
                 }
             } catch (CertificateException e) {
                 throw new OpenSearchException(e);
             }
         }, () -> LOGGER.error("Missing SSL Context for {}", certType.id()));
+    }
+
+    private void notifyTransportReloadListeners(final CertType certType) {
+        for (final Runnable listener : transportReloadListeners) {
+            try {
+                listener.run();
+            } catch (RuntimeException e) {
+                // A consumer must not fail the reload: the transport already uses the new context.
+                LOGGER.warn("Transport reload listener failed after the {} reload", certType.id(), e);
+            }
+        }
     }
 
     private Map<CertType, SslConfiguration> loadConfigurations(final Environment environment) {
@@ -163,12 +189,10 @@ public class SslSettingsManager {
                 final Tuple<TrustStoreConfiguration, KeyStoreConfiguration> auxTrustAndKeyStore = new SslCertificatesLoader(
                     auxCert.sslSettingPrefix()
                 ).loadConfiguration(environment);
-                configurationBuilder.put(
-                    auxCert,
-                    new SslConfiguration(auxSslParameters, auxTrustAndKeyStore.v1(), auxTrustAndKeyStore.v2())
-                );
+                final var auxSslConfiguration = new SslConfiguration(auxSslParameters, auxTrustAndKeyStore.v1(), auxTrustAndKeyStore.v2());
+                configurationBuilder.put(auxCert, auxSslConfiguration);
                 LOGGER.info("TLS {} Provider                    : {}", auxCert.id(), auxSslParameters.provider());
-                LOGGER.info("Enabled TLS protocols for {} layer : {}", auxCert.id(), auxSslParameters.allowedProtocols());
+                LOGGER.info("Enabled TLS protocols for {} layer : {}", auxCert.id(), auxSslConfiguration.allowedProtocols());
             }
         }
 
@@ -180,12 +204,10 @@ public class SslSettingsManager {
             validateSettings(CertType.HTTP, settings, SECURITY_SSL_HTTP_ENABLED_DEFAULT);
             final var httpSslParameters = SslParameters.loader(CertType.HTTP, settings).load();
             final var httpTrustAndKeyStore = new SslCertificatesLoader(CertType.HTTP.sslSettingPrefix()).loadConfiguration(environment);
-            configurationBuilder.put(
-                CertType.HTTP,
-                new SslConfiguration(httpSslParameters, httpTrustAndKeyStore.v1(), httpTrustAndKeyStore.v2())
-            );
+            final var httpSslConfiguration = new SslConfiguration(httpSslParameters, httpTrustAndKeyStore.v1(), httpTrustAndKeyStore.v2());
+            configurationBuilder.put(CertType.HTTP, httpSslConfiguration);
             LOGGER.info("TLS HTTP Provider                    : {}", httpSslParameters.provider());
-            LOGGER.info("Enabled TLS protocols for HTTP layer : {}", httpSslParameters.allowedProtocols());
+            LOGGER.info("Enabled TLS protocols for HTTP layer : {}", httpSslConfiguration.allowedProtocols());
         }
 
         /*
@@ -194,16 +216,19 @@ public class SslSettingsManager {
         final Settings transportSettings = settings.getByPrefix(CertType.TRANSPORT.sslSettingPrefix());
         final SslParameters transportSslParameters = SslParameters.loader(CertType.TRANSPORT, settings).load();
         if (transportSettings.getAsBoolean(ENABLED, SECURITY_SSL_TRANSPORT_ENABLED_DEFAULT)) {
+            final SslConfiguration transportSslConfiguration;
             if (hasExtendedKeyUsageEnabled(transportSettings)) {
                 validateTransportSettings(transportSettings);
                 final var transportServerTrustAndKeyStore = new SslCertificatesLoader(
                     CertType.TRANSPORT.sslSettingPrefix(),
                     SSL_TRANSPORT_SERVER_EXTENDED_PREFIX
                 ).loadConfiguration(environment);
-                configurationBuilder.put(
-                    CertType.TRANSPORT,
-                    new SslConfiguration(transportSslParameters, transportServerTrustAndKeyStore.v1(), transportServerTrustAndKeyStore.v2())
+                transportSslConfiguration = new SslConfiguration(
+                    transportSslParameters,
+                    transportServerTrustAndKeyStore.v1(),
+                    transportServerTrustAndKeyStore.v2()
                 );
+                configurationBuilder.put(CertType.TRANSPORT, transportSslConfiguration);
                 final var transportClientTrustAndKeyStore = new SslCertificatesLoader(
                     CertType.TRANSPORT.sslSettingPrefix(),
                     SSL_TRANSPORT_CLIENT_EXTENDED_PREFIX
@@ -217,14 +242,16 @@ public class SslSettingsManager {
                 final var transportTrustAndKeyStore = new SslCertificatesLoader(CertType.TRANSPORT.sslSettingPrefix()).loadConfiguration(
                     environment
                 );
-                configurationBuilder.put(
-                    CertType.TRANSPORT,
-                    new SslConfiguration(transportSslParameters, transportTrustAndKeyStore.v1(), transportTrustAndKeyStore.v2())
+                transportSslConfiguration = new SslConfiguration(
+                    transportSslParameters,
+                    transportTrustAndKeyStore.v1(),
+                    transportTrustAndKeyStore.v2()
                 );
+                configurationBuilder.put(CertType.TRANSPORT, transportSslConfiguration);
             }
             LOGGER.info("TLS Transport Client Provider             : {}", transportSslParameters.provider());
             LOGGER.info("TLS Transport Server Provider             : {}", transportSslParameters.provider());
-            LOGGER.info("Enabled TLS protocols for Transport layer : {}", transportSslParameters.allowedProtocols());
+            LOGGER.info("Enabled TLS protocols for Transport layer : {}", transportSslConfiguration.allowedProtocols());
         }
         return configurationBuilder.build();
     }

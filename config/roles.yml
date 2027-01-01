@@ -124,6 +124,9 @@ knn_full_access:
     - 'cluster:admin/knn_training_model_action'
     - 'cluster:admin/knn_update_model_graveyard_action'
     - 'cluster:admin/knn_warmup_action'
+    # The train API reads the training index page by page with the permissions of the user who calls it
+    - 'indices:data/read/scroll'
+    - 'indices:data/read/scroll/clear'
 
 # Allow users to execute read only ip2geo datasource action
 ip2geo_datasource_read_access:
@@ -217,23 +220,6 @@ reports_full_access:
     - 'cluster:admin/opendistro/reports/instance/get'
     - 'cluster:admin/opendistro/reports/instance/list'
     - 'cluster:admin/opendistro/reports/menu/download'
-
-# Allows users to use all asynchronous-search functionality
-asynchronous_search_full_access:
-  reserved: true
-  cluster_permissions:
-    - 'cluster:admin/opendistro/asynchronous_search/*'
-  index_permissions:
-    - index_patterns:
-        - '*'
-      allowed_actions:
-        - 'indices:data/read/search*'
-
-# Allows users to read stored asynchronous-search results
-asynchronous_search_read_access:
-  reserved: true
-  cluster_permissions:
-    - 'cluster:admin/opendistro/asynchronous_search/get'
 
 # Allows user to use all index_management actions - ism policies, rollups, transforms
 index_management_full_access:
@@ -416,8 +402,11 @@ security_analytics_read_access:
 security_analytics_full_access:
   reserved: true
   cluster_permissions:
+    - 'cluster:admin/index/correlation/rules/*'
+    - 'cluster:admin/opendistro/securityanalytics/rules/*'
     - 'cluster:admin/opensearch/securityanalytics/alerts/*'
     - 'cluster:admin/opensearch/securityanalytics/connections/*'
+    - 'cluster:admin/opensearch/securityanalytics/correlation/*'
     - 'cluster:admin/opensearch/securityanalytics/correlationAlerts/*'
     - 'cluster:admin/opensearch/securityanalytics/correlations/*'
     - 'cluster:admin/opensearch/securityanalytics/detector/*'
@@ -425,6 +414,7 @@ security_analytics_full_access:
     - 'cluster:admin/opensearch/securityanalytics/logtype/*'
     - 'cluster:admin/opensearch/securityanalytics/mapping/*'
     - 'cluster:admin/opensearch/securityanalytics/rule/*'
+    - 'cluster:admin/opensearch/securityanalytics/rules/*'
     - 'cluster:admin/opensearch/securityanalytics/threatintel/*'
   index_permissions:
     - index_patterns:
@@ -481,7 +471,10 @@ ltr_read_access:
   reserved: true
   cluster_permissions:
     - cluster:admin/ltr/caches/stats
+    - cluster:admin/ltr/featurestore/exists
+    - cluster:admin/ltr/featurestore/get
     - cluster:admin/ltr/featurestore/list
+    - cluster:admin/ltr/featurestore/search
     - cluster:admin/ltr/stats
 
 # Allow users to execute all LTR actions

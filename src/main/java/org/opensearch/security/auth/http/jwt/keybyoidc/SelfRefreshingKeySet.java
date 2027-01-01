@@ -22,10 +22,12 @@ import com.google.common.base.Strings;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import org.opensearch.security.auth.Destroyable;
+
 import com.nimbusds.jose.jwk.JWK;
 import com.nimbusds.jose.jwk.JWKSet;
 
-public class SelfRefreshingKeySet implements KeyProvider {
+public class SelfRefreshingKeySet implements KeyProvider, Destroyable {
     private static final Logger log = LogManager.getLogger(SelfRefreshingKeySet.class);
 
     private final KeySetProvider keySetProvider;
@@ -321,5 +323,10 @@ public class SelfRefreshingKeySet implements KeyProvider {
 
     public void setRefreshRateLimitCount(int refreshRateLimitCount) {
         this.refreshRateLimitCount = refreshRateLimitCount;
+    }
+
+    @Override
+    public void destroy() {
+        threadPoolExecutor.shutdownNow();
     }
 }

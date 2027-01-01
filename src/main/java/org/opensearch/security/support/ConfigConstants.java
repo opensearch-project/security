@@ -239,6 +239,10 @@ public class ConfigConstants {
     public static final String SECURITY_AUDIT_OPENSEARCH_INDEX = "index";
     public static final String SECURITY_AUDIT_OPENSEARCH_TYPE = "type";
 
+    // Internal OpenSearch: create an index template with mappings for the audit log indices
+    // TODO: default to true in 4.0
+    public static final String SECURITY_AUDIT_OPENSEARCH_INDEX_TEMPLATE_ENABLED = "index_template.enabled";
+
     // External OpenSearch
     public static final String SECURITY_AUDIT_EXTERNAL_OPENSEARCH_HTTP_ENDPOINTS = "http_endpoints";
     public static final String SECURITY_AUDIT_CONFIG_USERNAME = "username";
@@ -355,7 +359,7 @@ public class ConfigConstants {
     // Maximum allowed length for any string value in a Security REST API request body. Guards against oversized inputs
     // while remaining configurable, since free-form fields such as DLS/FLS queries can legitimately exceed the default.
     public static final String SECURITY_RESTAPI_MAX_STRING_LENGTH = SECURITY_SETTINGS_PREFIX + "restapi.max_string_length";
-    public static final int SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT = 4096;
+    public static final int SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT = 1_048_576;
     // Maximum number of resources a single bulk PUT request to a Security REST API collection endpoint may carry. The whole
     // request is validated synchronously before anything is written, so this bounds the work one request can demand.
     public static final String SECURITY_RESTAPI_BULK_MAX_ENTRIES = SECURITY_SETTINGS_PREFIX + "restapi.bulk_max_entries";
@@ -484,6 +488,24 @@ public class ConfigConstants {
                                                                                                       // protected
 
     public static final String SECURITY_CCS_IGNORE_SOURCE_SECURITY_ROLES = SECURITY_SETTINGS_PREFIX + "ccs.ignore_source_security_roles";
+
+    // Internal-user password checks: concurrency limit and cache of failed credential checks (all dynamic).
+    // The limit and the cache apply only while throttling is enabled.
+    public static final String SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED = SECURITY_SETTINGS_PREFIX
+        + "auth.password_verification_throttling.enabled";
+    public static final boolean SECURITY_AUTH_PASSWORD_VERIFICATION_THROTTLING_ENABLED_DEFAULT = false;
+    // -1 (default) = max(2, processors / 2); 0 = no limit
+    public static final String SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS = SECURITY_SETTINGS_PREFIX
+        + "auth.max_concurrent_password_verifications";
+    public static final int SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_AUTO = -1;
+    public static final int SECURITY_AUTH_MAX_CONCURRENT_PASSWORD_VERIFICATIONS_DISABLED = 0;
+    // 0 for either value turns the cache off
+    public static final String SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES = SECURITY_SETTINGS_PREFIX
+        + "cache.incorrect_credential_ttl_minutes";
+    public static final int SECURITY_CACHE_INCORRECT_CREDENTIAL_TTL_MINUTES_DEFAULT = 10;
+    public static final String SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE = SECURITY_SETTINGS_PREFIX
+        + "cache.incorrect_credential_max_size";
+    public static final int SECURITY_CACHE_INCORRECT_CREDENTIAL_MAX_SIZE_DEFAULT = 10_000;
 
     public static Set<String> getSettingAsSet(
         final Settings settings,

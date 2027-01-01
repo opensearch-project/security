@@ -40,7 +40,6 @@ import org.opensearch.security.auth.ldap.util.Utils;
 import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 
-import org.ldaptive.ConnectionFactory;
 import org.ldaptive.FilterTemplate;
 import org.ldaptive.LdapAttribute;
 import org.ldaptive.LdapEntry;
@@ -86,7 +85,6 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
     @Override
     public User authenticate(AuthenticationContext context) throws OpenSearchSecurityException {
 
-        ConnectionFactory connectionFactory = null;
         final String user = context.getCredentials().getUsername();
         byte[] password = context.getCredentials().getPassword();
 
@@ -94,10 +92,9 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
             LdapEntry entry;
             String dn;
 
-            try {
-                connectionFactory = LDAPAuthorizationBackend.getConnectionFactory(settings, configPath);
+            try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, configPath))) {
 
-                entry = exists(user, connectionFactory, settings, userBaseSettings, this.returnAttributes, this.shouldFollowReferrals);
+                entry = exists(user, ldap, settings, userBaseSettings, this.returnAttributes, this.shouldFollowReferrals);
 
                 // fake a user that no exists
                 // makes guessing if a user exists or not harder when looking on the
@@ -119,9 +116,7 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
                     log.trace("Try to authenticate dn {}", dn);
                 }
 
-            } finally {
-                closeConnectionFactory(connectionFactory);
-            }
+            } finally {}
 
             LDAPAuthorizationBackend.checkConnection(settings, configPath, dn, password);
 
@@ -158,7 +153,6 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
         } finally {
             Arrays.fill(password, (byte) '\0');
             password = null;
-            closeConnectionFactory(connectionFactory);
         }
 
     }
@@ -170,19 +164,10 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
 
     @Override
     public Optional<User> impersonate(User user) {
-        ConnectionFactory connectionFactory = null;
         String userName = user.getName();
 
-        try {
-            connectionFactory = LDAPAuthorizationBackend.getConnectionFactory(settings, configPath);
-            LdapEntry userEntry = exists(
-                userName,
-                connectionFactory,
-                settings,
-                userBaseSettings,
-                this.returnAttributes,
-                this.shouldFollowReferrals
-            );
+        try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, configPath))) {
+            LdapEntry userEntry = exists(userName, ldap, settings, userBaseSettings, this.returnAttributes, this.shouldFollowReferrals);
 
             if (userEntry != null) {
                 return Optional.of(
@@ -194,8 +179,6 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
         } catch (final Exception e) {
             log.warn("User {} does not exist due to exception", userName, e);
             return Optional.empty();
-        } finally {
-            closeConnectionFactory(connectionFactory);
         }
     }
 
@@ -224,7 +207,7 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
 
     static LdapEntry exists(
         final String user,
-        ConnectionFactory connectionFactory,
+        LdapHelper ldap,
         Settings settings,
         List<Map.Entry<String, Settings>> userBaseSettings,
         String[] returnAttributes,
@@ -233,16 +216,16 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
         if (settings.getAsBoolean(ConfigConstants.LDAP_FAKE_LOGIN_ENABLED, false)
             || settings.getAsBoolean(ConfigConstants.LDAP_SEARCH_ALL_BASES, false)
             || settings.hasValue(ConfigConstants.LDAP_AUTHC_USERBASE)) {
-            return existsSearchingAllBases(user, connectionFactory, userBaseSettings, returnAttributes, shouldFollowReferrals);
+            return existsSearchingAllBases(user, ldap, userBaseSettings, returnAttributes, shouldFollowReferrals);
         } else {
-            return existsSearchingUntilFirstHit(user, connectionFactory, userBaseSettings, returnAttributes, shouldFollowReferrals);
+            return existsSearchingUntilFirstHit(user, ldap, userBaseSettings, returnAttributes, shouldFollowReferrals);
         }
 
     }
 
     private static LdapEntry existsSearchingUntilFirstHit(
         final String user,
-        ConnectionFactory connectionFactory,
+        LdapHelper ldap,
         List<Map.Entry<String, Settings>> userBaseSettings,
         final String[] returnAttributes,
         final boolean shouldFollowReferrals
@@ -258,8 +241,7 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
                 .parameters(username)
                 .build();
 
-            List<LdapEntry> result = LdapHelper.search(
-                connectionFactory,
+            List<LdapEntry> result = ldap.search(
                 baseSettings.get(ConfigConstants.LDAP_AUTHCZ_BASE, DEFAULT_USERBASE),
                 filter,
                 SearchScope.SUBTREE,
@@ -281,7 +263,7 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
 
     private static LdapEntry existsSearchingAllBases(
         final String user,
-        ConnectionFactory connectionFactory,
+        LdapHelper ldap,
         List<Map.Entry<String, Settings>> userBaseSettings,
         final String[] returnAttributes,
         final boolean shouldFollowReferrals
@@ -298,8 +280,7 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
                 .parameters(username)
                 .build();
 
-            List<LdapEntry> foundEntries = LdapHelper.search(
-                connectionFactory,
+            List<LdapEntry> foundEntries = ldap.search(
                 baseSettings.get(ConfigConstants.LDAP_AUTHCZ_BASE, DEFAULT_USERBASE),
                 filter,
                 SearchScope.SUBTREE,
@@ -367,13 +348,4 @@ public class LDAPAuthenticationBackend implements AuthenticationBackend, Imperso
         return attributes.build();
     }
 
-    private static void closeConnectionFactory(ConnectionFactory connectionFactory) {
-        if (connectionFactory instanceof AutoCloseable) {
-            try {
-                ((AutoCloseable) connectionFactory).close();
-            } catch (Exception e) {
-                // ignore
-            }
-        }
-    }
 }

@@ -37,6 +37,7 @@ import org.opensearch.test.framework.cluster.TestRestClient;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.is;
 import static org.opensearch.sample.utils.Constants.RESOURCE_GROUP_TYPE;
 import static org.opensearch.sample.utils.Constants.RESOURCE_INDEX_NAME;
@@ -171,6 +172,30 @@ public final class TestUtils {
               }
             }
             """.formatted(RESOURCE_INDEX_NAME, "user/name", "user/backend_roles", "some_user", "sample_read_only");
+    }
+
+    /** The valid payload with {@code query} added. */
+    public static String migrationPayload_withQuery(String query) {
+        return migrationPayload_withQuery(query, null);
+    }
+
+    /** The valid payload with {@code query} added, and sample-resource general access at {@code generalAccessLevel} if not null. */
+    public static String migrationPayload_withQuery(String query, String generalAccessLevel) {
+        String generalAccess = generalAccessLevel == null
+            ? ""
+            : ", \"general_access\": {\"sample-resource\": \"" + generalAccessLevel + "\"}";
+        return """
+            {
+              "source_index": "%s",
+              "username_path": "user/name",
+              "backend_roles_path": "user/backend_roles",
+              "default_owner": "some_user",
+              "default_access_level": {
+                "sample-resource": "sample_read_only"
+              },
+              "query": %s%s
+            }
+            """.formatted(RESOURCE_INDEX_NAME, query, generalAccess);
     }
 
     public static String migrationPayload_valid_withSpecifiedAccessLevel(String accessLevel) {
@@ -379,12 +404,45 @@ public final class TestUtils {
                 }
                 exists.assertStatusCode(HttpStatus.SC_OK); // fail fast on anything unexpected
 
-                // 2) Delete-by-query but ignore version conflicts
+                // Delete-by-query skips a document it conflicts with, such as one an in-flight all_shared_principals write
+                // is updating, so repeat until a pass has no conflicts; refresh first, since it deletes only what it can find.
                 String endpoint = RESOURCE_INDEX_NAME + "/_delete_by_query?conflicts=proceed&refresh=true&wait_for_completion=true";
-
                 String jsonBody = "{ \"query\": { \"match_all\": {} } }";
-                TestRestClient.HttpResponse resp = client.postJson(endpoint, jsonBody);
-                resp.assertStatusCode(HttpStatus.SC_OK);
+                Awaitility.await("resource index emptied").pollInterval(Duration.ofMillis(200)).untilAsserted(() -> {
+                    client.post(RESOURCE_INDEX_NAME + "/_refresh").assertStatusCode(HttpStatus.SC_OK);
+                    TestRestClient.HttpResponse resp = client.postJson(endpoint, jsonBody);
+                    resp.assertStatusCode(HttpStatus.SC_OK);
+                    assertThat(resp.getBody(), resp.bodyAsJsonNode().get("version_conflicts").asInt(), equalTo(0));
+                });
+            }
+        }
+
+        /**
+         * Counts the GETs the resource index has served, which a search does not add to.
+         *
+         * @return the total of the index's GET statistics
+         */
+        public long resourceDocumentGets() {
+            try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+                TestRestClient.HttpResponse stats = client.get(RESOURCE_INDEX_NAME + "/_stats/get");
+                stats.assertStatusCode(HttpStatus.SC_OK);
+                return stats.bodyAsJsonNode().at("/_all/total/get/total").asLong();
+            }
+        }
+
+        /**
+         * Waits until the resource holds {@code all_shared_principals}, reading by search so the GET statistics do not move.
+         *
+         * @param resourceId the resource to wait for
+         */
+        public void awaitPrincipals(String resourceId) {
+            try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+                String query = "{\"query\":{\"ids\":{\"values\":[\"" + resourceId + "\"]}}}";
+                Awaitility.await("all_shared_principals written for " + resourceId).untilAsserted(() -> {
+                    TestRestClient.HttpResponse response = client.postJson(RESOURCE_INDEX_NAME + "/_search", query);
+                    response.assertStatusCode(HttpStatus.SC_OK);
+                    assertThat(response.bodyAsJsonNode().at("/hits/hits/0/_source/all_shared_principals").size(), greaterThan(0));
+                });
             }
         }
 
@@ -603,6 +661,47 @@ public final class TestUtils {
             try (TestRestClient client = cluster.getRestClient(user)) {
                 String updatePayload = "{" + "\"name\": \"" + newName + "\"}";
                 return client.postJson(SAMPLE_RESOURCE_UPDATE_ENDPOINT + "/" + resourceId, updatePayload);
+            }
+        }
+
+        private static String json(Map<String, ?> body) {
+            try {
+                return XContentFactory.jsonBuilder().map(body).toString();
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        /** Points a resource's sharing record at another parent, as a record left behind by a lost reconcile would. */
+        public void setRecordParent(String resourceId, String parentId) {
+            try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+                String body = json(Map.of("doc", Map.of("parent_id", parentId)));
+                client.postJson(RESOURCE_SHARING_INDEX + "/_update/" + resourceId + "?refresh=true", body).assertStatusCode(200);
+            }
+        }
+
+        /** Runs the migrate API on the sample resource index and asserts that it succeeds. */
+        public void migrateSampleResources() {
+            try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+                client.postJson(RESOURCE_SHARING_MIGRATION_ENDPOINT, migrationPayload_valid()).assertStatusCode(200);
+            }
+        }
+
+        /** Updates a resource through the sample API with a body that names a group. */
+        public TestRestClient.HttpResponse updateResourceWithGroup(String resourceId, TestSecurityConfig.User user, String groupId) {
+            try (TestRestClient client = cluster.getRestClient(user)) {
+                return client.postJson(
+                    SAMPLE_RESOURCE_UPDATE_ENDPOINT + "/" + resourceId,
+                    json(Map.of("name", "sample", "group_id", groupId))
+                );
+            }
+        }
+
+        /** Moves a resource to another group by writing its document directly, as a plugin's own move path would. */
+        public TestRestClient.HttpResponse moveResourceToGroup(String resourceId, String groupId) {
+            try (TestRestClient client = cluster.getRestClient(cluster.getAdminCertificate())) {
+                String body = json(Map.of("doc", Map.of("group_id", groupId)));
+                return client.postJson(RESOURCE_INDEX_NAME + "/_update/" + resourceId + "?refresh=true", body);
             }
         }
 

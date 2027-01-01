@@ -32,6 +32,7 @@ import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.core.xcontent.XContentBuilder;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.DefaultObjectMapper;
+import org.opensearch.security.support.SecuritySettings;
 
 import com.flipkart.zjsonpatch.Jackson3JsonDiff;
 import tools.jackson.core.JacksonException;
@@ -40,7 +41,6 @@ import tools.jackson.core.JsonToken;
 import tools.jackson.databind.JsonNode;
 
 import static org.opensearch.security.dlic.rest.api.Responses.payload;
-import static org.opensearch.security.support.ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_RESTAPI_PASSWORD_VALIDATION_ERROR_MESSAGE;
 
@@ -112,11 +112,25 @@ public class RequestContentValidator implements ToXContent {
         private final DataType dataType;
         private final Integer maxLength;
         private final FieldValidator validator;
+        private final boolean opaque;
 
         private FieldConfiguration(DataType dataType, Integer maxLength, FieldValidator validator) {
+            this(dataType, maxLength, validator, false);
+        }
+
+        private FieldConfiguration(DataType dataType, Integer maxLength, FieldValidator validator, boolean opaque) {
             this.dataType = dataType;
             this.maxLength = maxLength;
             this.validator = validator;
+            this.opaque = opaque;
+        }
+
+        /**
+         * An object whose keys are not request fields, such as a query DSL object. Its keys are not checked against the
+         * other fields of the request.
+         */
+        public static FieldConfiguration opaqueObject() {
+            return new FieldConfiguration(DataType.OBJECT, null, null, true);
         }
 
         public static FieldConfiguration of(DataType dataType) {
@@ -339,6 +353,8 @@ public class RequestContentValidator implements ToXContent {
                             case OBJECT:
                                 if (!valueToken.equals(JsonToken.START_OBJECT) && !valueToken.equals(JsonToken.END_OBJECT)) {
                                     wrongDataTypes.put(currentName, "Object expected");
+                                } else if (fieldConfig.opaque) {
+                                    parser.skipChildren();
                                 } else if (fieldConfig != null && fieldConfig.getValidator() != null) {
                                     // Enhanced validation: validate object content
                                     JsonNode objectNode = jsonContent.get(currentName);
@@ -414,9 +430,11 @@ public class RequestContentValidator implements ToXContent {
     }
 
     private ValidationResult<JsonNode> validateStringLength(final JsonNode jsonContent) {
-        final int maxStringLength = validationContext.settings()
-            .getAsInt(SECURITY_RESTAPI_MAX_STRING_LENGTH, SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT);
-        if (exceedsMaxStringLength(jsonContent, maxStringLength)) {
+        final int maxStringLength = SecuritySettings.RESTAPI_MAX_STRING_LENGTH.get(validationContext.settings());
+        // A string that the stored entity already holds is not new input, so it must not block an update of other fields.
+        final Map<String, Integer> storedLongStrings = new HashMap<>();
+        collectLongStrings(originalContent, maxStringLength, storedLongStrings);
+        if (exceedsMaxStringLength(jsonContent, maxStringLength, storedLongStrings)) {
             this.maxStringLengthLimit = maxStringLength;
             this.validationError = ValidationError.STRING_EXCEEDS_MAX_LENGTH;
             return ValidationResult.error(RestStatus.BAD_REQUEST, this);
@@ -424,12 +442,36 @@ public class RequestContentValidator implements ToXContent {
         return ValidationResult.success(jsonContent);
     }
 
-    private boolean exceedsMaxStringLength(final JsonNode node, final int maxStringLength) {
+    private static void collectLongStrings(final JsonNode node, final int maxStringLength, final Map<String, Integer> longStrings) {
+        if (node == null) {
+            return;
+        }
         if (node.isTextual() && node.asText().length() > maxStringLength) {
-            return true;
+            longStrings.merge(node.asText(), 1, Integer::sum);
         }
         for (final JsonNode child : node) {
-            if (exceedsMaxStringLength(child, maxStringLength)) {
+            collectLongStrings(child, maxStringLength, longStrings);
+        }
+    }
+
+    private static boolean exceedsMaxStringLength(
+        final JsonNode node,
+        final int maxStringLength,
+        final Map<String, Integer> storedLongStrings
+    ) {
+        if (node.isTextual() && node.asText().length() > maxStringLength) {
+            // Each stored occurrence covers one occurrence; a value with none left is new input.
+            final String value = node.asText();
+            final Integer stored = storedLongStrings.remove(value);
+            if (stored == null) {
+                return true;
+            }
+            if (stored > 1) {
+                storedLongStrings.put(value, stored - 1);
+            }
+        }
+        for (final JsonNode child : node) {
+            if (exceedsMaxStringLength(child, maxStringLength, storedLongStrings)) {
                 return true;
             }
         }

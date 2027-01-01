@@ -25,6 +25,7 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSession;
 
 import com.google.common.hash.Hashing;
+import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.core5.http.ClassicHttpResponse;
 import org.apache.hc.core5.http.HttpException;
 import org.apache.hc.core5.http.HttpRequest;
@@ -164,7 +165,7 @@ public class KeySetRetrieverTest {
                 sslContextBuilder.build(),
                 new String[] { "TLSv1.2", "TLSv1.1" },
                 null,
-                null,
+                NoopHostnameVerifier.INSTANCE,
                 false,
                 false,
                 false,

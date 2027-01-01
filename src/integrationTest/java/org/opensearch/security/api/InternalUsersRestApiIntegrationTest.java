@@ -22,7 +22,6 @@ import java.util.Random;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-import com.google.common.collect.ImmutableMap;
 import org.apache.http.HttpStatus;
 import org.junit.Assert;
 import org.junit.ClassRule;
@@ -51,7 +50,6 @@ import static org.opensearch.security.dlic.rest.api.InternalUsersApiAction.RESTR
 import static org.opensearch.test.framework.matcher.RestMatchers.isBadRequest;
 import static org.opensearch.test.framework.matcher.RestMatchers.isCreated;
 import static org.opensearch.test.framework.matcher.RestMatchers.isForbidden;
-import static org.opensearch.test.framework.matcher.RestMatchers.isNotAllowed;
 import static org.opensearch.test.framework.matcher.RestMatchers.isNotFound;
 import static org.opensearch.test.framework.matcher.RestMatchers.isOk;
 
@@ -59,7 +57,15 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
 
     final static String REST_API_ADMIN_INTERNAL_USERS_ONLY = "rest_api_admin_iternal_users_only";
 
-    private final static String SERVICE_ACCOUNT_USER = "service_account_user";
+    private final static String SERVICE_ATTRIBUTE_USER = "service_attribute_user";
+
+    private final static ToXContentObject SERVICE_ATTRIBUTES = (builder, params) -> builder.startObject()
+        .field("service", "true")
+        .endObject();
+
+    private final static ToXContentObject SERVICE_ATTRIBUTES_ONLY = (builder, params) -> builder.startObject()
+        .field("attributes", SERVICE_ATTRIBUTES)
+        .endObject();
 
     private final static String HIDDEN_ROLE = "hidden-role";
 
@@ -71,7 +77,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
 
     @ClassRule
     public static LocalCluster localCluster = clusterBuilder().users(
-        new TestSecurityConfig.User(SERVICE_ACCOUNT_USER).attr("service", "true").attr("enabled", "true"),
+        new TestSecurityConfig.User(SERVICE_ATTRIBUTE_USER).attr("service", "true").attr("enabled", "true"),
         new TestSecurityConfig.User(REST_API_ADMIN_INTERNAL_USERS_ONLY).referencedRoles(
             new TestSecurityConfig.Role(REST_API_ADMIN_INTERNAL_USERS_ONLY)
         ).roles(new TestSecurityConfig.Role("rest_admin_role").clusterPermissions(restAdminPermission(Endpoint.INTERNALUSERS))),
@@ -194,40 +200,6 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         };
     }
 
-    static ToXContentObject defaultServiceUser() {
-        return serviceUser(null, null, null); // default user is disabled
-    }
-
-    static ToXContentObject serviceUserWithPassword(final Boolean enabled, final String password) {
-        return serviceUser(enabled, password, null);
-    }
-
-    static ToXContentObject serviceUserWithHash(final Boolean enabled, final String hash) {
-        return serviceUser(enabled, null, hash);
-    }
-
-    static ToXContentObject serviceUser(final Boolean enabled) {
-        return serviceUser(enabled, null, null);
-    }
-
-    static ToXContentObject serviceUser(final Boolean enabled, final String password, final String hash) {
-        return (builder, params) -> {
-            builder.startObject();
-            if (password != null) {
-                builder.field("password", password);
-            }
-            if (hash != null) {
-                builder.field("hash", hash);
-            }
-            final var attributes = ImmutableMap.builder().put("service", "true");
-            if (enabled != null) {
-                attributes.put("enabled", enabled);
-            }
-            builder.field("attributes", attributes.build());
-            return builder.endObject();
-        };
-    }
-
     @Override
     void verifyBadRequestOperations(TestRestClient client) throws Exception {
         // bad query string parameter name
@@ -236,7 +208,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         assertThat(
             client.putJson(
                 apiPath(predefinedUserName),
-                internalUser(randomAsciiAlphanumOfLength(10), configJsonArray(generateArrayValues(false)), null, null)
+                internalUser(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH), configJsonArray(generateArrayValues(false)), null, null)
             ),
             isCreated()
         );
@@ -382,7 +354,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         final var newUserJsonPut = internalUser(
             hidden,
             reserved,
-            randomAsciiAlphanumOfLength(10),
+            randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH),
             randomConfigArray(false),
             attributes,
             securityRoles
@@ -397,7 +369,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         final var updatedUserJsonPut = internalUser(
             hidden,
             reserved,
-            randomAsciiAlphanumOfLength(10),
+            randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH),
             randomConfigArray(false),
             attributes,
             securityRoles
@@ -417,7 +389,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         final var newUserJsonPatch = internalUser(
             hidden,
             reserved,
-            randomAsciiAlphanumOfLength(10),
+            randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH),
             configJsonArray("a", "b"),
             (builder, params) -> builder.startObject().endObject(),
             configJsonArray()
@@ -475,105 +447,41 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         );
     }
 
-    String filterBy(final String value) {
-        return apiPath() + "?filterBy=" + value;
-    }
-
     @Test
-    public void filters() throws Exception {
+    public void getListsUserWithServiceAttribute() throws Exception {
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            assertFilterByUsers(ok(() -> client.get(apiPath())), true, true);
-            assertFilterByUsers(ok(() -> client.get(filterBy("any"))), true, true);
-            assertFilterByUsers(ok(() -> client.get(filterBy("internal"))), false, true);
-            assertFilterByUsers(ok(() -> client.get(filterBy("service"))), true, false);
-            assertFilterByUsers(ok(() -> client.get(filterBy("something"))), true, true);
-        }
-    }
-
-    void assertFilterByUsers(final HttpResponse response, final boolean hasServiceUser, final boolean hasInternalUser) {
-        assertThat(response.getBody(), response.bodyAsJsonNode().has(SERVICE_ACCOUNT_USER), is(hasServiceUser));
-        assertThat(response.getBody(), response.bodyAsJsonNode().has(NEW_USER.getName()), is(hasInternalUser));
-    }
-
-    @Test
-    public void paginatedFilterByServiceReturnsOnlyServiceUsers() throws Exception {
-        final String SIZE = PaginationRequestParser.PARAM_SIZE;
-        final String FILTER_BY = "filterBy";
-        final String NEXT = PaginationRequestParser.RESPONSE_NEXT_TOKEN_KEY;
-        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            // Collect all names from a full paginated traversal with filterBy=service
-            final var allSeen = new ArrayList<String>();
-            String nextToken = null;
-            do {
-                final String path = (nextToken == null)
-                    ? apiPath() + "?" + SIZE + "=100&" + FILTER_BY + "=service"
-                    : apiPath()
-                        + "?"
-                        + SIZE
-                        + "=100&"
-                        + FILTER_BY
-                        + "=service&"
-                        + PaginationRequestParser.PARAM_NEXT_TOKEN
-                        + "="
-                        + nextToken;
-                final var body = ok(() -> client.get(path)).bodyAsJsonNode();
-                assertThat("paginated response must have internalusers key", body.has("internalusers"), is(true));
-                body.get("internalusers").propertyNames().forEach(allSeen::add);
-                nextToken = body.get(NEXT).isNull() ? null : body.get(NEXT).asText();
-            } while (nextToken != null);
-
-            assertThat("service user must appear in filterBy=service paginated result", allSeen.contains(SERVICE_ACCOUNT_USER), is(true));
-            assertThat(
-                "internal user must NOT appear in filterBy=service paginated result",
-                allSeen.contains(NEW_USER.getName()),
-                is(false)
-            );
+            final var body = ok(() -> client.get(apiPath())).bodyAsJsonNode();
+            assertThat(body.toPrettyString(), body.has(SERVICE_ATTRIBUTE_USER), is(true));
+            assertThat(body.toPrettyString(), body.has(NEW_USER.getName()), is(true));
         }
     }
 
     @Test
-    public void paginatedFilterByInternalReturnsOnlyInternalUsers() throws Exception {
-        final String SIZE = PaginationRequestParser.PARAM_SIZE;
-        final String FILTER_BY = "filterBy";
-        final String NEXT = PaginationRequestParser.RESPONSE_NEXT_TOKEN_KEY;
+    public void paginatedGetListsUserWithServiceAttributeWithEmptyHashes() throws Exception {
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            final var allSeen = new ArrayList<String>();
-            String nextToken = null;
-            do {
-                final String path = (nextToken == null)
-                    ? apiPath() + "?" + SIZE + "=100&" + FILTER_BY + "=internal"
-                    : apiPath()
-                        + "?"
-                        + SIZE
-                        + "=100&"
-                        + FILTER_BY
-                        + "=internal&"
-                        + PaginationRequestParser.PARAM_NEXT_TOKEN
-                        + "="
-                        + nextToken;
-                final var body = ok(() -> client.get(path)).bodyAsJsonNode();
-                body.get("internalusers").propertyNames().forEach(allSeen::add);
-                nextToken = body.get(NEXT).isNull() ? null : body.get(NEXT).asText();
-            } while (nextToken != null);
-
-            assertThat("internal user must appear in filterBy=internal paginated result", allSeen.contains(NEW_USER.getName()), is(true));
-            assertThat(
-                "service user must NOT appear in filterBy=internal paginated result",
-                allSeen.contains(SERVICE_ACCOUNT_USER),
-                is(false)
-            );
+            final var body = ok(() -> client.get(apiPath() + "?" + PaginationRequestParser.PARAM_SIZE + "=1000")).bodyAsJsonNode();
+            final var users = body.get("internalusers");
+            assertThat(body.toPrettyString(), users.has(SERVICE_ATTRIBUTE_USER), is(true));
+            assertThat(body.toPrettyString(), users.has(NEW_USER.getName()), is(true));
+            for (final var entry : users.properties()) {
+                assertThat(entry.getKey(), entry.getValue().path("hash").asString(""), is(""));
+            }
         }
     }
 
     @Test
-    public void verifyPOSTOnlyForAuthTokenEndpoint() throws Exception {
+    public void getRejectsFilterByParameter() throws Exception {
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            assertThat(client.post(apiPath(ADMIN_USER.getName(), "authtoken")), isBadRequest());
-            assertThat(client.post(apiPath(SERVICE_ACCOUNT_USER, "authtoken")), isOk());
-            /*
-              should be notImplement but the call doesn't reach {@link org.opensearch.security.dlic.rest.api.InternalUsersApiAction#withAuthTokenPath(RestRequest)}
-             */
-            assertThat(client.post(apiPath("randomPath")), isNotAllowed());
+            for (final String value : List.of("any", "internal", "service")) {
+                assertThat(
+                    client.get(apiPath() + "?filterBy=" + value),
+                    isBadRequest("/error/reason", "contains unrecognized parameter: [filterBy]")
+                );
+                assertThat(
+                    client.get(apiPath() + "?" + PaginationRequestParser.PARAM_SIZE + "=100&filterBy=" + value),
+                    isBadRequest("/error/reason", "contains unrecognized parameter: [filterBy]")
+                );
+            }
         }
     }
 
@@ -584,7 +492,9 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                 assertThat(
                     client.putJson(
                         apiPath(dottedUserName),
-                        (builder, params) -> builder.startObject().field("password", randomAsciiAlphanumOfLength(10)).endObject()
+                        (builder, params) -> builder.startObject()
+                            .field("password", randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
+                            .endObject()
                     ),
                     isCreated()
                 );
@@ -594,7 +504,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                     client.putJson(
                         apiPath(dottedUserName),
                         (builder, params) -> builder.startObject()
-                            .field("hash", passwordHasher.hash(randomAsciiAlphanumOfLength(10).toCharArray()))
+                            .field("hash", passwordHasher.hash(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH).toCharArray()))
                             .endObject()
                     ),
                     isCreated()
@@ -608,7 +518,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                             addOp(
                                 dottedUserName,
                                 (ToXContentObject) (builder, params) -> builder.startObject()
-                                    .field("password", randomAsciiAlphanumOfLength(10))
+                                    .field("password", randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
                                     .endObject()
                             )
                         )
@@ -624,7 +534,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                             addOp(
                                 dottedUserName,
                                 (ToXContentObject) (builder, params) -> builder.startObject()
-                                    .field("hash", passwordHasher.hash(randomAsciiAlphanumOfLength(10).toCharArray()))
+                                    .field("hash", passwordHasher.hash(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH).toCharArray()))
                                     .endObject()
                             )
                         )
@@ -663,7 +573,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                     apiPath("user1"),
                     (builder, params) -> builder.startObject()
                         .field("hash", "$2a$12$n5nubfWATfQjSYHiWtUyeOxMIxFInUHOAx8VMmGmxFNPGpaBmeB.m")
-                        .field("password", randomAsciiAlphanumOfLength(10))
+                        .field("password", randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
                         .field("backend_roles", configJsonArray("admin", "role_a"))
                         .endObject()
                 ),
@@ -674,7 +584,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                     apiPath("user2"),
                     (builder, params) -> builder.startObject()
                         .field("hash", "$2a$12$n5nubfWATfQjSYHiWtUyeOxMIxFInUHOAx8VMmGmxFNPGpaBmeB.m")
-                        .field("password", randomAsciiAlphanumOfLength(10))
+                        .field("password", randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
                         .endObject()
                 ),
                 isCreated()
@@ -693,7 +603,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                 client.putJson(
                     apiPath("user2"),
                     (builder, params) -> builder.startObject()
-                        .field("password", randomAsciiAlphanumOfLength(10))
+                        .field("password", randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
                         .field("backend_roles", configJsonArray("admin", "role_b"))
                         .endObject()
                 ),
@@ -705,7 +615,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     @Test
     public void securityRoles() throws Exception {
         final var userWithSecurityRoles = randomAsciiAlphanumOfLength(15);
-        final var userWithSecurityRolesPassword = randomAsciiAlphanumOfLength(10);
+        final var userWithSecurityRolesPassword = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             assertThat(
                 client.patch(apiPath(), patch(addOp(userWithSecurityRoles, internalUser(userWithSecurityRolesPassword, null, null, null)))),
@@ -767,7 +677,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         assertThat(
             client.putJson(
                 apiPath(randomAsciiAlphanumOfLength(10)),
-                internalUser(randomAsciiAlphanumOfLength(10), null, null, configJsonArray(HIDDEN_ROLE))
+                internalUser(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH), null, null, configJsonArray(HIDDEN_ROLE))
             ),
             isNotFound().withAttribute("/message", "Resource 'hidden-role' is not available.")
         );
@@ -778,7 +688,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                 patch(
                     addOp(
                         randomAsciiAlphanumOfLength(10),
-                        internalUser(randomAsciiAlphanumOfLength(10), null, null, configJsonArray(HIDDEN_ROLE))
+                        internalUser(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH), null, null, configJsonArray(HIDDEN_ROLE))
                     )
                 )
             ),
@@ -794,7 +704,10 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     void canAssignedHiddenRole(final TestRestClient client) throws Exception {
         final var userNamePut = randomAsciiAlphanumOfLength(4);
         assertThat(
-            client.putJson(apiPath(userNamePut), internalUser(randomAsciiAlphanumOfLength(10), null, null, configJsonArray(HIDDEN_ROLE))),
+            client.putJson(
+                apiPath(userNamePut),
+                internalUser(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH), null, null, configJsonArray(HIDDEN_ROLE))
+            ),
             isCreated()
         );
     }
@@ -803,7 +716,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         assertThat(
             client.putJson(
                 apiPath(randomAsciiAlphanumOfLength(10)),
-                internalUser(randomAsciiAlphanumOfLength(10), null, null, configJsonArray("unknown-role"))
+                internalUser(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH), null, null, configJsonArray("unknown-role"))
             ),
             isNotFound().withAttribute("/message", "role 'unknown-role' not found.")
         );
@@ -813,7 +726,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                 patch(
                     addOp(
                         randomAsciiAlphanumOfLength(4),
-                        internalUser(randomAsciiAlphanumOfLength(10), null, null, configJsonArray("unknown-role"))
+                        internalUser(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH), null, null, configJsonArray("unknown-role"))
                     )
                 )
             ),
@@ -838,7 +751,9 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                         executorService.submit(
                             () -> client.putJson(
                                 apiPath(userName),
-                                (builder, params) -> builder.startObject().field("password", randomAsciiAlphanumOfLength(10)).endObject()
+                                (builder, params) -> builder.startObject()
+                                    .field("password", randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
+                                    .endObject()
                             )
                         )
                     );
@@ -875,11 +790,17 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
                         URLEncoder.encode(randomAsciiAlphanumOfLength(4) + ":" + randomAsciiAlphanumOfLength(3), StandardCharsets.UTF_8)
                     )) {
                         assertThat(
-                            client.putJson(apiPath(username), internalUserWithPassword(randomAsciiAlphanumOfLength(10))),
+                            client.putJson(
+                                apiPath(username),
+                                internalUserWithPassword(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
+                            ),
                             isBadRequest("/message", restrictedTerm)
                         );
                         assertThat(
-                            client.patch(apiPath(), patch(addOp(username, internalUserWithPassword(randomAsciiAlphanumOfLength(10))))),
+                            client.patch(
+                                apiPath(),
+                                patch(addOp(username, internalUserWithPassword(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))))
+                            ),
                             isBadRequest("/message", restrictedTerm)
                         );
                     }
@@ -889,58 +810,108 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
     }
 
     @Test
-    public void serviceUsers() throws Exception {
+    public void usernamesThatArePatternsInRoleMappingsAreRejected() throws Exception {
         try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
-            // Add enabled service account then get it
-            // TODO related to issue #4426 add default behave when enabled is true
-            final var happyServiceLiveUserName = randomAsciiAlphanumOfLength(10);
-            assertThat(client.putJson(apiPath(happyServiceLiveUserName), serviceUser(true)), isCreated());
-            final var serviceLiveResponse = client.get(apiPath(happyServiceLiveUserName));
-            assertThat(serviceLiveResponse, isOk());
-            assertThat(
-                serviceLiveResponse.getBody(),
-                serviceLiveResponse.getBooleanFromJsonBody("/" + happyServiceLiveUserName + "/attributes/service")
-            );
-            assertThat(
-                serviceLiveResponse.getBody(),
-                serviceLiveResponse.getBooleanFromJsonBody("/" + happyServiceLiveUserName + "/attributes/enabled")
-            );
+            // '*' and '?' are wildcards, and a name starting and ending with '/' is a regular expression, in a role mapping "users" entry.
+            for (final var username : List.of("ab*cd", "ab?cd", "/abc/", "//", "/", "ab%2Acd")) {
+                assertThat(
+                    client.putJson(
+                        apiPath(URLEncoder.encode(username, StandardCharsets.UTF_8)),
+                        internalUserWithPassword(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
+                    ),
+                    isBadRequest("/message", "must not contain")
+                );
+                assertThat(
+                    // In a JSON Patch path, '/' inside a key is written '~1'.
+                    client.patch(
+                        apiPath(),
+                        patch(
+                            addOp(
+                                username.replace("/", "~1"),
+                                internalUserWithPassword(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))
+                            )
+                        )
+                    ),
+                    isBadRequest("/message", "must not contain")
+                );
+            }
+        }
+    }
 
-            // Add disabled service account
-            final var happyServiceDeadUserName = randomAsciiAlphanumOfLength(10);
-            assertThat(client.putJson(apiPath(happyServiceDeadUserName), serviceUser(false)), isCreated());
-            final var serviceDeadResponse = client.get(apiPath(happyServiceDeadUserName));
-            assertThat(serviceDeadResponse, isOk());
+    @Test
+    public void putAndPatchStorePasswordOfUserWithServiceAttribute() throws Exception {
+        final var putUserName = randomAsciiAlphanumOfLength(10);
+        final var patchUserName = randomAsciiAlphanumOfLength(10);
+        final var bulkPatchUserName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        final ToXContentObject userWithServiceAttribute = internalUser(password, null, SERVICE_ATTRIBUTES, null);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(putUserName), userWithServiceAttribute), isCreated());
             assertThat(
-                serviceDeadResponse.getBody(),
-                serviceDeadResponse.getBooleanFromJsonBody("/" + happyServiceDeadUserName + "/attributes/service")
+                client.putJson(apiPath(patchUserName), internalUserWithPassword(randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH))),
+                isCreated()
             );
             assertThat(
-                serviceDeadResponse.getBody(),
-                not(serviceDeadResponse.getBooleanFromJsonBody("/" + happyServiceDeadUserName + "/attributes/enabled"))
+                client.patch(apiPath(patchUserName), patch(addOp("attributes", SERVICE_ATTRIBUTES), addOp("password", password))),
+                isOk()
             );
-            // Add service account with password -- Should Fail
+            assertThat(client.patch(apiPath(), patch(addOp(bulkPatchUserName, userWithServiceAttribute))), isOk());
+            for (final String userName : List.of(putUserName, patchUserName, bulkPatchUserName)) {
+                final var response = client.get(apiPath(userName));
+                assertThat(response, isOk());
+                assertThat(response.getBody(), response.getTextFromJsonBody("/" + userName + "/attributes/service"), is("true"));
+            }
+        }
+        assertCanLogIn(putUserName, password);
+        assertCanLogIn(patchUserName, password);
+        assertCanLogIn(bulkPatchUserName, password);
+    }
+
+    @Test
+    public void putNewUserWithServiceAttributeAndNoPasswordIsRejected() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             assertThat(
-                client.putJson(apiPath(randomAsciiAlphanumOfLength(10)), serviceUserWithPassword(true, randomAsciiAlphanumOfLength(10))),
-                isBadRequest()
+                client.putJson(apiPath(userName), SERVICE_ATTRIBUTES_ONLY),
+                isBadRequest("/message", "Please specify either 'hash' or 'password' when creating a new internal user.")
             );
-            // Add service with hash -- should fail
+            assertThat(client.get(apiPath(userName)), isNotFound());
+        }
+    }
+
+    @Test
+    public void putStoresHashOfUserWithServiceAttribute() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
             assertThat(
                 client.putJson(
-                    apiPath(randomAsciiAlphanumOfLength(10)),
-                    serviceUserWithHash(true, passwordHasher.hash(randomAsciiAlphanumOfLength(10).toCharArray()))
+                    apiPath(userName),
+                    (builder, params) -> builder.startObject()
+                        .field("hash", passwordHasher.hash(password.toCharArray()))
+                        .field("attributes", SERVICE_ATTRIBUTES)
+                        .endObject()
                 ),
-                isBadRequest()
+                isCreated()
             );
-            // Add Service account with password & Hash -- should fail
-            final var password = randomAsciiAlphanumOfLength(10);
-            assertThat(
-                client.putJson(
-                    apiPath(randomAsciiAlphanumOfLength(10)),
-                    serviceUser(true, password, passwordHasher.hash(password.toCharArray()))
-                ),
-                isBadRequest()
-            );
+        }
+        assertCanLogIn(userName, password);
+    }
+
+    @Test
+    public void putExistingUserWithServiceAttributeKeepsPassword() throws Exception {
+        final var userName = randomAsciiAlphanumOfLength(10);
+        final var password = randomAsciiAlphanumOfLength(FIPS_MIN_PASSWORD_LENGTH);
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            assertThat(client.putJson(apiPath(userName), internalUserWithPassword(password)), isCreated());
+            assertThat(client.putJson(apiPath(userName), SERVICE_ATTRIBUTES_ONLY), isOk());
+        }
+        assertCanLogIn(userName, password);
+    }
+
+    private void assertCanLogIn(final String userName, final String password) {
+        try (TestRestClient client = localCluster.getRestClient(userName, password)) {
+            assertThat(client.getAuthInfo(), isOk());
         }
     }
 
@@ -969,7 +940,7 @@ public class InternalUsersRestApiIntegrationTest extends AbstractConfigEntityApi
         }
     }
 
-    private String randomAsciiAlphanumOfLength(int length) {
+    protected String randomAsciiAlphanumOfLength(int length) {
         final var characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
         final var random = new Random();
         final var sb = new StringBuilder(length);

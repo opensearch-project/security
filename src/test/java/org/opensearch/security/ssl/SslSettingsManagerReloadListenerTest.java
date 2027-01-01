@@ -21,6 +21,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.carrotsearch.randomizedtesting.RandomizedTest;
 import com.carrotsearch.randomizedtesting.annotations.ThreadLeakFilters;
@@ -37,12 +38,14 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.env.Environment;
 import org.opensearch.env.TestEnvironment;
 import org.opensearch.security.ssl.config.CertType;
-import org.opensearch.security.util.BCFipsEntropyDaemonFilter;
+import org.opensearch.security.test.helper.file.FileHelper;
 import org.opensearch.test.BouncyCastleThreadFilter;
 import org.opensearch.threadpool.TestThreadPool;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.watcher.ResourceWatcherService;
 
+import static org.hamcrest.CoreMatchers.is;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.opensearch.security.ssl.CertificatesUtils.privateKeyToPemObject;
 import static org.opensearch.security.ssl.CertificatesUtils.writePemContent;
 import static org.opensearch.security.ssl.util.SSLConfigConstants.ENABLED;
@@ -57,7 +60,7 @@ import static org.opensearch.security.ssl.util.SSLConfigConstants.TRUSTSTORE_FIL
 import static org.opensearch.security.ssl.util.SSLConfigConstants.TRUSTSTORE_TYPE;
 import static org.opensearch.transport.AuxTransport.AUX_TRANSPORT_TYPES_SETTING;
 
-@ThreadLeakFilters(filters = { BouncyCastleThreadFilter.class, BCFipsEntropyDaemonFilter.class })
+@ThreadLeakFilters(filters = { BouncyCastleThreadFilter.class })
 public class SslSettingsManagerReloadListenerTest extends RandomizedTest {
 
     @ClassRule
@@ -88,8 +91,8 @@ public class SslSettingsManagerReloadListenerTest extends RandomizedTest {
         );
     }
 
-    static Path path(final String fileName) {
-        return certificatesRule.configRootFolder().resolve(fileName);
+    static Path path(final String filename) {
+        return certificatesRule.configRootFolder().resolve(filename);
     }
 
     @After
@@ -148,6 +151,16 @@ public class SslSettingsManagerReloadListenerTest extends RandomizedTest {
         final String keyStorePathSetting = settingPrefix + KEYSTORE_FILEPATH;
         final String keyStoreTypeSetting = settingPrefix + KEYSTORE_TYPE;
         final String certTypeFilePrefix = certType.id().toLowerCase(Locale.ROOT);
+        FileHelper.TypedStore typedTrustStore = FileHelper.resolveStore(
+            certificatesRule.configRootFolder(),
+            certTypeFilePrefix + "_truststore",
+            ".jks"
+        );
+        FileHelper.TypedStore typedKeyStore = FileHelper.resolveStore(
+            certificatesRule.configRootFolder(),
+            certTypeFilePrefix + "_keystore",
+            ".p12"
+        );
         final var keyStorePassword = randomAsciiAlphanumOfLength(10);
         final var secureSettings = new MockSecureSettings();
         secureSettings.setString(settingPrefix + "truststore_password_secure", keyStorePassword);
@@ -160,18 +173,18 @@ public class SslSettingsManagerReloadListenerTest extends RandomizedTest {
                 // If certType is TRANSPORT the following line will re-enable it.
                 .put(SECURITY_SSL_TRANSPORT_ENABLED, false)
                 .put(enabledSetting, true)
-                .put(trustStorePathSetting, path(certTypeFilePrefix + "_truststore.jks"))
-                .put(trustStoreTypeSetting, "jks")
-                .put(keyStorePathSetting, path(certTypeFilePrefix + "_keystore.p12"))
-                .put(keyStoreTypeSetting, "pkcs12")
+                .put(trustStorePathSetting, typedTrustStore.path())
+                .put(trustStoreTypeSetting, typedTrustStore.type())
+                .put(keyStorePathSetting, typedKeyStore.path())
+                .put(keyStoreTypeSetting, typedKeyStore.type())
                 .setSecureSettings(secureSettings)
                 .build(),
             (filePrefix, caCertificate, accessKeyAndCertificate) -> {
-                final var trustStore = KeyStore.getInstance("jks");
+                final var trustStore = KeyStore.getInstance(typedTrustStore.type());
                 trustStore.load(null, null);
                 trustStore.setCertificateEntry("ca", certificatesRule.toX509Certificate(caCertificate));
-                writeStore(trustStore, path(String.format("%s_truststore.jks", filePrefix)), keyStorePassword);
-                final var keyStore = KeyStore.getInstance("pkcs12");
+                writeStore(trustStore, typedTrustStore.path(), keyStorePassword);
+                final var keyStore = KeyStore.getInstance(typedKeyStore.type());
                 keyStore.load(null, null);
                 keyStore.setKeyEntry(
                     "pk",
@@ -179,7 +192,7 @@ public class SslSettingsManagerReloadListenerTest extends RandomizedTest {
                     certificatesRule.privateKeyPassword().toCharArray(),
                     new X509Certificate[] { certificatesRule.toX509Certificate(accessKeyAndCertificate.v2()) }
                 );
-                writeStore(keyStore, path(String.format("%s_keystore.p12", filePrefix)), keyStorePassword);
+                writeStore(keyStore, typedKeyStore.path(), keyStorePassword);
             }
         );
     }
@@ -225,6 +238,10 @@ public class SslSettingsManagerReloadListenerTest extends RandomizedTest {
         var accessKeyAndCertificate = defaultCertificates.v2().v2();
         certificatesWriter.write(certNamePrefix, caCertificate, accessKeyAndCertificate);
         final var sslSettingsManager = new SslSettingsManager(TestEnvironment.newEnvironment(settings));
+        final var transportReloads = new AtomicInteger();
+        // A failing transport reload listener must not stop the reload or the next listener.
+        sslSettingsManager.addTransportReloadListener(() -> { throw new IllegalStateException("listener failure"); });
+        sslSettingsManager.addTransportReloadListener(transportReloads::incrementAndGet);
         sslSettingsManager.addSslConfigurationsChangeListener(resourceWatcherService);
         final var sslContextBefore = sslSettingsManager.sslContextHandler(certType).orElseThrow().sslContext();
         if (randomBoolean()) {
@@ -245,6 +262,11 @@ public class SslSettingsManagerReloadListenerTest extends RandomizedTest {
             final var sslContextAfter = sslSettingsManager.sslContextHandler(certType).orElseThrow().sslContext();
             return !sslContextAfter.equals(sslContextBefore);
         });
+        if (CertType.TRANSPORT.equals(certType)) {
+            Awaitility.await("Wait for the transport reload listener").until(() -> transportReloads.get() > 0);
+        } else {
+            assertThat("No transport reload listener call for " + certType.id(), transportReloads.get(), is(0));
+        }
     }
 
     private Tuple<KeyPair, Tuple<X509CertificateHolder, Tuple<PrivateKey, X509CertificateHolder>>> generateCertificates() throws Exception {

@@ -13,8 +13,12 @@ import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.lucene.document.Field;
+import org.apache.lucene.document.KeywordField;
+import org.apache.lucene.document.LongPoint;
+import org.apache.lucene.document.SortedNumericDocValuesField;
 import org.apache.lucene.document.StringField;
 import org.apache.lucene.index.IndexableField;
 import org.junit.Before;
@@ -52,6 +56,20 @@ public class ResourcePluginInfoTests {
     @Before
     public void setUp() {
         resourcePluginInfo = new ResourcePluginInfo();
+    }
+
+    /** The migrate API sees every registered type, while the protected view narrows to the protected types. */
+    @Test
+    public void testRegisteredViewKeepsTypesThatAreNotProtected() {
+        resourcePluginInfo.setResourceSharingExtensions(Set.of(extension(provider("a", ".a", null)), extension(provider("b", ".b", null))));
+        resourcePluginInfo.updateProtectedTypes(List.of("a"));
+
+        assertNull(resourcePluginInfo.getResourceProvider("b"));
+        assertEquals(Set.of("a", "b"), resourcePluginInfo.registeredTypes());
+        assertEquals("b", resourcePluginInfo.getRegisteredProvider("b").resourceType());
+        assertEquals(Set.of(".a", ".b"), resourcePluginInfo.getResourceIndices());
+        assertEquals("b", resourcePluginInfo.resolveRegisteredProvider(".b", field -> null).resourceType());
+        assertNull(resourcePluginInfo.resolveResourceProvider(".b", field -> null));
     }
 
     @Test
@@ -150,6 +168,34 @@ public class ResourcePluginInfoTests {
             new StringField("workflow.type", "workflow", Field.Store.NO)
         );
         assertNull(typeOf(".alerting-config", both));
+    }
+
+    /** A new registration replaces the providers that type resolution reads. */
+    @Test
+    public void testResolutionFollowsTheLatestRegistration() {
+        registerExtension(provider("old-type", ".shared-index", "kind"));
+        protectEveryRegisteredType();
+        assertEquals("old-type", typeOf(".shared-index", mockIndexOp(new StringField("kind", "old-type", Field.Store.NO))));
+
+        registerExtension(provider("new-type", ".shared-index", "kind"));
+        protectEveryRegisteredType();
+        assertNull(typeOf(".shared-index", mockIndexOp(new StringField("kind", "old-type", Field.Store.NO))));
+        assertEquals("new-type", typeOf(".shared-index", mockIndexOp(new StringField("kind", "new-type", Field.Store.NO))));
+    }
+
+    /** Providers that share a type field read it from the document once. */
+    @Test
+    public void testSharedTypeFieldIsReadOnce() {
+        registerProviders(List.of("a", "b", "c"), ".sample-index", "resource_type");
+        AtomicInteger reads = new AtomicInteger();
+
+        ResourceProvider resolved = resourcePluginInfo.resolveResourceProvider(".sample-index", field -> {
+            reads.incrementAndGet();
+            return "b";
+        });
+
+        assertEquals("b", resolved.resourceType());
+        assertEquals(1, reads.get());
     }
 
     @Test
@@ -350,10 +396,17 @@ public class ResourcePluginInfoTests {
 
     private void registerAlertingProviders() {
         resourcePluginInfo.setResourceSharingExtensions(Set.of(alertingExtension()));
+        protectEveryRegisteredType();
     }
 
+    private void protectEveryRegisteredType() {
+        resourcePluginInfo.updateProtectedTypes(List.copyOf(resourcePluginInfo.registeredTypes()));
+    }
+
+    /** Registers two providers on one index and protects both, as a cluster that classifies their documents does. */
     private void registerProviders(String type1, String tf1, String type2, String tf2, String indexName) {
         registerExtension(provider(type1, indexName, tf1), provider(type2, indexName, tf2));
+        protectEveryRegisteredType();
     }
 
     private ResourceProvider workspacesProvider(String type, String index, String field) {
@@ -382,7 +435,7 @@ public class ResourcePluginInfoTests {
 
     @Test
     public void testProtectedIndicesWhenTheSettingIsWiredAfterRegistration() {
-        // The plugin registers extensions before it wires the setting, so the snapshot has to be built on both paths
+        // The plugin registers extensions before it wires the setting, so the view has to be built on both paths
         registerProvidersOnOwnIndices(List.of("monitor", "detector"));
         resourcePluginInfo.setProtectedTypesSetting(new MutableProtectedTypes(List.of("monitor")));
 
@@ -447,6 +500,7 @@ public class ResourcePluginInfoTests {
 
     private void registerProviders(List<String> types, String indexName, String sharedTypeField) {
         registerExtension(types.stream().map(type -> provider(type, indexName, sharedTypeField)).toArray(ResourceProvider[]::new));
+        protectEveryRegisteredType();
     }
 
     /**
@@ -549,6 +603,7 @@ public class ResourcePluginInfoTests {
             public void assignResourceSharingClient(ResourceSharingClient client) {}
         };
         resourcePluginInfo.setResourceSharingExtensions(Set.of(ext));
+        protectEveryRegisteredType();
 
         assertEquals("ws", resourcePluginInfo.workspacesFieldForIndex(".kibana"));
         assertNull(resourcePluginInfo.workspacesFieldForIndex(".other-index"));
@@ -644,6 +699,40 @@ public class ResourcePluginInfoTests {
     }
 
     // ---------- fixtures --------------------------------------------------------------------------
+
+    /** A long field is a point with packed bytes and a doc-values number; only the number is text. */
+    @Test
+    public void testExtractFieldReadsANumericFieldFromItsDocValues() {
+        Engine.Index indexOp = mockIndexOp(new LongPoint("chunk_number", 7L), new SortedNumericDocValuesField("chunk_number", 7L));
+
+        assertEquals("7", ResourcePluginInfo.extractFieldFromIndexOp("chunk_number", indexOp));
+    }
+
+    @Test
+    public void testExtractFieldGivesNoTextForAPointAlone() {
+        Engine.Index indexOp = mockIndexOp(new LongPoint("chunk_number", 7L));
+
+        assertNull(ResourcePluginInfo.extractFieldFromIndexOp("chunk_number", indexOp));
+    }
+
+    @Test
+    public void testExtractFieldStillReadsAKeyword() {
+        Engine.Index indexOp = mockIndexOp(new KeywordField("model_id", "m1", Field.Store.NO));
+
+        assertEquals("m1", ResourcePluginInfo.extractFieldFromIndexOp("model_id", indexOp));
+    }
+
+    @Test
+    public void testExtractMultiValuedFieldReadsNumbersFromTheirDocValues() {
+        Engine.Index indexOp = mockIndexOp(
+            new LongPoint("n", 1L),
+            new SortedNumericDocValuesField("n", 1L),
+            new LongPoint("n", 2L),
+            new SortedNumericDocValuesField("n", 2L)
+        );
+
+        assertEquals(Set.of("1", "2"), ResourcePluginInfo.extractMultiValuedFieldFromIndexOp("n", indexOp));
+    }
 
     private Engine.Index mockIndexOp(IndexableField... fields) {
         Engine.Index indexOp = mock(Engine.Index.class);

@@ -68,9 +68,9 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
     private final WildcardMatcher excludeRolesMatcher;
     private final WildcardMatcher nestedRoleMatcher;
     private final List<Map.Entry<String, Settings>> roleBaseSettings;
-    private PooledConnectionFactory pooledConnectionFactory;
-    private ConnectionFactory connectionFactory;
-    private LDAPUserSearcher userSearcher;
+
+    private final ConnectionFactory connectionFactory;
+    private final LDAPUserSearcher userSearcher;
     private final String[] returnAttributes;
     private final boolean shouldFollowReferrals;
 
@@ -85,12 +85,22 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
 
         LDAPConnectionFactoryFactory ldapConnectionFactoryFactory = new LDAPConnectionFactoryFactory(settings, configPath);
 
-        this.pooledConnectionFactory = ldapConnectionFactoryFactory.createPooledConnectionFactory();
-        this.connectionFactory = ldapConnectionFactoryFactory.createConnectionFactory(this.pooledConnectionFactory);
-        this.userSearcher = new LDAPUserSearcher(settings);
-        this.returnAttributes = settings.getAsList(ConfigConstants.LDAP_RETURN_ATTRIBUTES, Arrays.asList(ReturnAttributes.ALL.value()))
-            .toArray(new String[0]);
-        this.shouldFollowReferrals = settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT);
+        try {
+            this.connectionFactory = ldapConnectionFactoryFactory.createConnectionFactory();
+            this.userSearcher = new LDAPUserSearcher(settings);
+            this.returnAttributes = settings.getAsList(ConfigConstants.LDAP_RETURN_ATTRIBUTES, Arrays.asList(ReturnAttributes.ALL.value()))
+                .toArray(new String[0]);
+            this.shouldFollowReferrals = settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT);
+        } catch (Exception e) {
+            // The pool is already open, and this backend will never be destroyed otherwise
+            try {
+                destroy();
+            } catch (Exception cleanupFailure) {
+                // Keep the original failure as the cause
+                e.addSuppressed(cleanupFailure);
+            }
+            throw e;
+        }
     }
 
     private static List<Map.Entry<String, Settings>> getRoleSearchSettings(Settings settings) {
@@ -166,7 +176,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
 
         Set<String> additionalRoles = new HashSet<>();
 
-        try {
+        try (LdapHelper ldap = new LdapHelper(this.connectionFactory)) {
             if (entry == null || dn == null) {
 
                 if (isValidDn(authenticatedUser)) {
@@ -175,14 +185,14 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
                         log.trace("{} is a valid DN", authenticatedUser);
                     }
 
-                    entry = LdapHelper.lookup(connectionFactory, authenticatedUser, this.returnAttributes, this.shouldFollowReferrals);
+                    entry = ldap.lookup(authenticatedUser, this.returnAttributes, this.shouldFollowReferrals);
 
                     if (entry == null) {
                         throw new OpenSearchSecurityException("No user '" + authenticatedUser + "' found");
                     }
 
                 } else {
-                    entry = this.userSearcher.exists(connectionFactory, user.getName(), this.returnAttributes, this.shouldFollowReferrals);
+                    entry = this.userSearcher.exists(ldap, user.getName(), this.returnAttributes, this.shouldFollowReferrals);
 
                     if (isTraceEnabled) {
                         log.trace("{} is not a valid DN and was resolved to {}", authenticatedUser, entry);
@@ -280,8 +290,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
                         )
                         .build();
 
-                    List<LdapEntry> rolesResult = LdapHelper.search(
-                        connectionFactory,
+                    List<LdapEntry> rolesResult = ldap.search(
                         roleSearchSettings.get(ConfigConstants.LDAP_AUTHCZ_BASE, DEFAULT_ROLEBASE),
                         filter,
                         SearchScope.SUBTREE,
@@ -323,6 +332,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
                 }
 
                 final Set<LdapName> nestedReturn = new HashSet<>(ldapRoles);
+                final Map<NestedRoleKey, Integer> expandedDepths = new HashMap<>();
 
                 for (final LdapName roleLdapName : ldapRoles) {
                     Set<Map.Entry<String, Settings>> nameRoleSearchBaseKeys = resultRoleSearchBaseKeys.get(roleLdapName);
@@ -334,11 +344,12 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
 
                     final Set<LdapName> nestedRoles = resolveNestedRoles(
                         roleLdapName,
-                        connectionFactory,
+                        ldap,
                         userRoleNames,
                         0,
                         rolesearchEnabled,
-                        nameRoleSearchBaseKeys
+                        nameRoleSearchBaseKeys,
+                        expandedDepths
                     );
 
                     if (isTraceEnabled) {
@@ -349,7 +360,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
                 }
 
                 for (final LdapName roleLdapName : nestedReturn) {
-                    final String role = getRoleFromEntry(connectionFactory, roleLdapName, roleName);
+                    final String role = getRoleFromEntry(ldap, roleLdapName, roleName);
 
                     if (role == null || excludeRolesMatcher.test(role)) {
                         if (isDebugEnabled) {
@@ -363,7 +374,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
             } else {
                 // DN roles, extract rolename according to config
                 for (final LdapName roleLdapName : ldapRoles) {
-                    final String role = getRoleFromEntry(connectionFactory, roleLdapName, roleName);
+                    final String role = getRoleFromEntry(ldap, roleLdapName, roleName);
 
                     if (role == null || excludeRolesMatcher.test(role)) {
                         if (isDebugEnabled) {
@@ -399,11 +410,28 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
 
     protected Set<LdapName> resolveNestedRoles(
         final LdapName roleDn,
-        final ConnectionFactory connectionFactory,
+        final LdapHelper ldap,
         String userRoleName,
         int depth,
         final boolean rolesearchEnabled,
         Set<Map.Entry<String, Settings>> roleSearchBaseSettingsSet
+    ) throws OpenSearchSecurityException, LdapException {
+        return resolveNestedRoles(roleDn, ldap, userRoleName, depth, rolesearchEnabled, roleSearchBaseSettingsSet, new HashMap<>());
+    }
+
+    /**
+     * Resolves the roles that {@code roleDn} is nested in. {@code expandedDepths} is shared by all calls for one user, so a
+     * group reached through several paths or a cycle is looked up and searched once, unless it is reached again at a
+     * smaller depth, where the depth limit allows more of its parents to be resolved.
+     */
+    private Set<LdapName> resolveNestedRoles(
+        final LdapName roleDn,
+        final LdapHelper ldap,
+        String userRoleName,
+        int depth,
+        final boolean rolesearchEnabled,
+        Set<Map.Entry<String, Settings>> roleSearchBaseSettingsSet,
+        final Map<NestedRoleKey, Integer> expandedDepths
     ) throws OpenSearchSecurityException, LdapException {
 
         final boolean isTraceEnabled = log.isTraceEnabled();
@@ -418,12 +446,20 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
 
         depth++;
 
+        final NestedRoleKey key = new NestedRoleKey(roleDn, Set.copyOf(roleSearchBaseSettingsSet));
+        final Integer expandedDepth = expandedDepths.get(key);
+        if (expandedDepth != null && expandedDepth <= depth) {
+            // The earlier expansion already added everything this one would find.
+            return Collections.emptySet();
+        }
+        expandedDepths.put(key, depth);
+
         final Set<LdapName> result = new HashSet<>(20);
         final HashMultimap<LdapName, Map.Entry<String, Settings>> resultRoleSearchBaseKeys = HashMultimap.create();
 
         final LdapEntry e0;
         try {
-            e0 = LdapHelper.lookup(connectionFactory, roleDn.toString(), this.returnAttributes, this.shouldFollowReferrals);
+            e0 = ldap.lookup(roleDn.toString(), this.returnAttributes, this.shouldFollowReferrals);
         } catch (LdapException e) {
             if (e.getResultCode() == ResultCode.INVALID_DN_SYNTAX) {
                 log.warn("Skipping nested role with invalid DN {}", roleDn);
@@ -470,8 +506,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
                     .parameters(escapedDn, escapedDn)
                     .build();
 
-                List<LdapEntry> foundEntries = LdapHelper.search(
-                    connectionFactory,
+                List<LdapEntry> foundEntries = ldap.search(
                     roleSearchSettings.get(ConfigConstants.LDAP_AUTHCZ_BASE, DEFAULT_ROLEBASE),
                     filter,
                     SearchScope.SUBTREE,
@@ -520,17 +555,22 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
 
                 final Set<LdapName> in = resolveNestedRoles(
                     nm,
-                    connectionFactory,
+                    ldap,
                     userRoleName,
                     depth,
                     rolesearchEnabled,
-                    nameRoleSearchBaseKeys
+                    nameRoleSearchBaseKeys,
+                    expandedDepths
                 );
                 result.addAll(in);
             }
         }
 
         return result;
+    }
+
+    /** A group DN together with the role search bases used to find the groups it is a member of. */
+    private record NestedRoleKey(LdapName roleDn, Set<Map.Entry<String, Settings>> roleSearchBases) {
     }
 
     @Override
@@ -553,7 +593,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
         return true;
     }
 
-    private String getRoleFromEntry(final ConnectionFactory connectionFactory, final LdapName ldapName, final String role) {
+    private String getRoleFromEntry(final LdapHelper ldap, final LdapName ldapName, final String role) {
 
         if (ldapName == null || Strings.isNullOrEmpty(role)) {
             return null;
@@ -564,12 +604,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
         }
 
         try {
-            final LdapEntry roleEntry = LdapHelper.lookup(
-                connectionFactory,
-                ldapName.toString(),
-                this.returnAttributes,
-                this.shouldFollowReferrals
-            );
+            final LdapEntry roleEntry = ldap.lookup(ldapName.toString(), this.returnAttributes, this.shouldFollowReferrals);
 
             if (roleEntry != null) {
                 final LdapAttribute roleAttribute = roleEntry.getAttribute(role);
@@ -585,10 +620,9 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
     }
 
     @Override
-    public void destroy() {
-        if (this.pooledConnectionFactory != null) {
-            this.pooledConnectionFactory.close();
-            this.pooledConnectionFactory = null;
+    public synchronized void destroy() {
+        if (this.connectionFactory instanceof PooledConnectionFactory pool && pool.isInitialized()) {
+            pool.close();
         }
     }
 

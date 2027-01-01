@@ -38,8 +38,15 @@ public class DlsFlsBaseContext {
     }
 
     /**
-     * Returns the PrivilegesEvaluationContext for the current thread. Returns null if the current thread is not
-     * associated with a user. This indicates a system action. In these cases, no privilege evaluation should be performed.
+     * API tokens grant action and index permissions directly. They have no mapped roles and cannot
+     * express DLS, FLS or field masking rules. An empty role set otherwise implies full restrictions.
+     */
+    public static boolean usesRoleBasedRestrictions(User user) {
+        return user == null || !user.isApiTokenRequest();
+    }
+
+    /**
+     * Returns the current context for role-based restrictions, or null when they do not apply.
      */
     public PrivilegesEvaluationContext getPrivilegesEvaluationContext() {
         if (threadContext.getTransient("tmp_dls_fls_ctx") != null) {
@@ -51,11 +58,7 @@ public class DlsFlsBaseContext {
             return null;
         }
 
-        if (user.isApiTokenRequest()) {
-            // API token permissions are currently limited to action/index permissions and cannot express DLS, FLS, or
-            // field masking rules. Without this branch, the role-based DLS/FLS layer sees no mapped roles for token
-            // users and applies a match-none restriction after the token-specific privilege evaluator has allowed the
-            // request. TODO: replace this with token-aware DLS/FLS/FM restrictions if those are added to API tokens.
+        if (!usesRoleBasedRestrictions(user)) {
             return null;
         }
 
@@ -74,18 +77,6 @@ public class DlsFlsBaseContext {
 
     public boolean isDlsQueryFilterApplied() {
         return threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED) != null;
-    }
-
-    /**
-     * Returns true for requests that have raised privileges. This corresponds to the check in SecurityFilter:
-     * https://github.com/opensearch-project/security/blob/1c898dcc4a92e8d4aa8b18c3fed761b5f6e52d4f/src/main/java/org/opensearch/security/filter/SecurityFilter.java#L209
-     * <p>
-     * In earlier versions the check in SecurityFilter would automatically bypass any DLS/FLS logic if it was true,
-     * because no DLS/FLS thread context headers were written. As these are no longer used and the DLS/FLS components
-     * do the access control checks by themselves, we now need to do that check at these particular locations.
-     */
-    public boolean isPrivilegedConfigRequest() {
-        return "true".equals(HeaderHelper.getSafeFromHeader(threadContext, ConfigConstants.OPENDISTRO_SECURITY_CONF_REQUEST_HEADER));
     }
 
     /**

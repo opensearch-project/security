@@ -61,6 +61,11 @@ public class HeaderHelper {
         return false;
     }
 
+    /** Only honor the exact value "true" on requests allowed to supply internal security headers. */
+    public static boolean isPrivilegedConfigRequest(final ThreadContext context) {
+        return "true".equals(getSafeFromHeader(context, ConfigConstants.OPENDISTRO_SECURITY_CONF_REQUEST_HEADER));
+    }
+
     public static String getSafeFromHeader(final ThreadContext context, final String headerName) {
 
         if (context == null || headerName == null || headerName.isEmpty()) {
@@ -83,6 +88,11 @@ public class HeaderHelper {
         }
 
         return null;
+    }
+
+    /** Returns true for plaintext transport requests admitted by dual mode. TLS requests on the same node return false. */
+    public static boolean isDualModeRequest(final ThreadContext context) {
+        return context.getTransient(ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY) == Boolean.TRUE;
     }
 
     public static boolean isRemoteClusterNodeRequest(final ThreadContext context) {

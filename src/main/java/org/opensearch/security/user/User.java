@@ -333,16 +333,6 @@ public class User implements Serializable, CustomAttributesAware, Principal, Sub
     /**
      * Check the custom attributes associated with this user
      *
-     * @return true if it has a service account attributes, otherwise false
-     */
-    public boolean isServiceAccount() {
-        Map<String, String> userAttributesMap = this.getCustomAttributesMap();
-        return userAttributesMap != null && "true".equals(userAttributesMap.get("attr.internal.service"));
-    }
-
-    /**
-     * Check the custom attributes associated with this user
-     *
      * @return true if it has a plugin account attributes, otherwise false
      */
     public boolean isPluginUser() {
@@ -357,9 +347,23 @@ public class User implements Serializable, CustomAttributesAware, Principal, Sub
     }
 
     public static boolean hasReservedPrefix(String name) {
-        return name != null
-            && (name.startsWith(PLUGIN_USER_PREFIX)
-                || name.startsWith(org.opensearch.security.http.ApiTokenAuthenticator.API_TOKEN_USER_PREFIX));
+        return getReservedPrefix(name) != null;
+    }
+
+    /**
+     * @return the reserved internal prefix that the given name starts with, or null if it does not start with one
+     */
+    public static String getReservedPrefix(String name) {
+        if (name == null) {
+            return null;
+        }
+        if (name.startsWith(PLUGIN_USER_PREFIX)) {
+            return PLUGIN_USER_PREFIX;
+        }
+        if (name.startsWith(org.opensearch.security.http.ApiTokenAuthenticator.API_TOKEN_USER_PREFIX)) {
+            return org.opensearch.security.http.ApiTokenAuthenticator.API_TOKEN_USER_PREFIX;
+        }
+        return null;
     }
 
     /**

@@ -34,11 +34,13 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.google.common.base.Strings;
 import com.google.common.cache.Cache;
@@ -46,6 +48,7 @@ import com.google.common.cache.CacheBuilder;
 import com.google.common.cache.RemovalListener;
 import com.google.common.cache.RemovalNotification;
 import com.google.common.collect.Multimap;
+import com.google.common.util.concurrent.UncheckedExecutionException;
 import org.apache.http.HttpHeaders;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -59,6 +62,7 @@ import org.opensearch.core.rest.RestStatus;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auth.blocking.ClientBlockRegistry;
 import org.opensearch.security.auth.internal.NoOpAuthenticationBackend;
+import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
 import org.opensearch.security.filter.GrpcRequestChannel;
@@ -79,6 +83,7 @@ import org.greenrobot.eventbus.Subscribe;
 import static org.apache.http.HttpStatus.SC_BAD_REQUEST;
 import static org.apache.http.HttpStatus.SC_FORBIDDEN;
 import static org.apache.http.HttpStatus.SC_SERVICE_UNAVAILABLE;
+import static org.apache.http.HttpStatus.SC_TOO_MANY_REQUESTS;
 import static org.apache.http.HttpStatus.SC_UNAUTHORIZED;
 import static org.opensearch.security.auth.http.saml.HTTPSamlAuthenticator.SAML_TYPE;
 import static org.opensearch.security.http.HTTPBasicAuthenticator.BASIC_TYPE;
@@ -87,6 +92,7 @@ public class BackendRegistry {
 
     protected static final Logger log = LogManager.getLogger(BackendRegistry.class);
     private static final Set<String> GRPC_SUPPORTED_AUTH = Set.of("jwt", "basic", "proxy");
+    private static final long THROTTLE_LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(10);
 
     private SortedSet<AuthDomain> restAuthDomains;
     private Set<AuthorizationBackend> restAuthorizers;
@@ -107,8 +113,11 @@ public class BackendRegistry {
     private final ThreadPool threadPool;
     private final UserInjector userInjector;
     private final ClusterInfoHolder clusterInfoHolder;
+    private final PasswordVerificationThrottle passwordVerificationThrottle;
     private int ttlInMin;
     private Cache<AuthCredentials, User> userCache; // rest standard
+    private final AtomicLong throttledSinceLastLog = new AtomicLong();
+    private final AtomicLong nextThrottleLogNanos = new AtomicLong(System.nanoTime());
     private Cache<String, User> restImpersonationCache; // used for rest impersonation
     private Cache<User, Set<String>> restRoleCache; //
 
@@ -153,13 +162,29 @@ public class BackendRegistry {
         });
     }
 
+    private void logThrottled(final String username, final Object remoteAddress, final String reason) {
+        throttledSinceLastLog.incrementAndGet();
+        final long now = System.nanoTime();
+        final long next = nextThrottleLogNanos.get();
+        if (now - next >= 0 && nextThrottleLogNanos.compareAndSet(next, now + THROTTLE_LOG_INTERVAL_NANOS)) {
+            log.warn(
+                "Authentication throttled for {} from {} ({} throttled since last report): {}",
+                username,
+                remoteAddress,
+                throttledSinceLastLog.getAndSet(0),
+                reason
+            );
+        }
+    }
+
     public BackendRegistry(
         final Settings settings,
         final AdminDNs adminDns,
         final XFFResolver xffResolver,
         final AuditLog auditLog,
         final ThreadPool threadPool,
-        final ClusterInfoHolder clusterInfoHolder
+        final ClusterInfoHolder clusterInfoHolder,
+        final PasswordVerificationThrottle passwordVerificationThrottle
     ) {
         this.adminDns = adminDns;
         this.opensearchSettings = settings;
@@ -167,6 +192,7 @@ public class BackendRegistry {
         this.auditLog = auditLog;
         this.threadPool = threadPool;
         this.clusterInfoHolder = clusterInfoHolder;
+        this.passwordVerificationThrottle = Objects.requireNonNull(passwordVerificationThrottle);
         this.userInjector = new UserInjector(settings, threadPool, auditLog, xffResolver);
         this.restAuthDomains = Collections.emptySortedSet();
         this.ipAuthFailureListeners = Collections.emptyList();
@@ -215,6 +241,9 @@ public class BackendRegistry {
         // Invalidate entries in the restRoleCache by iterating over the keys and matching the username.
         restRoleCache.asMap().keySet().stream().filter(user -> usernamesAsSet.contains(user.getName())).forEach(restRoleCache::invalidate);
 
+        // Forget their failed password checks too, so flushing a user also lifts the throttling of that user.
+        passwordVerificationThrottle.invalidateUsers(usernamesAsSet);
+
         // If the user isn't found it still says this, which could be bad
         log.debug("Cache invalidated for all valid users from list: {}", String.join(", ", usernamesAsSet));
     }
@@ -237,6 +266,15 @@ public class BackendRegistry {
 
         // OpenSearch Security no default authc
         initialized = !restAuthDomains.isEmpty() || anonymousAuthEnabled || injectedUserEnabled;
+    }
+
+    /**
+     * Checks if the request uses a SuperAdmin certificate. The certificate DN is read from the thread context.
+     */
+    public boolean hasSuperAdminCertificate() {
+        final String sslPrincipal = (String) this.threadPool.getThreadContext()
+            .getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
+        return adminDns.isAdminDN(sslPrincipal);
     }
 
     /**
@@ -267,9 +305,9 @@ public class BackendRegistry {
         auth backend.
          */
         ThreadContext threadContext = this.threadPool.getThreadContext();
-        final String sslPrincipal = (String) threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
-        if (adminDns.isAdminDN(sslPrincipal)) {
+        if (hasSuperAdminCertificate()) {
             // PKI authenticated REST call
+            final String sslPrincipal = (String) threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_PRINCIPAL);
             User superuser = new User(sslPrincipal);
             threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, superuser);
             threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, superuser);
@@ -297,6 +335,20 @@ public class BackendRegistry {
         User authenticatedUser = null;
         AuthCredentials authCredentials = null;
         HTTPAuthenticator firstChallengingHttpAuthenticator = null;
+
+        /*
+        Set when a backend cannot run its check now (AuthBackendThrottledException), for example because the limit on
+        concurrent password verifications is reached. That is not an authentication failure: the throttled domain notifies
+        no failure listener, and the later auth domains are still tried and may authenticate the request.
+        Only the throttled domain is left out. Another domain that runs its check and fails notifies its own per-backend
+        failure listeners, and the request is then a failed login: failed-login audit and IP failure listeners, as without
+        the throttle. If no domain authenticates the request, the answer is a 429, because the throttled check never decided:
+        no challenge, in the loop or after it. If no other domain ran a check, nothing is counted.
+         */
+        boolean throttled = false;
+        String throttledUsername = null;
+        String throttledReason = null;
+        boolean checkFailed = false;
 
         /*
         Iterate through configured auth domains.
@@ -351,6 +403,8 @@ public class BackendRegistry {
             The authenticator found a credential but refused it before authentication, for example a JWT subject with a
             reserved prefix. An explicit rejection fails the request: later auth domains and anonymous login are not tried.
             The rejected credential is never kept as authCredentials, so it cannot become the effective user.
+            This holds even when an earlier domain was throttled: the rejection does not depend on that domain's check, and
+            the request would be rejected the same way had that check run and failed.
              */
             if (ac != null && ac.isRejected()) {
                 final Optional<SecurityResponse> challengeResponse = firstChallengingHttpAuthenticator == null
@@ -409,6 +463,10 @@ public class BackendRegistry {
                 }
 
                 if (authDomain.isChallenge()) {
+                    if (throttled) {
+                        // A throttled request is not challenged: it is answered 429 unless a later domain authenticates it.
+                        continue;
+                    }
                     final Optional<SecurityResponse> restResponse = httpAuthenticator.reRequestAuthentication(request, null);
                     if (restResponse.isPresent()) {
                         final String authenticatorType = authDomain.getHttpAuthenticator().getType();
@@ -438,6 +496,10 @@ public class BackendRegistry {
             } else {
                 org.apache.logging.log4j.ThreadContext.put("user", ac.getUsername());
                 if (!ac.isComplete()) {
+                    if (throttled) {
+                        // As above: no challenge for a throttled request.
+                        continue;
+                    }
                     // credentials found in request but we need another client challenge
                     final Optional<SecurityResponse> restResponse = httpAuthenticator.reRequestAuthentication(request, ac);
                     if (restResponse.isPresent()) {
@@ -456,12 +518,34 @@ public class BackendRegistry {
             Validates extracted credentials against an authentication backend.
             Populates associated roles for the authenticated user.
              */
-            authenticatedUser = authcz(userCache, restRoleCache, ac, authDomain.getBackend(), restAuthorizers);
+            try {
+                authenticatedUser = authcz(userCache, restRoleCache, ac, authDomain.getBackend(), restAuthorizers);
+            } catch (AuthBackendThrottledException e) {
+                if (isDebugEnabled) {
+                    log.debug(
+                        "Authentication throttled for user {} on backend {}: {}",
+                        ac != null ? ac.getUsername() : null,
+                        authDomain.getBackend().getType(),
+                        e.getMessage()
+                    );
+                }
+                // Not a failure: this domain notifies no failure listener, so its capacity rejection counts against neither
+                // the client address nor the user. Try the later domains.
+                if (!throttled) {
+                    throttled = true;
+                    throttledUsername = ac != null ? ac.getUsername() : null;
+                    throttledReason = e.getMessage();
+                }
+                continue;
+            }
 
             /*
-            In the case where credentials are not validated by the auth backend notify failure listeners and continue.
+            In the case where credentials are not validated by the auth backend notify its failure listeners and continue.
+            This holds for a throttled request too: this domain ran its check and failed, so the request is a failed login
+            even if it is answered 429 (see above).
              */
             if (authenticatedUser == null) {
+                checkFailed = true;
                 if (isDebugEnabled) {
                     log.debug(
                         "Cannot authenticate user {} (or add roles) with authdomain {}/{} of {}, try next",
@@ -535,6 +619,28 @@ public class BackendRegistry {
         } else {
             if (isDebugEnabled) {
                 log.debug("User still not authenticated after checking {} auth domains", restAuthDomains.size());
+            }
+
+            /*
+            A backend could not run its check now and no later domain authenticated the request. Answer 429 with Retry-After:
+            the check did not run and the request is safe to retry. There is no final challenge, because the throttled check
+            never decided. If another domain ran its check and failed, the request is a failed login all the same: it is
+            audited and counted against the client address, as without the throttle.
+             */
+            if (throttled) {
+                if (checkFailed) {
+                    auditLog.logFailedLogin(authCredentials == null ? null : authCredentials.getUsername(), false, null, request);
+                    notifyIpAuthFailureListeners(request, authCredentials);
+                }
+                logThrottled(throttledUsername, remoteAddress, throttledReason);
+                request.queueForSending(
+                    new SecurityResponse(
+                        SC_TOO_MANY_REQUESTS,
+                        Map.of("Retry-After", "1"),
+                        "Authentication service temporarily unavailable, please retry later"
+                    )
+                );
+                return false;
             }
 
             /*
@@ -796,9 +902,13 @@ public class BackendRegistry {
     }
 
     /**
-     * no auditlog, throw no exception, does also authz for all authorizers
+     * no auditlog, does also authz for all authorizers
      *
      * @return null if user cannot b authenticated
+     * @throws AuthBackendThrottledException if the backend cannot run the check now, for example because the limit on
+     *         concurrent password verifications is reached; this is not an authentication failure: the caller notifies
+     *         none of this backend's failure listeners, tries the later auth domains and answers 429 if none of them
+     *         authenticates the request
      */
     private User authcz(
         final Cache<AuthCredentials, User> cache,
@@ -822,20 +932,40 @@ public class BackendRegistry {
                 return authBackend.authenticate(context);
             }
 
-            return cache.get(ac, new Callable<User>() {
-                @Override
-                public User call() throws Exception {
-                    if (log.isTraceEnabled()) {
-                        log.trace(
-                            "Credentials for user {} not cached, return from {} backend directly",
-                            ac.getUsername(),
-                            authBackend.getType()
-                        );
+            // A backend that limits its own work (the internal backend limits concurrent password checks) does so
+            // inside the Callable, so only the thread that runs the check takes a permit: Guava's cache-loading
+            // deduplication makes concurrent callers with the same key wait for that one load.
+            try {
+                return cache.get(ac, new Callable<User>() {
+                    @Override
+                    public User call() throws Exception {
+                        if (log.isTraceEnabled()) {
+                            log.trace(
+                                "Credentials for user {} not cached, return from {} backend directly",
+                                ac.getUsername(),
+                                authBackend.getType()
+                            );
+                        }
+                        final User authenticatedUser = authBackend.authenticate(context);
+                        return authz(context, authenticatedUser, roleCache, authorizers);
                     }
-                    final User authenticatedUser = authBackend.authenticate(context);
-                    return authz(context, authenticatedUser, roleCache, authorizers);
+                });
+            } catch (UncheckedExecutionException e) {
+                // Guava wraps the Callable's RuntimeExceptions; unwrap so the
+                // throttle exception propagates to the caller (see the catch
+                // below) and security exceptions follow the original null-return path.
+                if (e.getCause() instanceof AuthBackendThrottledException) {
+                    throw (AuthBackendThrottledException) e.getCause();
                 }
-            });
+                if (e.getCause() instanceof OpenSearchSecurityException) {
+                    throw (OpenSearchSecurityException) e.getCause();
+                }
+                throw e;
+            }
+        } catch (AuthBackendThrottledException t) {
+            // Propagate the capacity rejection: the caller notifies none of this backend's AuthFailureListeners,
+            // tries the other auth domains and answers 429 if none authenticates.
+            throw t;
         } catch (Exception e) {
             if (log.isDebugEnabled()) {
                 log.debug("Can not authenticate {} due to exception", ac.getUsername(), e);
@@ -856,6 +986,13 @@ public class BackendRegistry {
 
         if (!isInitialized()) {
             throw new OpenSearchSecurityException("Could not check for impersonation because OpenSearch Security is not yet initialized");
+        }
+
+        if (User.hasReservedPrefix(impersonatedUserHeader)) {
+            throw new OpenSearchSecurityException(
+                "Cannot impersonate a user with a reserved username prefix '" + User.getReservedPrefix(impersonatedUserHeader) + "'",
+                RestStatus.FORBIDDEN
+            );
         }
 
         if (adminDns.isAdminDN(impersonatedUserHeader)) {

@@ -18,24 +18,54 @@ import javax.naming.ldap.LdapName;
 
 import org.opensearch.secure_sm.AccessController;
 
+import org.ldaptive.Connection;
 import org.ldaptive.ConnectionFactory;
 import org.ldaptive.DerefAliases;
 import org.ldaptive.FilterTemplate;
 import org.ldaptive.LdapEntry;
 import org.ldaptive.LdapException;
-import org.ldaptive.SearchOperation;
+import org.ldaptive.ResultCode;
 import org.ldaptive.SearchRequest;
 import org.ldaptive.SearchResponse;
 import org.ldaptive.SearchScope;
-import org.ldaptive.handler.SearchResultHandler;
+import org.ldaptive.referral.DefaultReferralConnectionFactory;
 import org.ldaptive.referral.FollowSearchReferralHandler;
 
-public class LdapHelper {
+/** A request owns one lazily opened search connection, independent of any user credential bind. */
+public final class LdapHelper implements AutoCloseable {
+    private final ConnectionFactory factory;
+    private final boolean ownsFactory;
+    private Connection connection;
 
-    private static FilterTemplate ALL = FilterTemplate.builder().filter("(objectClass=*)").build();
+    public LdapHelper(ConnectionFactory factory) {
+        this(factory, false);
+    }
 
-    public static List<LdapEntry> search(
-        final ConnectionFactory connectionFactory,
+    private LdapHelper(ConnectionFactory factory, boolean ownsFactory) {
+        this.factory = factory;
+        this.ownsFactory = ownsFactory;
+    }
+
+    public static LdapHelper owning(ConnectionFactory factory) {
+        return new LdapHelper(factory, true);
+    }
+
+    @Override
+    public void close() {
+        try {
+            if (connection != null) {
+                connection.close();
+            }
+        } finally {
+            if (ownsFactory) {
+                factory.close();
+            }
+        }
+    }
+
+    private static final FilterTemplate ALL = FilterTemplate.builder().filter("(objectClass=*)").build();
+
+    public List<LdapEntry> search(
         final String unescapedDn,
         FilterTemplate filter,
         final SearchScope searchScope,
@@ -46,7 +76,10 @@ public class LdapHelper {
         try {
             final String baseDn = escapeDn(unescapedDn);
             return AccessController.doPrivilegedChecked(() -> {
-                final List<LdapEntry> entries = new ArrayList<>();
+                if (connection == null) {
+                    connection = factory.getConnection();
+                    connection.open();
+                }
 
                 SearchRequest request = SearchRequest.builder()
                     .dn(baseDn)
@@ -56,42 +89,33 @@ public class LdapHelper {
                     .returnAttributes(returnAttributes)
                     .build();
 
-                SearchOperation search = new SearchOperation(connectionFactory);
-
+                var search = connection.operation(request);
                 if (shouldFollowReferrals) {
-                    search.setSearchResultHandlers(new SearchResultHandler[] { new FollowSearchReferralHandler() });
+                    search.onSearchResult(
+                        new FollowSearchReferralHandler(new DefaultReferralConnectionFactory(factory.getConnectionConfig()))
+                    );
                 }
-
-                final SearchResponse response = search.execute(request);
-                entries.addAll(response.getEntries());
-
-                return entries;
+                final SearchResponse response = search.execute();
+                if (response.getResultCode() != ResultCode.SUCCESS) {
+                    throw new LdapException(response);
+                }
+                return new ArrayList<>(response.getEntries());
             });
         } catch (InvalidNameException e) {
             throw new RuntimeException(e);
         }
     }
 
-    public static LdapEntry lookup(
-        final ConnectionFactory connectionFactory,
-        final String unescapedDn,
-        final String[] returnAttributes,
-        boolean shouldFollowReferrals
-    ) throws LdapException {
+    public LdapEntry lookup(final String unescapedDn, final String[] returnAttributes, boolean shouldFollowReferrals) throws LdapException {
 
-        final List<LdapEntry> entries = search(
-            connectionFactory,
-            unescapedDn,
-            ALL,
-            SearchScope.OBJECT,
-            returnAttributes,
-            shouldFollowReferrals
-        );
-
-        if (entries.size() == 1) {
-            return entries.get(0);
-        } else {
-            return null;
+        try {
+            List<LdapEntry> entries = search(unescapedDn, ALL, SearchScope.OBJECT, returnAttributes, shouldFollowReferrals);
+            return entries.size() == 1 ? entries.get(0) : null;
+        } catch (LdapException e) {
+            if (e.getResultCode() == ResultCode.NO_SUCH_OBJECT || (!shouldFollowReferrals && e.getResultCode() == ResultCode.REFERRAL)) {
+                return null;
+            }
+            throw e;
         }
     }
 
