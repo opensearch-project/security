@@ -133,7 +133,10 @@ public class AdminDNs {
 
     public boolean isAdminDN(String dn) {
 
-        if (dn == null) return false;
+        // Every nonempty LDAP DN contains an attribute-value separator. The empty DN is valid.
+        if (dn == null || (!dn.isEmpty() && dn.indexOf('=') < 0)) {
+            return false;
+        }
 
         try {
             return isAdminDN(new LdapName(dn));
