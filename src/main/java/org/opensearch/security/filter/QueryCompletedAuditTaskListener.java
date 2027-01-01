@@ -114,8 +114,8 @@ public class QueryCompletedAuditTaskListener implements ActionCompletionListener
         return PPL_ACTION.equals(action) ? Boolean.TRUE : null;
     }
 
-    // The caller is read here, not at start: SecurityFilter and WLM's AutoTaggingActionFilter set the user, origin and
-    // workload group only once the action filters run, after onActionStarted.
+    // The caller is read here, not at start: on a client-run query, SecurityFilter sets the user and origin only once the
+    // action filters run, after onActionStarted.
     @Override
     public void onActionCompleted(ActionCompletionEvent event, Boolean state) {
         try {

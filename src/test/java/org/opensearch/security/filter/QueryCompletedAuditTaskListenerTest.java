@@ -692,8 +692,8 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     /** A PPL task with the given description. */
-    static final class ForeignPplTask extends CancellableTask {
-        ForeignPplTask(String description) {
+    static final class DescribedPplTask extends CancellableTask {
+        DescribedPplTask(String description) {
             super(1, "transport", QueryCompletedAuditTaskListener.PPL_ACTION, description, TaskId.EMPTY_TASK_ID, Map.of());
         }
 
@@ -711,17 +711,17 @@ public class QueryCompletedAuditTaskListenerTest {
 
     // Pins sql's TransportPPLQueryRequest.getDescription() format: a sql change to it would fail here.
     @Test
-    public void foreignTask_queryTextFromDescription() {
-        assertEquals(QUERY, requestBodyForDescription(new ForeignPplTask("PPL: " + QUERY)));
+    public void describedTask_queryTextFromDescription() {
+        assertEquals(QUERY, requestBodyForDescription(new DescribedPplTask("PPL: " + QUERY)));
     }
 
     @Test
-    public void foreignTask_queryTextFromDescriptionWithQueryId() {
-        assertEquals(QUERY, requestBodyForDescription(new ForeignPplTask("PPL [queryId=q-1]: " + QUERY)));
+    public void describedTask_queryTextFromDescriptionWithQueryId() {
+        assertEquals(QUERY, requestBodyForDescription(new DescribedPplTask("PPL [queryId=q-1]: " + QUERY)));
     }
 
     @Test
-    public void taskWithoutAccessor_queryTextFromDescription() {
+    public void plainTask_queryTextFromDescription() {
         Task task = new CancellableTask(
             1,
             "transport",
@@ -739,15 +739,15 @@ public class QueryCompletedAuditTaskListenerTest {
     }
 
     @Test
-    public void foreignTask_descriptionInAnotherFormat_omitsRequestBody() {
-        assertNull(requestBodyForDescription(new ForeignPplTask("ppl query " + QUERY)));
-        assertNull(requestBodyForDescription(new ForeignPplTask("PPL [queryId=q-1 " + QUERY)));
+    public void describedTask_descriptionInAnotherFormat_omitsRequestBody() {
+        assertNull(requestBodyForDescription(new DescribedPplTask("ppl query " + QUERY)));
+        assertNull(requestBodyForDescription(new DescribedPplTask("PPL [queryId=q-1 " + QUERY)));
     }
 
     @Test
     public void queryIdHoldingTheSeparator_recordsTheWholeDescription() {
         final String description = "PPL [queryId=a]: x]: " + QUERY;
-        assertEquals(description, requestBodyForDescription(new ForeignPplTask(description)));
+        assertEquals(description, requestBodyForDescription(new DescribedPplTask(description)));
     }
 
     /** With no channel to write it, the record is written at completion and nothing is left pending. */
@@ -856,7 +856,7 @@ public class QueryCompletedAuditTaskListenerTest {
         ThreadPool threadPool = mock(ThreadPool.class);
         when(threadPool.getThreadContext()).thenReturn(tc);
         QueryCompletedAuditTaskListener listener = new QueryCompletedAuditTaskListener(auditLog, mockClusterService(), threadPool);
-        Task task = new ForeignPplTask("PPL: " + QUERY);
+        Task task = new DescribedPplTask("PPL: " + QUERY);
         // No channel: the record is written at completion.
         complete(listener, task, TaskOutcome.SUCCESS);
         return TestAuditlogImpl.messages.isEmpty() ? null : TestAuditlogImpl.messages.get(0);
