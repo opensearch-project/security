@@ -456,7 +456,9 @@ public class PrivilegesInterceptor {
     }
 
     protected static ReplaceResult newAccessGrantedReplaceResult(CreateIndexRequestBuilder createIndexRequestBuilder) {
-        return new ReplaceResult(false, false, createIndexRequestBuilder);
+        return createIndexRequestBuilder == null
+            ? ACCESS_GRANTED_REPLACE_RESULT
+            : new ReplaceResult(false, false, createIndexRequestBuilder);
     }
 
     public static class ReplaceResult {

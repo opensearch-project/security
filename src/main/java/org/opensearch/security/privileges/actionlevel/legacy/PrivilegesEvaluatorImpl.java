@@ -434,23 +434,9 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
                     log.debug("Normally allowed but we need to apply some extra checks for a restore request.");
 
                 } else {
-                    final PrivilegesInterceptor.ReplaceResult replaceResult = privilegesInterceptor.replaceDashboardsIndex(
-                        request,
-                        action0,
-                        user,
-                        requestedResolved,
-                        context
-                    );
-
-                    log.debug("Result from privileges interceptor for cluster perm: {}", replaceResult);
-
-                    if (!replaceResult.continueEvaluation) {
-                        if (replaceResult.accessDenied) {
-                            auditLog.logMissingPrivileges(action0, request, task);
-                            return PrivilegesEvaluatorResponse.insufficient(action0);
-                        } else {
-                            return PrivilegesEvaluatorResponse.ok().with(replaceResult.createIndexRequestBuilder);
-                        }
+                    presponse = evaluateDashboardsIndex(context, action0, requestedResolved);
+                    if (presponse != null) {
+                        return presponse;
                     }
                     log.debug("Allowed because we have cluster permissions for {}", action0);
 
@@ -477,23 +463,9 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
 
         // TODO exclude Security index
 
-        final PrivilegesInterceptor.ReplaceResult replaceResult = privilegesInterceptor.replaceDashboardsIndex(
-            request,
-            action0,
-            user,
-            requestedResolved,
-            context
-        );
-
-        log.debug("Result from privileges interceptor: {}", replaceResult);
-
-        if (!replaceResult.continueEvaluation) {
-            if (replaceResult.accessDenied) {
-                auditLog.logMissingPrivileges(action0, request, task);
-                return PrivilegesEvaluatorResponse.insufficient(action0);
-            } else {
-                return PrivilegesEvaluatorResponse.ok().with(replaceResult.createIndexRequestBuilder);
-            }
+        presponse = evaluateDashboardsIndex(context, action0, requestedResolved);
+        if (presponse != null) {
+            return presponse;
         }
 
         boolean dnfofPossible = dnfofEnabled && DNFOF_MATCHER.test(action0);
@@ -551,6 +523,27 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
     @Override
     public boolean notFailOnForbiddenEnabled() {
         return dnfofEnabled;
+    }
+
+    /** Returns null when the caller should continue its cluster or index privilege checks. */
+    private PrivilegesEvaluatorResponse evaluateDashboardsIndex(PrivilegesEvaluationContext context, String action, Resolved resolved) {
+        ActionRequest request = context.getRequest();
+        PrivilegesInterceptor.ReplaceResult result = privilegesInterceptor.replaceDashboardsIndex(
+            request,
+            action,
+            context.getUser(),
+            resolved,
+            context
+        );
+        log.debug("Result from privileges interceptor: {}", result);
+        if (result.continueEvaluation) {
+            return null;
+        }
+        if (result.accessDenied) {
+            auditLog.logMissingPrivileges(action, request, context.getTask());
+            return PrivilegesEvaluatorResponse.insufficient(action);
+        }
+        return PrivilegesEvaluatorResponse.ok().with(result.createIndexRequestBuilder);
     }
 
     private ImmutableSet<String> evaluateAdditionalIndexPermissions(final ActionRequest request, final String originalAction) {
