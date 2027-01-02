@@ -106,9 +106,10 @@ public class ResourceIndexListener implements IndexingOperationListener {
                 e -> log.warn("postIndex: failed to reconcile workspaces for {}: {}", resourceId, e.getMessage())
             );
             // The sharing record's workspaces follow the doc's current set; the op's seq_no is the monotonic guard
-            Set<String> currentWorkspaces = provider.workspacesField() == null
+            String workspacesField = ResourcePluginInfo.declaredWorkspacesField(provider);
+            Set<String> currentWorkspaces = workspacesField == null
                 ? null
-                : ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index);
+                : ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(workspacesField, index);
             // The sharing record's parent follows the doc's current parent, so a moved child stops inheriting the old one
             String parentIdField = provider.parentType() == null ? null : provider.parentIdField();
             String parentId = parentIdField == null ? null : ResourcePluginInfo.extractFieldFromIndexOp(parentIdField, index);
@@ -193,8 +194,9 @@ public class ResourceIndexListener implements IndexingOperationListener {
                 }
                 // Stamp the resource's workspaces onto the sharing record (used by the write-path access-level
                 // fan-out). Providers that declare no workspaces field are unaffected.
-                if (provider.workspacesField() != null) {
-                    builder.workspaces(ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index));
+                String workspacesField = ResourcePluginInfo.declaredWorkspacesField(provider);
+                if (workspacesField != null) {
+                    builder.workspaces(ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(workspacesField, index));
                 }
                 this.resourceSharingIndexHandler.indexResourceSharing(
                     resourceIndex,
@@ -255,8 +257,9 @@ public class ResourceIndexListener implements IndexingOperationListener {
                 .parentType(parentType)
                 .parentId(parentId);
             // Stamp the child's own workspaces onto its record; ownership is still inherited from the parent above.
-            if (provider.workspacesField() != null) {
-                childBuilder.workspaces(ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(provider.workspacesField(), index));
+            String childWorkspacesField = ResourcePluginInfo.declaredWorkspacesField(provider);
+            if (childWorkspacesField != null) {
+                childBuilder.workspaces(ResourcePluginInfo.extractMultiValuedFieldFromIndexOp(childWorkspacesField, index));
             }
             // The parent read above widens the window for a later write, so the field write reads the version itself
             this.resourceSharingIndexHandler.indexResourceSharing(resourceIndex, childBuilder.build(), listener);

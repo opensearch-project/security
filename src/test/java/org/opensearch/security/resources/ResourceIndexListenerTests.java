@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
@@ -192,6 +193,21 @@ public class ResourceIndexListenerTests {
         update("workflow-1", Engine.Result.Type.SUCCESS, 9L, 2L, new StringField(PRINCIPALS, "user:alice", Field.Store.NO));
 
         verify(client, never()).prepareUpdate(eq(INDEX), any());
+        // Default providers opt out of workspacesField(), so an update that keeps the principals does not rewrite
+        // the sharing record either.
+        verify(client, never()).prepareUpdate(eq(SHARING_INDEX), any());
+    }
+
+    /** A provider that opts in still copies the document's workspaces onto the sharing record after an update. */
+    @Test
+    public void anUpdateReconcilesWorkspacesWhenTheProviderDeclaresTheField() {
+        resourcePluginInfo.setResourceSharingExtensions(Set.of(workspaceAwareAlertingExtension()));
+        stubRecordRead();
+        stubVisibilityUpdate();
+
+        update("workflow-1", Engine.Result.Type.SUCCESS, 9L, 2L, new StringField(PRINCIPALS, "user:alice", Field.Store.NO));
+
+        verify(client, never()).prepareUpdate(eq(INDEX), any());
         verify(client).prepareUpdate(eq(SHARING_INDEX), any());
     }
 
@@ -323,24 +339,66 @@ public class ResourceIndexListenerTests {
         return stubRecordRead("{\"resource_id\":\"workflow-1\",\"created_by\":{\"user\":\"alice\"}}");
     }
 
-    /** Records the index of every GET and answers a sharing-index GET with {@code json} as the record. */
+    /** Records the index of every GET and answers resource-version and sharing-index GETs. */
     private List<String> stubRecordRead(String json) {
         List<String> readIndices = new ArrayList<>();
         doAnswer(inv -> {
             GetRequest request = inv.getArgument(0);
             readIndices.add(request.index());
-            if (request.index().equals(SHARING_INDEX)) {
-                GetResult record = mock(GetResult.class);
-                when(record.isExists()).thenReturn(true);
-                when(record.sourceAsString()).thenReturn(json);
+            ActionListener<GetResponse> l = inv.getArgument(1);
+            GetResult result = mock(GetResult.class);
+            when(result.isExists()).thenReturn(true);
+            when(result.getSeqNo()).thenReturn(9L);
+            when(result.getPrimaryTerm()).thenReturn(2L);
+            if (request.index().endsWith("-sharing")) {
+                when(result.sourceAsString()).thenReturn(json);
                 byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-                when(record.sourceRef()).thenReturn(new BytesArray(bytes, 0, bytes.length));
-                ActionListener<GetResponse> l = inv.getArgument(1);
-                l.onResponse(new GetResponse(record));
+                when(result.sourceRef()).thenReturn(new BytesArray(bytes, 0, bytes.length));
             }
+            l.onResponse(new GetResponse(result));
             return null;
         }).when(client).get(any(GetRequest.class), any());
         return readIndices;
+    }
+
+    /** Alerting providers that opt in to the sample {@code workspaces} keyword field. */
+    private static org.opensearch.security.spi.resources.ResourceSharingExtension workspaceAwareAlertingExtension() {
+        return ResourceProviderFixtures.extension(
+            workspaceAwareProvider("monitor", "monitor.type"),
+            workspaceAwareProvider("alerting-workflow", "workflow.type")
+        );
+    }
+
+    private static ResourceProvider workspaceAwareProvider(String type, String typeField) {
+        return new ResourceProvider() {
+            @Override
+            public String resourceType() {
+                return type;
+            }
+
+            @Override
+            public String resourceIndexName() {
+                return INDEX;
+            }
+
+            @Override
+            public String typeField() {
+                return typeField;
+            }
+
+            @Override
+            public boolean matchesResource(Function<String, String> fieldValue) {
+                if ("alerting-workflow".equals(type)) {
+                    return "workflow".equals(fieldValue.apply(typeField));
+                }
+                return ResourceProvider.super.matchesResource(fieldValue);
+            }
+
+            @Override
+            public String workspacesField() {
+                return "workspaces";
+            }
+        };
     }
 
     private void update(String id, Engine.Result.Type resultType, long seqNo, long primaryTerm, IndexableField... extraFields) {

@@ -50,15 +50,19 @@ public class ResourceSharingDlsUtils {
             user.getRoles().forEach(br -> principals.add("backend:" + br));
         }
 
-        // Workspace visibility is expressed as a separate clause on the resource's own `workspaces` field (which OSD
-        // maintains), rather than by denormalizing workspace:<id> into all_shared_principals. Membership comes from
-        // ResourceSharingExtension.resolveWorkspacesForUser, whose SPI contract requires a trusted, server-set,
+        // Workspace visibility is expressed as a separate clause on the field each provider declares via
+        // workspacesField(), rather than by denormalizing workspace:<id> into all_shared_principals. Membership comes
+        // from ResourceSharingExtension.resolveWorkspacesForUser, whose SPI contract requires a trusted, server-set,
         // I/O-free source (see that interface's javadoc). Filtering the live field means associate/dissociate are
         // reflected automatically. If no extension implements the resolver, the set is empty and the clause is omitted.
         Set<String> userWorkspaces = resourcePluginInfo == null ? Set.of() : resourcePluginInfo.resolveWorkspacesForUser(user);
+        if (userWorkspaces == null) {
+            userWorkspaces = Set.of();
+        }
 
         // The workspaces clause targets the field each provider actually declares (workspacesField()), resolved per
         // index — not a hardcoded name — so it matches the field ingestion reads. Built per index accordingly.
+        // A null or blank field means the provider opted out, so the clause is skipped for that index.
         ImmutableMap.Builder<String, DlsRestriction> mapBuilder = ImmutableMap.builder();
         for (String index : resolvedIndices) {
             String workspacesField = resourcePluginInfo == null ? null : resourcePluginInfo.workspacesFieldForIndex(index);
@@ -69,8 +73,9 @@ public class ResourceSharingDlsUtils {
 
     /**
      * Builds the per-index DLS restriction: a doc is visible if it is shared with one of the user's principals OR (when
-     * the index declares a workspaces field and the user has workspace access) it belongs to one of the user's
-     * workspaces — {@code bool.should[ terms(all_shared_principals), terms(<workspacesField>) ]}, min_should_match=1.
+     * the index declares a non-blank workspaces field and the user has workspace access) it belongs to one of the
+     * user's workspaces — {@code bool.should[ terms(all_shared_principals), terms(<workspacesField>) ]},
+     * min_should_match=1. A {@code null} or blank {@code workspacesField} omits the workspace clause.
      */
     private static DlsRestriction buildRestriction(
         NamedXContentRegistry xContentRegistry,
@@ -86,7 +91,7 @@ public class ResourceSharingDlsUtils {
                 .array(ResourceSharingIndexHandler.ALL_SHARED_PRINCIPALS_FIELD, principals.toArray())
                 .endObject()
                 .endObject();
-            if (workspacesField != null && !userWorkspaces.isEmpty()) {
+            if (hasWorkspacesClause(workspacesField, userWorkspaces)) {
                 builder.startObject().startObject("terms").array(workspacesField, userWorkspaces.toArray()).endObject().endObject();
             }
             builder.endArray().field("minimum_should_match", 1).endObject().endObject();
@@ -96,6 +101,11 @@ public class ResourceSharingDlsUtils {
             LOGGER.warn("Received error while applying resource restrictions.", e);
             return DlsRestriction.FULL;
         }
+    }
+
+    /** Workspace DLS is emitted only for a declared, non-blank field and a non-empty user workspace set. */
+    static boolean hasWorkspacesClause(String workspacesField, Set<String> userWorkspaces) {
+        return workspacesField != null && !workspacesField.isBlank() && userWorkspaces != null && !userWorkspaces.isEmpty();
     }
 
 }

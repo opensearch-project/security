@@ -180,7 +180,7 @@ public class ResourcePluginInfo {
                         );
                     }
 
-                    String workspacesField = rp.workspacesField();
+                    String workspacesField = declaredWorkspacesField(rp);
                     if (workspacesField != null) {
                         String existing = indexToWorkspacesField.putIfAbsent(rp.resourceIndexName(), workspacesField);
                         if (existing != null && !existing.equals(workspacesField)) {
@@ -609,29 +609,40 @@ public class ResourcePluginInfo {
     }
 
     /**
-     * Returns the provider-declared workspaces field name for the resource index (see
-     * {@link ResourceProvider#workspacesField()}), or {@code null} if no provider on that index declares one.
-     * Used by DLS to filter workspace membership on the field a provider actually declares, rather than a fixed name.
-     * When multiple providers share an index, the first declared (non-null) field wins.
-     */
-    /**
      * Returns the workspaces field for the given resource index, or {@code null} if no provider on that index
-     * declares one. Providers sharing an index are required to agree on this field — conflicting non-null
+     * declares one. Providers sharing an index are required to agree on this field — conflicting non-blank
      * declarations are rejected at registration (see {@link #setResourceSharingExtensions}) — so the value is
-     * unambiguous regardless of map iteration order.
+     * unambiguous regardless of map iteration order. A {@code null} or blank {@link ResourceProvider#workspacesField()}
+     * is treated as undeclared.
      */
     public String workspacesFieldForIndex(String index) {
         lock.readLock().lock();
         try {
             for (ResourceProvider provider : typeToProvider.values()) {
-                if (provider.resourceIndexName().equals(index) && provider.workspacesField() != null) {
-                    return provider.workspacesField();
+                String workspacesField = declaredWorkspacesField(provider);
+                if (provider.resourceIndexName().equals(index) && workspacesField != null) {
+                    return workspacesField;
                 }
             }
             return null;
         } finally {
             lock.readLock().unlock();
         }
+    }
+
+    /**
+     * The provider-declared workspaces field, or {@code null} when the provider opts out with {@code null} or a blank
+     * name. Callers use this so a missing or whitespace-only field never becomes a DLS clause or a document lookup.
+     *
+     * @param provider the resource provider, or {@code null}
+     * @return the non-blank field name, or {@code null} if workspace filtering is not declared
+     */
+    public static String declaredWorkspacesField(ResourceProvider provider) {
+        if (provider == null) {
+            return null;
+        }
+        String field = provider.workspacesField();
+        return field == null || field.isBlank() ? null : field;
     }
 
     public Set<ResourceDashboardInfo> getResourceTypes() {

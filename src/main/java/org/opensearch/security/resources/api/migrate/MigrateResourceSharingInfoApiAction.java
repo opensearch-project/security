@@ -347,8 +347,9 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                                 parentId = null;
                             }
                         }
-                        if (hitProvider.workspacesField() != null) {
-                            workspaces = extractWorkspaces(rec, hitProvider.workspacesField());
+                        String workspacesField = ResourcePluginInfo.declaredWorkspacesField(hitProvider);
+                        if (workspacesField != null) {
+                            workspaces = extractWorkspaces(rec, workspacesField);
                         }
                     }
 
@@ -1123,7 +1124,7 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
      * @return the workspace IDs, or empty if the field is absent/empty
      */
     static Set<String> extractWorkspaces(JsonNode rec, String workspacesField) {
-        if (workspacesField == null) {
+        if (workspacesField == null || workspacesField.isBlank()) {
             return Collections.emptySet();
         }
         JsonNode wsNode = rec.at(jsonPointer(workspacesField));

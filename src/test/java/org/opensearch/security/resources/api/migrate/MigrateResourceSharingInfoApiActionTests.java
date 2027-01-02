@@ -130,6 +130,8 @@ public class MigrateResourceSharingInfoApiActionTests {
         JsonNode doc = mapper.readTree("{ \"workspaces\": [\"ws-a\", \"\"] }");
         assertEquals(java.util.Set.of("ws-a"), MigrateResourceSharingInfoApiAction.extractWorkspaces(doc, "workspaces"));
         assertEquals(Collections.emptySet(), MigrateResourceSharingInfoApiAction.extractWorkspaces(doc, null));
+        assertEquals(Collections.emptySet(), MigrateResourceSharingInfoApiAction.extractWorkspaces(doc, ""));
+        assertEquals(Collections.emptySet(), MigrateResourceSharingInfoApiAction.extractWorkspaces(doc, "  "));
     }
 
     @Test

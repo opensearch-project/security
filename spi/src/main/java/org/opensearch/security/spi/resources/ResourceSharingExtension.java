@@ -39,8 +39,9 @@ public interface ResourceSharingExtension extends SecurityConfigExtension {
 
     /**
      * Returns the workspace IDs the user is a member of. Called on the privilege hot path when building the DLS filter:
-     * the returned IDs are matched against each resource's own {@code workspaces} field (not denormalized into
-     * {@code all_shared_principals}).
+     * the returned IDs are matched against the field declared by {@link ResourceProvider#workspacesField()} (not
+     * denormalized into {@code all_shared_principals}). Providers that leave {@code workspacesField()} at its default
+     * of {@code null} skip the workspace clause.
      *
      * <p><b>Contract</b> (security-sensitive):
      * <ul>
