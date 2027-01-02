@@ -1,7 +1,6 @@
-# Permissions of the plugin subject of every plugin in the root integration tests, because they share one class path.
-# Only SystemIndexPlugin1 uses a plugin subject. Multi-get is evaluated as a cluster permission, so a plugin that reads
-# its own system indices with multi-get declares it, as real plugins do. The index permission lets a multi-get also
-# read a regular index.
+# SystemIndexPlugin1's permissions, packaged with its classes in the system-index-test-plugin jar.
+# Multi-get is a cluster permission, so a plugin that reads its system indices with multi-get declares it.
+# The index permission lets a multi-get also read a regular index.
 cluster_permissions:
   - "indices:data/read/mget"
 index_permissions:

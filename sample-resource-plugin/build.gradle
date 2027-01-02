@@ -53,7 +53,8 @@ sourceSets {
         java {
             srcDir file('src/integrationTest/java')
             compileClasspath += sourceSets.main.output
-            runtimeClasspath += sourceSets.main.output
+            // The jar, because the permissions file is read from the jar or directory of the plugin class
+            runtimeClasspath += files(tasks.named('jar'))
         }
         resources {
             srcDir file('src/integrationTest/resources')
