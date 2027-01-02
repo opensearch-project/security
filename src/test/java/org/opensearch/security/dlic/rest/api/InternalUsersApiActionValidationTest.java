@@ -13,12 +13,22 @@ package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.Before;
 import org.junit.Test;
 
+import org.opensearch.action.index.IndexRequest;
+import org.opensearch.action.index.IndexResponse;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.xcontent.XContentFactory;
+import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.common.bytes.BytesArray;
+import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.index.engine.VersionConflictEngineException;
+import org.opensearch.rest.RestChannel;
+import org.opensearch.rest.RestRequest;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.configuration.ConfigurationMap;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
@@ -28,7 +38,11 @@ import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.securityconf.impl.v7.RoleV7;
 import org.opensearch.security.user.UserService;
+import org.opensearch.security.util.FakeRestRequest;
+import org.opensearch.transport.client.Client;
 
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 
@@ -43,8 +57,8 @@ import static org.mockito.Mockito.when;
 
 public class InternalUsersApiActionValidationTest extends AbstractApiActionValidationTest {
 
-    @Mock
-    UserService userService;
+    @Captor
+    ArgumentCaptor<ActionListener<IndexResponse>> indexListener;
 
     @Mock
     SecurityDynamicConfiguration<?> configuration;
@@ -80,6 +94,55 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
         when(configurationRepository.getConfigurationsFromIndex(List.of(CType.ROLESMAPPING), false)).thenReturn(
             ConfigurationMap.of(rolesMappingConfiguration)
         );
+    }
+
+    @Test
+    public void putUsesTheVersionValidatedEvenIfAnotherWriteCommits() throws Exception {
+        // Model a concurrent update without relying on scheduling. Any subsequent read sees the newer document.
+        var validated = SecurityDynamicConfiguration.fromJson("""
+            {"_meta":{"type":"internalusers","config_version":2},"alice":{"hash":"original"}}
+            """, CType.INTERNALUSERS, 2, 10, 3);
+        var concurrent = SecurityDynamicConfiguration.fromJson("""
+            {"_meta":{"type":"internalusers","config_version":2},"alice":{"hash":"changed"}}
+            """, CType.INTERNALUSERS, 2, 11, 4);
+        when(
+            configurationRepository.getConfigurationsFromIndex(
+                Mockito.argThat(types -> types != null && types.contains(CType.INTERNALUSERS)),
+                Mockito.eq(false)
+            )
+        ).thenReturn(ConfigurationMap.of(validated), ConfigurationMap.of(concurrent));
+
+        var request = FakeRestRequest.builder()
+            .withMethod(RestRequest.Method.PUT)
+            .withParams(Map.of("name", "alice"))
+            .withContent(new BytesArray("{\"description\":\"updated\"}"))
+            .build();
+        var client = Mockito.mock(Client.class);
+        var channel = Mockito.mock(RestChannel.class);
+        when(channel.newBuilder()).thenAnswer(ignored -> XContentFactory.jsonBuilder());
+        createInternalUsersApiAction().requestHandlersBuilder.build().get(RestRequest.Method.PUT).handle(channel, request, client);
+
+        var write = ArgumentCaptor.forClass(IndexRequest.class);
+        Mockito.verify(client).index(write.capture(), indexListener.capture());
+        var index = write.getValue();
+        assertThat(index.ifSeqNo(), is(validated.getSeqNo()));
+        assertThat(index.ifPrimaryTerm(), is(validated.getPrimaryTerm()));
+        Mockito.verify(configurationRepository)
+            .getConfigurationsFromIndex(Mockito.argThat(types -> types.contains(CType.INTERNALUSERS)), Mockito.eq(false));
+
+        // Deliver the conflict from the simulated index through the actual PUT response listener.
+        indexListener.getValue()
+            .onFailure(
+                new VersionConflictEngineException(
+                    new ShardId(index.index(), "_na_", 0),
+                    index.id(),
+                    index.ifSeqNo(),
+                    index.ifPrimaryTerm(),
+                    concurrent.getSeqNo(),
+                    concurrent.getPrimaryTerm()
+                )
+            );
+        Mockito.verify(channel).sendResponse(Mockito.argThat(response -> response.status() == RestStatus.CONFLICT));
     }
 
     @Test
@@ -163,7 +226,7 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
         return new InternalUsersApiAction(
             clusterService,
             threadPool,
-            userService,
+            new UserService(clusterService, configurationRepository, passwordHasher, Settings.EMPTY, Mockito.mock(Client.class)),
             securityApiDependencies,
             PasswordHasherFactory.createPasswordHasher(
                 Settings.builder().put(PasswordHasherFactory.ALGORITHM.getKey(), PasswordHasherFactory.BCRYPT).build()
