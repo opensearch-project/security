@@ -194,6 +194,8 @@ SpotBugs runs on main sources (not tests). Include-filter: `spotbugs-include.xml
 - **SPI changes** (`spi/`) are public API consumed by external plugins. Apply `@PublicApi`, `@InternalApi`, or `@ExperimentalApi` annotations and maintain backwards compatibility accordingly.
 - **Resource sharing** changes should be validated against the sample plugin in `sample-resource-plugin/`.
 - Types registered on the same resource index must be added to or removed from `protected_types` together; partial protection is rejected.
+- **LDAP** — reuse one request-scoped `LdapHelper` for searches. Keep user credential binds separate and close pooled
+  backends with `destroy()`, including in tests. Both LDAP backends share their TLS configuration.
 - **FIPS compliance** — the build supports FIPS-140-3 mode (`gradle.properties`). Avoid cryptographic primitives that are not FIPS-approved.
 - **PKCS#11 keys in FIPS mode** — TLS with a token key runs on SunJSSE, because BouncyCastle JSSE cannot sign with a key that stays
   on the token. Without SunJCE, SunJSSE cannot derive TLS 1.2 keys, so `KeyStoreConfiguration.negotiableProtocols` narrows such

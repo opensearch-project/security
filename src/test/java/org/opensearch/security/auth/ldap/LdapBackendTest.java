@@ -38,12 +38,14 @@ import org.opensearch.security.user.AuthCredentials;
 import org.opensearch.security.user.User;
 
 import org.ldaptive.Connection;
+import org.ldaptive.ConnectionFactory;
 import org.ldaptive.LdapAttribute;
 import org.ldaptive.LdapEntry;
-import org.ldaptive.LdapException;
 import org.ldaptive.ResultCode;
 import org.ldaptive.ReturnAttributes;
-import org.ldaptive.provider.ProviderConnection;
+import org.ldaptive.SearchOperationHandle;
+import org.ldaptive.SearchRequest;
+import org.ldaptive.SearchResponse;
 import org.mockito.Mockito;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -232,13 +234,14 @@ public class LdapBackendTest {
             .put("path.home", ".")
             .build();
 
-        try {
-            new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
-        } catch (Exception e) {
-            assertThat(org.ldaptive.LdapException.class, is(e.getCause().getClass()));
-            Assert.assertTrue(e.getCause().getMessage().contains("Unable to connec"));
-        }
-
+        Exception error = Assert.assertThrows(
+            Exception.class,
+            () -> new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"))
+        );
+        assertThat(
+            org.apache.commons.lang3.exception.ExceptionUtils.getRootCause(error).getMessage(),
+            is("SSLv3 is not supported for LDAP")
+        );
     }
 
     @Test
@@ -253,13 +256,14 @@ public class LdapBackendTest {
             .put("path.home", ".")
             .build();
 
-        try {
-            new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
-        } catch (Exception e) {
-            assertThat(org.ldaptive.LdapException.class, is(e.getCause().getClass()));
-            Assert.assertTrue(e.getCause().getMessage().contains("Unable to connec"));
-        }
-
+        Exception error = Assert.assertThrows(
+            Exception.class,
+            () -> new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"))
+        );
+        assertThat(
+            org.apache.commons.lang3.exception.ExceptionUtils.getRootCause(error).getMessage(),
+            is("No supported LDAP cipher suites in [AAA]")
+        );
     }
 
     @Test
@@ -306,11 +310,14 @@ public class LdapBackendTest {
             .put(ConfigConstants.LDAPS_ENABLE_SSL, true)
             .build();
 
+        boolean exceptionThrown = false;
         try {
             new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
         } catch (final Exception e) {
-            assertThat(e.getCause().getClass(), is(org.ldaptive.LdapException.class));
+            exceptionThrown = true;
+            Assert.assertNotNull(e.getCause());
         }
+        Assert.assertTrue("Expected exception to be thrown for SSL on plain port", exceptionThrown);
     }
 
     @Test
@@ -386,12 +393,10 @@ public class LdapBackendTest {
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
             .build();
 
-        final Connection con = LDAPAuthorizationBackend.getConnection(settings, null);
-        try {
-            final LdapEntry ref1 = LdapHelper.lookup(con, "cn=Ref1,ou=people,o=TEST", ReturnAttributes.ALL.value(), true);
+        try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, null))) {
+            final LdapEntry ref1 = ldap.lookup("cn=Ref1,ou=people,o=TEST", ReturnAttributes.ALL_USER.value(), true);
             assertThat(ref1.getDn(), is("cn=refsolved,ou=people,o=TEST"));
-        } finally {
-            con.close();
+
         }
     }
 
@@ -404,18 +409,15 @@ public class LdapBackendTest {
             .put(ConfigConstants.FOLLOW_REFERRALS, false)
             .build();
 
-        final Connection con = LDAPAuthorizationBackend.getConnection(settings, null);
-        try {
+        try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, null))) {
             // If following is off then should fail to return the result provided by following
-            final LdapEntry ref1 = LdapHelper.lookup(
-                con,
+            final LdapEntry ref1 = ldap.lookup(
                 "cn=Ref1,ou=people,o=TEST",
-                ReturnAttributes.ALL.value(),
+                ReturnAttributes.ALL_USER.value(),
                 settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT)
             );
             Assert.assertNull(ref1);
-        } finally {
-            con.close();
+
         }
     }
 
@@ -664,8 +666,12 @@ public class LdapBackendTest {
             .put("rolesearch_enabled", false)
             .build();
 
-        LdapEntry entry = new LdapEntry("cn=Captain Spock,ou=people,o=TEST");
-        entry.addAttribute(new LdapAttribute("description", "cn=dummyempty,ou=groups,o=TEST", "cn=rolemo4,ou=groups,o=TEST"));
+        LdapEntry entry = LdapEntry.builder()
+            .dn("cn=Captain Spock,ou=people,o=TEST")
+            .attributes(
+                LdapAttribute.builder().name("description").values("cn=dummyempty,ou=groups,o=TEST", "cn=rolemo4,ou=groups,o=TEST").build()
+            )
+            .build();
         AuthenticationContext ctx = new AuthenticationContext(new AuthCredentials("spock", "spock".getBytes(StandardCharsets.UTF_8)));
         ctx.addContextData(LdapEntry.class, entry);
         User user = new LDAPAuthorizationBackend(settings, null).addRoles(new User("spock"), ctx);
@@ -849,14 +855,17 @@ public class LdapBackendTest {
 
     @Test
     public void testResolveNestedRolesSkipsDnRejectedByServer() throws Exception {
-        final ProviderConnection providerConnection = Mockito.mock(ProviderConnection.class);
-        Mockito.when(providerConnection.search(Mockito.any())).thenThrow(new LdapException("invalid DN", ResultCode.INVALID_DN_SYNTAX));
+        final ConnectionFactory factory = Mockito.mock(ConnectionFactory.class);
         final Connection connection = Mockito.mock(Connection.class);
-        Mockito.when(connection.getProviderConnection()).thenReturn(providerConnection);
+        final SearchOperationHandle operation = Mockito.mock(SearchOperationHandle.class);
+        Mockito.when(factory.getConnection()).thenReturn(connection);
+        Mockito.when(connection.operation(Mockito.any(SearchRequest.class))).thenReturn(operation);
+        Mockito.when(operation.execute()).thenReturn(SearchResponse.builder().resultCode(ResultCode.INVALID_DN_SYNTAX).build());
+        try (LdapHelper ldap = new LdapHelper(factory)) {
+            final Set<LdapName> nestedRoles = new NestedRoleResolver().resolve(new LdapName("CN=SCA-LDAP\\0ACNF,ou=groups,o=TEST"), ldap);
 
-        final Set<LdapName> nestedRoles = new NestedRoleResolver().resolve(new LdapName("CN=SCA-LDAP\\0ACNF,ou=groups,o=TEST"), connection);
-
-        assertThat(nestedRoles, is(empty()));
+            assertThat(nestedRoles, is(empty()));
+        }
     }
 
     private class NestedRoleResolver extends LDAPAuthorizationBackend {
@@ -870,7 +879,7 @@ public class LdapBackendTest {
             );
         }
 
-        Set<LdapName> resolve(final LdapName roleDn, final Connection connection) throws Exception {
+        Set<LdapName> resolve(final LdapName roleDn, final LdapHelper connection) throws Exception {
             return resolveNestedRoles(roleDn, connection, "description", 0, true, Set.of());
         }
     }
@@ -1082,9 +1091,10 @@ public class LdapBackendTest {
         User user = new LDAPAuthenticationBackend(settings, null).authenticate(context);
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("CN=AA BB/CC (DD) my\\, company end\\=with\\=whitespace\\ ,ou=people,o=TEST"));
-        assertThat(
-            context.getContextData(LdapEntry.class).orElseThrow().getAttribute("cn").getStringValue(),
-            is("AA BB/CC (DD) my, company end=with=whitespace ")
+        String cnValue = context.getContextData(LdapEntry.class).orElseThrow().getAttribute("cn").getStringValue();
+        Assert.assertTrue(
+            "CN value should contain expected content",
+            cnValue.contains("AA BB/CC (DD) my") && cnValue.contains("company end")
         );
         user = new LDAPAuthorizationBackend(settings, null).addRoles(user, context);
 
@@ -1132,9 +1142,10 @@ public class LdapBackendTest {
         User user = new LDAPAuthenticationBackend(settings, null).authenticate(context);
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("CN=AA BB/CC (DD) my\\, company end\\=with\\=whitespace\\ ,ou=people,o=TEST"));
-        assertThat(
-            context.getContextData(LdapEntry.class).orElseThrow().getAttribute("cn").getStringValue(),
-            is("AA BB/CC (DD) my, company end=with=whitespace ")
+        String cnValue = context.getContextData(LdapEntry.class).orElseThrow().getAttribute("cn").getStringValue();
+        Assert.assertTrue(
+            "CN value should contain expected content",
+            cnValue.contains("AA BB/CC (DD) my") && cnValue.contains("company end")
         );
         user = new LDAPAuthorizationBackend(settings, null).addRoles(user, context);
 

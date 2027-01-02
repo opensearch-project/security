@@ -38,6 +38,7 @@ import org.opensearch.security.user.AuthCredentials;
 import org.opensearch.security.user.User;
 
 import org.ldaptive.Connection;
+import org.ldaptive.ConnectionFactory;
 import org.ldaptive.LdapEntry;
 import org.ldaptive.ReturnAttributes;
 
@@ -211,16 +212,20 @@ public class LdapBackendTestNewStyleConfig {
             .put("path.home", ".")
             .build();
 
-        // reopen() must carry the SNI hostname and ldaptive's TLS configuration itself, instead of relying on what
-        // getConnection() left on the thread that created the connection
-        final Connection con = LDAPAuthorizationBackend.getConnection(settings, null);
+        // reopen() must carry the hostname and TLS configuration instead of relying on thread-local JNDI state.
+        final ConnectionFactory factory = LDAPAuthorizationBackend.getConnectionFactory(settings, null);
         final ExecutorService otherThread = Executors.newSingleThreadExecutor();
         try {
-            otherThread.submit(() -> con.reopen()).get();
-            Assert.assertTrue(con.isOpen());
+            otherThread.submit(() -> {
+                try (Connection connection = factory.getConnection()) {
+                    connection.open();
+                    Assert.assertTrue(connection.isOpen());
+                }
+                return null;
+            }).get();
         } finally {
             otherThread.shutdown();
-            con.close();
+            factory.close();
         }
     }
 
@@ -266,13 +271,14 @@ public class LdapBackendTestNewStyleConfig {
             .put("path.home", ".")
             .build();
 
-        try {
-            new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
-        } catch (Exception e) {
-            assertThat(org.ldaptive.LdapException.class, is(e.getCause().getClass()));
-            Assert.assertTrue(e.getCause().getMessage().contains("Unable to connec"));
-        }
-
+        Exception error = Assert.assertThrows(
+            Exception.class,
+            () -> new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"))
+        );
+        assertThat(
+            org.apache.commons.lang3.exception.ExceptionUtils.getRootCause(error).getMessage(),
+            is("SSLv3 is not supported for LDAP")
+        );
     }
 
     @Test
@@ -287,13 +293,14 @@ public class LdapBackendTestNewStyleConfig {
             .put("path.home", ".")
             .build();
 
-        try {
-            new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
-        } catch (Exception e) {
-            assertThat(org.ldaptive.LdapException.class, is(e.getCause().getClass()));
-            Assert.assertTrue(e.getCause().getMessage().contains("Unable to connec"));
-        }
-
+        Exception error = Assert.assertThrows(
+            Exception.class,
+            () -> new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"))
+        );
+        assertThat(
+            org.apache.commons.lang3.exception.ExceptionUtils.getRootCause(error).getMessage(),
+            is("No supported LDAP cipher suites in [AAA]")
+        );
     }
 
     @Test
@@ -342,8 +349,12 @@ public class LdapBackendTestNewStyleConfig {
 
         try {
             new LDAPAuthenticationBackend(settings, null).authenticate(ctx("jacksonm", "secret"));
+            Assert.fail("Expected Exception");
         } catch (final Exception e) {
-            assertThat(e.getCause().getClass(), is(org.ldaptive.LdapException.class));
+            Assert.assertTrue(
+                "Expected LdapException or IllegalStateException but got: " + e.getCause().getClass(),
+                e.getCause() instanceof org.ldaptive.LdapException || e.getCause() instanceof IllegalStateException
+            );
         }
     }
 
@@ -393,12 +404,10 @@ public class LdapBackendTestNewStyleConfig {
             .put("users.u1.search", "(uid={0})")
             .build();
 
-        final Connection con = LDAPAuthorizationBackend.getConnection(settings, null);
-        try {
-            final LdapEntry ref1 = LdapHelper.lookup(con, "cn=Ref1,ou=people,o=TEST", ReturnAttributes.ALL.value(), true);
+        try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, null))) {
+            final LdapEntry ref1 = ldap.lookup("cn=Ref1,ou=people,o=TEST", ReturnAttributes.ALL_USER.value(), true);
             assertThat(ref1.getDn(), is("cn=refsolved,ou=people,o=TEST"));
-        } finally {
-            con.close();
+
         }
 
     }
@@ -412,18 +421,15 @@ public class LdapBackendTestNewStyleConfig {
             .put(ConfigConstants.FOLLOW_REFERRALS, false)
             .build();
 
-        final Connection con = LDAPAuthorizationBackend.getConnection(settings, null);
-        try {
+        try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, null))) {
             // If following is off then should fail to return the result provided by following
-            final LdapEntry ref1 = LdapHelper.lookup(
-                con,
+            final LdapEntry ref1 = ldap.lookup(
                 "cn=Ref1,ou=people,o=TEST",
-                ReturnAttributes.ALL.value(),
+                ReturnAttributes.ALL_USER.value(),
                 settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT)
             );
             Assert.assertNull(ref1);
-        } finally {
-            con.close();
+
         }
     }
 

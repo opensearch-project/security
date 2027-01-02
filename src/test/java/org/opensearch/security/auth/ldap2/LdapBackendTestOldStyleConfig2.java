@@ -41,18 +41,19 @@ import org.opensearch.security.auth.ldap.srv.EmbeddedLDAPServer;
 import org.opensearch.security.auth.ldap.util.ConfigConstants;
 import org.opensearch.security.auth.ldap.util.LdapHelper;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
-import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.test.helper.file.FileHelper;
 import org.opensearch.security.user.AuthCredentials;
 import org.opensearch.security.user.User;
 
 import org.ldaptive.Connection;
+import org.ldaptive.ConnectionFactory;
 import org.ldaptive.LdapAttribute;
 import org.ldaptive.LdapEntry;
-import org.ldaptive.LdapException;
 import org.ldaptive.ResultCode;
 import org.ldaptive.ReturnAttributes;
-import org.ldaptive.provider.ProviderConnection;
+import org.ldaptive.SearchOperationHandle;
+import org.ldaptive.SearchRequest;
+import org.ldaptive.SearchResponse;
 import org.mockito.Mockito;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -63,8 +64,6 @@ import static org.hamcrest.Matchers.is;
 
 @RunWith(Parameterized.class)
 public class LdapBackendTestOldStyleConfig2 {
-
-    private static final WildcardMatcher EXCEPTION_MATCHER = WildcardMatcher.from("*unsupported*ciphersuite*aaa*");
 
     static {
         System.setProperty("security.display_lic_none", "true");
@@ -83,6 +82,9 @@ public class LdapBackendTestOldStyleConfig2 {
         ldapPort = ldapServer.getLdapPort();
         ldapsPort = ldapServer.getLdapsPort();
     }
+
+    @org.junit.Rule
+    public final LdapBackendCleanup backends = new LdapBackendCleanup();
 
     @Parameters
     public static Object[] parameters() {
@@ -107,7 +109,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
             .build();
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
     }
@@ -120,7 +122,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_POOL_ENABLED, true)
             .build();
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
     }
@@ -133,7 +135,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_FAKE_LOGIN_ENABLED, true)
             .build();
 
-        new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("unknown", "unknown"));
+        backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("unknown", "unknown"));
     }
 
     @Test(expected = OpenSearchSecurityException.class)
@@ -146,7 +148,7 @@ public class LdapBackendTestOldStyleConfig2 {
         String injectString = "*jack*";
 
         @SuppressWarnings("unused")
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx(injectString, "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx(injectString, "secret"));
     }
 
     @Test
@@ -159,7 +161,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_PASSWORD, "spocksecret")
             .build();
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
     }
@@ -174,7 +176,7 @@ public class LdapBackendTestOldStyleConfig2 {
                 .put(ConfigConstants.LDAP_PASSWORD, "wrong")
                 .build();
 
-            new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+            backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
             Assert.fail("Expected exception");
         } catch (Exception e) {
             Assert.assertTrue(ExceptionUtils.getStackTrace(e), ExceptionUtils.getStackTrace(e).contains("password was incorrect"));
@@ -188,7 +190,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
             .build();
 
-        new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "wrong"));
+        backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "wrong"));
     }
 
     @Test(expected = OpenSearchSecurityException.class)
@@ -198,7 +200,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
             .build();
 
-        new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("UNKNOWN", "UNKNOWN"));
+        backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("UNKNOWN", "UNKNOWN"));
     }
 
     @Test(expected = OpenSearchSecurityException.class)
@@ -208,7 +210,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
             .build();
 
-        new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "xxxxx"));
+        backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "xxxxx"));
     }
 
     @Test(expected = OpenSearchSecurityException.class)
@@ -219,7 +221,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_POOL_ENABLED, true)
             .build();
 
-        new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "xxxxx"));
+        backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "xxxxx"));
     }
 
     @Test
@@ -232,7 +234,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put("path.home", ".")
             .build();
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
     }
@@ -248,7 +250,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put("path.home", ".")
             .build();
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
     }
@@ -266,7 +268,8 @@ public class LdapBackendTestOldStyleConfig2 {
             .put("path.home", ".")
             .put("path.conf", FileHelper.getAbsoluteFilePathFromClassPath("ldap/root-ca.pem").getParent())
             .build();
-        User user = new LDAPAuthenticationBackend2(settings, Paths.get("src/test/resources/ldap")).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, Paths.get("src/test/resources/ldap")))
+            .authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
     }
@@ -278,30 +281,30 @@ public class LdapBackendTestOldStyleConfig2 {
             .loadFromPath(Paths.get(FileHelper.getAbsoluteFilePathFromClassPath("ldap/test1.yml").toFile().getAbsolutePath()))
             .build();
         Settings settings = Settings.builder().put(settingsFromFile).putList("hosts", "localhost:" + ldapsPort).build();
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
     }
 
     @Test
     public void testLdapAuthenticationSSLSSLv3() throws Exception {
+
         final Settings settings = createBaseSettings().putList(ConfigConstants.LDAP_HOSTS, "localhost:" + ldapsPort)
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
             .put(ConfigConstants.LDAPS_ENABLE_SSL, true)
             .put(SSLConfigConstants.SECURITY_SSL_TRANSPORT_TRUSTSTORE_FILEPATH, FileHelper.resolveStore("ldap/truststore").path())
-            .put("verify_hostnames", false)
             .putList("enabled_ssl_protocols", "SSLv3")
             .put("path.home", ".")
             .build();
 
-        try {
-            new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
-            Assert.fail("Expected Exception");
-        } catch (Exception e) {
-            assertThat(e.getCause().getClass(), is(org.ldaptive.provider.ConnectionException.class));
-            Assert.assertTrue(ExceptionUtils.getStackTrace(e).contains("No appropriate protocol"));
-        }
-
+        Exception error = Assert.assertThrows(
+            Exception.class,
+            () -> backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"))
+        );
+        assertThat(
+            org.apache.commons.lang3.exception.ExceptionUtils.getRootCause(error).getMessage(),
+            is("SSLv3 is not supported for LDAP")
+        );
     }
 
     @Test
@@ -315,18 +318,14 @@ public class LdapBackendTestOldStyleConfig2 {
             .put("path.home", ".")
             .build();
 
-        try {
-            new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
-            Assert.fail("Expected Exception");
-        } catch (Exception e) {
-            assertThat(e.getCause().getClass(), is(org.ldaptive.provider.ConnectionException.class));
-            Assert.assertTrue(ExceptionUtils.getStackTrace(e).contains(getUnsupportedCipherMessage()));
-        }
-
-    }
-
-    protected String getUnsupportedCipherMessage() {
-        return "Unsupported CipherSuite: AAA";
+        Exception error = Assert.assertThrows(
+            Exception.class,
+            () -> backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"))
+        );
+        assertThat(
+            org.apache.commons.lang3.exception.ExceptionUtils.getRootCause(error).getMessage(),
+            is("No supported LDAP cipher suites in [AAA]")
+        );
     }
 
     @Test
@@ -341,7 +340,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put("path.home", ".")
             .build();
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
 
@@ -357,7 +356,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put("path.home", ".")
             .build();
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
     }
@@ -371,7 +370,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .build();
 
         try {
-            new LDAPAuthenticationBackend2(settings, new File("").toPath()).authenticate(ctx("jacksonm", "secret"));
+            backends.track(new LDAPAuthenticationBackend2(settings, new File("").toPath())).authenticate(ctx("jacksonm", "secret"));
             Assert.fail("Expected exception");
         } catch (final Exception e) {
             assertThat(e.getCause().getClass(), is(IllegalStateException.class));
@@ -385,7 +384,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
             .build();
 
-        final LDAPAuthenticationBackend2 lbe = new LDAPAuthenticationBackend2(settings, null);
+        final LDAPAuthenticationBackend2 lbe = backends.track(new LDAPAuthenticationBackend2(settings, null));
         Assert.assertTrue(lbe.impersonate(new User("jacksonm")).isPresent());
         Assert.assertFalse(lbe.impersonate(new User("doesnotexist")).isPresent());
     }
@@ -405,7 +404,7 @@ public class LdapBackendTestOldStyleConfig2 {
 
         AuthenticationContext context = ctx("jacksonm", "secret");
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(context);
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(context);
         user = new LDAPAuthorizationBackend(settings, null).addRoles(user, context);
 
         Assert.assertNotNull(user);
@@ -431,7 +430,7 @@ public class LdapBackendTestOldStyleConfig2 {
 
         AuthenticationContext context = ctx("jacksonm", "secret");
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(context);
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(context);
         user = new LDAPAuthorizationBackend(settings, null).addRoles(user, context);
 
         Assert.assertNotNull(user);
@@ -448,13 +447,10 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
             .build();
 
-        final Connection con = new LDAPConnectionFactoryFactory(settings, null).createBasicConnectionFactory().getConnection();
-        try {
-            con.open();
-            final LdapEntry ref1 = LdapHelper.lookup(con, "cn=Ref1,ou=people,o=TEST", ReturnAttributes.ALL.value(), true);
+        try (LdapHelper ldap = LdapHelper.owning(new LDAPConnectionFactoryFactory(settings, null).createBasicConnectionFactory())) {
+            final LdapEntry ref1 = ldap.lookup("cn=Ref1,ou=people,o=TEST", ReturnAttributes.ALL_USER.value(), true);
             assertThat(ref1.getDn(), is("cn=refsolved,ou=people,o=TEST"));
-        } finally {
-            con.close();
+
         }
 
     }
@@ -468,18 +464,15 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.FOLLOW_REFERRALS, false)
             .build();
 
-        final Connection con = LDAPAuthorizationBackend.getConnection(settings, null);
-        try {
+        try (LdapHelper ldap = LdapHelper.owning(LDAPAuthorizationBackend.getConnectionFactory(settings, null))) {
             // If following is off then should fail to return the result provided by following
-            final LdapEntry ref1 = LdapHelper.lookup(
-                con,
+            final LdapEntry ref1 = ldap.lookup(
                 "cn=Ref1,ou=people,o=TEST",
-                ReturnAttributes.ALL.value(),
+                ReturnAttributes.ALL_USER.value(),
                 settings.getAsBoolean(ConfigConstants.FOLLOW_REFERRALS, ConfigConstants.FOLLOW_REFERRALS_DEFAULT)
             );
             Assert.assertNull(ref1);
-        } finally {
-            con.close();
+
         }
     }
 
@@ -497,7 +490,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .build();
 
         AuthenticationContext context = ctx("ssign", "ssignsecret");
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(context);
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(context);
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Special\\, Sign,ou=people,o=TEST"));
         user = new LDAPAuthorizationBackend(settings, null).addRoles(user, context);
@@ -518,7 +511,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .build();
 
         AuthenticationContext context = ctx("Michael Jackson", "secret");
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(context);
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(context);
         user = new LDAPAuthorizationBackend(settings, null).addRoles(user, context);
 
         Assert.assertNotNull(user);
@@ -623,7 +616,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .build();
 
         AuthenticationContext context = ctx("jacksonm", "secret");
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(context);
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(context);
         user = new LDAPAuthorizationBackend(settings, null).addRoles(user, context);
 
         Assert.assertNotNull(user);
@@ -641,7 +634,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_AUTHC_USERNAME_ATTRIBUTE, "uid")
             .build();
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("jacksonm"));
     }
@@ -656,7 +649,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put("path.home", ".")
             .build();
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
     }
@@ -674,7 +667,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .build();
 
         AuthenticationContext context = ctx("jacksonm", "secret");
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(context);
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(context);
         user = new LDAPAuthorizationBackend(settings, null).addRoles(user, context);
 
         Assert.assertNotNull(user);
@@ -754,14 +747,17 @@ public class LdapBackendTestOldStyleConfig2 {
 
     @Test
     public void testResolveNestedRolesSkipsDnRejectedByServer() throws Exception {
-        final ProviderConnection providerConnection = Mockito.mock(ProviderConnection.class);
-        Mockito.when(providerConnection.search(Mockito.any())).thenThrow(new LdapException("invalid DN", ResultCode.INVALID_DN_SYNTAX));
+        final ConnectionFactory factory = Mockito.mock(ConnectionFactory.class);
         final Connection connection = Mockito.mock(Connection.class);
-        Mockito.when(connection.getProviderConnection()).thenReturn(providerConnection);
+        final SearchOperationHandle operation = Mockito.mock(SearchOperationHandle.class);
+        Mockito.when(factory.getConnection()).thenReturn(connection);
+        Mockito.when(connection.operation(Mockito.any(SearchRequest.class))).thenReturn(operation);
+        Mockito.when(operation.execute()).thenReturn(SearchResponse.builder().resultCode(ResultCode.INVALID_DN_SYNTAX).build());
+        try (LdapHelper ldap = new LdapHelper(factory)) {
+            final Set<LdapName> nestedRoles = new NestedRoleResolver().resolve(new LdapName("CN=SCA-LDAP\\0ACNF,ou=groups,o=TEST"), ldap);
 
-        final Set<LdapName> nestedRoles = new NestedRoleResolver().resolve(new LdapName("CN=SCA-LDAP\\0ACNF,ou=groups,o=TEST"), connection);
-
-        assertThat(nestedRoles, is(empty()));
+            assertThat(nestedRoles, is(empty()));
+        }
     }
 
     private class NestedRoleResolver extends LDAPAuthorizationBackend2 {
@@ -775,7 +771,7 @@ public class LdapBackendTestOldStyleConfig2 {
             );
         }
 
-        Set<LdapName> resolve(final LdapName roleDn, final Connection connection) throws Exception {
+        Set<LdapName> resolve(final LdapName roleDn, final LdapHelper connection) throws Exception {
             return resolveNestedRoles(roleDn, connection, "description", 0, true, Set.of());
         }
     }
@@ -797,7 +793,8 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_AUTHZ_MAX_NESTED_DEPTH, maxNestedDepth)
             .build();
 
-        final User user = new LDAPAuthorizationBackend2(settings, null).addRoles(new User(username), ctx(username, username));
+        final User user = backends.track(new LDAPAuthorizationBackend2(settings, null))
+            .addRoles(new User(username), ctx(username, username));
         Assert.assertNotNull(user);
         return user.getRoles();
     }
@@ -904,7 +901,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_AUTHC_USERSEARCH, "(uid={0})")
             .build();
 
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("cn=Michael Jackson,ou=people,o=TEST"));
         assertThat(user.getCustomAttributesMap().toString(), user.getCustomAttributesMap().size(), is(16));
@@ -915,7 +912,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_CUSTOM_ATTR_MAXVAL_LEN, 0)
             .build();
 
-        user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
 
         assertThat(user.getCustomAttributesMap().toString(), user.getCustomAttributesMap().size(), is(2));
 
@@ -924,7 +921,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .putList(ConfigConstants.LDAP_CUSTOM_ATTR_WHITELIST, "*objectclass*", "entryParentId")
             .build();
 
-        user = new LDAPAuthenticationBackend2(settings, null).authenticate(ctx("jacksonm", "secret"));
+        user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(ctx("jacksonm", "secret"));
 
         assertThat(user.getCustomAttributesMap().toString(), user.getCustomAttributesMap().size(), is(2));
 
@@ -971,7 +968,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .put(ConfigConstants.LDAP_AUTHZ_ROLESEARCH, "(uniqueMember={0})")
             .build();
 
-        User user = new LDAPAuthorizationBackend2(settings, null).addRoles(new User("jacksonm"), ctx("jacksonm", "secret"));
+        User user = backends.track(new LDAPAuthorizationBackend2(settings, null)).addRoles(new User("jacksonm"), ctx("jacksonm", "secret"));
 
         Assert.assertNotNull(user);
         assertThat(user.getName(), is("jacksonm"));
@@ -1088,7 +1085,7 @@ public class LdapBackendTestOldStyleConfig2 {
             .build();
 
         AuthenticationContext context = ctx("jacksonm", "secret");
-        User user = new LDAPAuthenticationBackend2(settings, null).authenticate(context);
+        User user = backends.track(new LDAPAuthenticationBackend2(settings, null)).authenticate(context);
         Assert.assertNotNull(user);
         LdapAttribute operationAttribute = context.getContextData(LdapEntry.class).orElseThrow().getAttribute("entryUUID");
         Assert.assertNotNull(operationAttribute);

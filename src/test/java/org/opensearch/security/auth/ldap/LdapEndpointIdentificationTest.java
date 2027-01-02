@@ -12,8 +12,12 @@
 package org.opensearch.security.auth.ldap;
 
 import java.security.cert.CertificateException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.commons.lang3.exception.ExceptionUtils;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -26,12 +30,12 @@ import org.opensearch.security.auth.ldap.util.ConfigConstants;
 import org.opensearch.security.auth.ldap2.LDAPConnectionFactoryFactory;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
 import org.opensearch.security.test.helper.file.FileHelper;
+import org.opensearch.test.MockLogAppender;
 
 import org.ldaptive.Connection;
 import org.ldaptive.ConnectionFactory;
 
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertThrows;
 
@@ -78,7 +82,7 @@ public class LdapEndpointIdentificationTest {
     }
 
     @Test
-    public void ldap_verifyHostnamesFalse_untrustedCa_isRejected() {
+    public void ldap_verifyHostnamesFalse_untrustedCa_isRejected() throws Exception {
         assertCertificateRejected(() -> connectLdap(otherCaSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, false).build()));
     }
 
@@ -98,13 +102,17 @@ public class LdapEndpointIdentificationTest {
     }
 
     @Test
-    public void ldap2_verifyHostnamesFalse_untrustedCa_isRejected() {
+    public void ldap2_verifyHostnamesFalse_untrustedCa_isRejected() throws Exception {
         assertCertificateRejected(() -> connectLdap2(otherCaSettings().put(ConfigConstants.LDAPS_VERIFY_HOSTNAMES, false).build()));
     }
 
     private static void connectLdap(Settings settings) throws Exception {
-        try (Connection connection = LDAPAuthorizationBackend.getConnection(settings, null)) {
+        ConnectionFactory factory = LDAPAuthorizationBackend.getConnectionFactory(settings, null);
+        try (Connection connection = factory.getConnection()) {
+            connection.open();
             assertThat(connection.isOpen(), is(true));
+        } finally {
+            factory.close();
         }
     }
 
@@ -113,12 +121,34 @@ public class LdapEndpointIdentificationTest {
         try (Connection connection = factory.getConnection()) {
             connection.open();
             assertThat(connection.isOpen(), is(true));
+        } finally {
+            factory.close();
         }
     }
 
-    private static void assertCertificateRejected(ThrowingRunnable connect) {
-        Exception e = assertThrows(Exception.class, connect);
-        assertThat(ExceptionUtils.indexOfType(e, CertificateException.class), greaterThanOrEqualTo(0));
+    private static void assertCertificateRejected(ThrowingRunnable connect) throws Exception {
+        // ldaptive 2.3.2 can lose the handshake exception if Netty removes the SSL handler before
+        // waitForSSLHandshake reads it. Require the certificate failure from the caller or the I/O thread.
+        try (var appender = MockLogAppender.createForLoggers(LogManager.getLogger("org.ldaptive.transport.netty.NettyConnection"))) {
+            CountDownLatch rejected = new CountDownLatch(1);
+            appender.addExpectation(new MockLogAppender.LoggingExpectation() {
+                @Override
+                public void match(LogEvent event) {
+                    if (ExceptionUtils.indexOfType(event.getThrown(), CertificateException.class) >= 0) {
+                        rejected.countDown();
+                    }
+                }
+
+                @Override
+                public void assertMatched() {
+                    assertThat(rejected.getCount(), is(0L));
+                }
+            });
+            Exception e = assertThrows(Exception.class, connect);
+            if (ExceptionUtils.indexOfType(e, CertificateException.class) < 0) {
+                assertThat(ExceptionUtils.getStackTrace(e), rejected.await(5, TimeUnit.SECONDS), is(true));
+            }
+        }
     }
 
     private static Settings.Builder trustStoreSettings() {
