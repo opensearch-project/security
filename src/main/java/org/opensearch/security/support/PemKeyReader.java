@@ -43,8 +43,10 @@ import java.security.KeyException;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
+import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.Locale;
 import java.util.Optional;
@@ -157,6 +159,32 @@ public final class PemKeyReader {
 
         CertificateFactory fact = CertificateFactory.getInstance("X.509");
         return (X509Certificate) fact.generateCertificate(in);
+    }
+
+    /**
+     * @param encodedCertificate the Base64 encoded DER certificate, with or without PEM header and footer
+     * @throws CertificateException if the value is empty or not an X.509 certificate
+     */
+    public static X509Certificate loadCertificateFromBase64(String encodedCertificate) throws CertificateException {
+        if (encodedCertificate == null || encodedCertificate.isBlank()) {
+            throw new CertificateException("The certificate is empty.");
+        }
+
+        String base64Certificate = encodedCertificate.replace("-----BEGIN CERTIFICATE-----", "").replace("-----END CERTIFICATE-----", "");
+        byte[] der;
+        try {
+            der = Base64.getMimeDecoder().decode(base64Certificate);
+        } catch (IllegalArgumentException e) {
+            throw new CertificateException("The certificate is not valid Base64.", e);
+        }
+
+        CertificateFactory fact = CertificateFactory.getInstance("X.509");
+        X509Certificate certificate = (X509Certificate) fact.generateCertificate(new ByteArrayInputStream(der));
+        // BouncyCastle returns null for data that is not a certificate
+        if (certificate == null) {
+            throw new CertificateException("The data is not an X.509 certificate.");
+        }
+        return certificate;
     }
 
     public static KeyStore loadKeyStore(final String storePath, final String keyStorePassword, final String type) throws Exception {
