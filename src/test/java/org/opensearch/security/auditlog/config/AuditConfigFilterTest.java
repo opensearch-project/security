@@ -29,13 +29,16 @@ import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.auditlog.config.AuditConfig.Filter.FilterEntries;
 import org.opensearch.security.auditlog.impl.AuditCategory;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.support.WildcardMatcher;
 
 import tools.jackson.databind.InjectableValues;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.opensearch.security.auditlog.impl.AuditCategory.AUTHENTICATED;
 import static org.opensearch.security.auditlog.impl.AuditCategory.BAD_HEADERS;
 import static org.opensearch.security.auditlog.impl.AuditCategory.FAILED_LOGIN;
@@ -65,6 +68,7 @@ public class AuditConfigFilterTest {
         assertFalse(config.getFilter().shouldResolveBulkRequests());
         assertTrue(config.getFilter().shouldExcludeSensitiveHeaders());
         assertSame(WildcardMatcher.NONE, config.getFilter().getIgnoredAuditRequestsMatcher());
+        assertFalse(config.getFilter().isQueryCompletedEnabled());
     }
 
     @Test
@@ -77,6 +81,25 @@ public class AuditConfigFilterTest {
         assertFalse(filter.shouldResolveBulkRequests());
         assertTrue(filter.shouldExcludeSensitiveHeaders());
         assertSame(WildcardMatcher.NONE, filter.getIgnoredAuditRequestsMatcher());
+        assertFalse(filter.isQueryCompletedEnabled());
+    }
+
+    @Test
+    public void testEnableQueryCompletedFromSettings() {
+        assertFalse(AuditConfig.Filter.from(Settings.EMPTY).isQueryCompletedEnabled());
+        final Settings settings = Settings.builder().put(SecuritySettings.AUDIT_ENABLE_QUERY_COMPLETED.getKey(), true).build();
+        assertTrue(AuditConfig.Filter.from(settings).isQueryCompletedEnabled());
+    }
+
+    @Test
+    public void testEnableQueryCompletedIsReadAndSerializedOnlyWhenTrue() {
+        final AuditConfig.Filter enabled = AuditConfig.Filter.from(Map.of("enable_query_completed", true));
+        assertTrue(enabled.isQueryCompletedEnabled());
+        assertThat(DefaultObjectMapper.writeValueAsString(enabled, false), containsString("\"enable_query_completed\":true"));
+
+        final AuditConfig.Filter disabled = AuditConfig.Filter.from(Map.of("enable_query_completed", false));
+        assertFalse(disabled.isQueryCompletedEnabled());
+        assertThat(DefaultObjectMapper.writeValueAsString(disabled, false), not(containsString("enable_query_completed")));
     }
 
     @Test
@@ -203,6 +226,10 @@ public class AuditConfigFilterTest {
         assertThat(FilterEntries.ENABLE_REST.getKey(), equalTo("enable_rest"));
         assertThat(FilterEntries.ENABLE_REST.getKeyWithNamespace(), equalTo("plugins.security.audit.config.enable_rest"));
         assertThat(FilterEntries.ENABLE_REST.getLegacyKeyWithNamespace(), equalTo("opendistro_security.audit.enable_rest"));
+        assertThat(
+            FilterEntries.ENABLE_QUERY_COMPLETED.getKeyWithNamespace(),
+            equalTo(SecuritySettings.AUDIT_ENABLE_QUERY_COMPLETED.getKey())
+        );
     }
 
     @Test

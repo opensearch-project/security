@@ -151,7 +151,8 @@ public class AuditApiAction extends AbstractApiAction {
             AuditCategory.MISSING_PRIVILEGES,
             AuditCategory.RESOURCE_ACCESS_GRANTED,
             AuditCategory.RESOURCE_ACCESS_DENIED,
-            AuditCategory.RESOURCE_SHARING_CHANGED
+            AuditCategory.RESOURCE_SHARING_CHANGED,
+            AuditCategory.QUERY_COMPLETED
         );
 
         public static final Set<AuditCategory> DISABLED_TRANSPORT_CATEGORIES = Set.of(
@@ -167,7 +168,9 @@ public class AuditApiAction extends AbstractApiAction {
             AuditCategory.INDEX_SETTINGS_CHANGED,
             AuditCategory.RESOURCE_ACCESS_GRANTED,
             AuditCategory.RESOURCE_ACCESS_DENIED,
-            AuditCategory.RESOURCE_SHARING_CHANGED
+            AuditCategory.RESOURCE_SHARING_CHANGED,
+            // A PPL query run through a client is gated by the transport categories.
+            AuditCategory.QUERY_COMPLETED
         );
 
         public static final Set<AuditCategory> DISABLED_CATEGORIES = Sets.union(DISABLED_REST_CATEGORIES, DISABLED_TRANSPORT_CATEGORIES)

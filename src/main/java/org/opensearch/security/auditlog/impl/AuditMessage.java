@@ -137,6 +137,14 @@ public final class AuditMessage {
 
     public static final String REQUEST_LAYER = "audit_request_layer";
 
+    // QUERY_COMPLETED fields
+    public static final String REST_RESPONSE_STATUS = "audit_rest_response_status";
+    public static final String REQUEST_RESULT = "audit_request_result";
+    public static final String REQUEST_DURATION_MILLIS = "audit_request_duration_millis";
+    public static final String REQUEST_FAILURE_DETAILS = "audit_request_failure_details";
+    public static final String QUERY_WLM = "audit_wlm";
+    public static final String RESULT_SET = "audit_result_set";
+
     public static final String COMPLIANCE_OPERATION = "audit_compliance_operation";
     public static final String COMPLIANCE_DOC_VERSION = "audit_compliance_doc_version";
 
@@ -185,6 +193,8 @@ public final class AuditMessage {
      * truncated to protect downstream consumers of the audit log.
      */
     static final int MAX_ATTEMPTED_USER_LENGTH = 256;
+
+    static final int MAX_FAILURE_MESSAGE_LENGTH = 2048;
 
     private static final String TRUNCATION_MARKER = "...";
 
@@ -489,10 +499,59 @@ public final class AuditMessage {
         }
     }
 
-    void addRestMethod(final RestRequest.Method method) {
+    public void addRestMethod(final RestRequest.Method method) {
         if (method != null) {
             auditInfo.put(REST_REQUEST_METHOD, method);
         }
+    }
+
+    public void addResponseStatus(int status) {
+        auditInfo.put(REST_RESPONSE_STATUS, status);
+    }
+
+    public void addRequestResult(String result) {
+        if (result != null) {
+            auditInfo.put(REQUEST_RESULT, result);
+        }
+    }
+
+    public void addRequestDurationMillis(long durationMillis) {
+        auditInfo.put(REQUEST_DURATION_MILLIS, durationMillis);
+    }
+
+    // message is untrusted (a cancellation reason can be caller-written), so it is whitespace-collapsed,
+    // bounded, and never parsed.
+    public void addQueryFailureDetails(String type, String source, String message) {
+        Map<String, Object> details = new HashMap<>(4);
+        if (type != null) {
+            details.put("type", type);
+        }
+        if (source != null) {
+            details.put("source", source);
+        }
+        if (message != null) {
+            String collapsed = message.replaceAll("\\s+", " ").trim();
+            if (!collapsed.isEmpty()) {
+                details.put("message", truncate(collapsed, MAX_FAILURE_MESSAGE_LENGTH));
+            }
+        }
+        auditInfo.put(REQUEST_FAILURE_DETAILS, details);
+    }
+
+    // workloadGroupId is client-asserted (the header is not entitlement-checked).
+    public void addQueryWlm(String workloadGroupId) {
+        if (workloadGroupId != null) {
+            Map<String, Object> wlm = new HashMap<>(1);
+            wlm.put("workload_group_id", workloadGroupId);
+            auditInfo.put(QUERY_WLM, wlm);
+        }
+    }
+
+    public void addResultSet(int rowCount, int columnCount) {
+        Map<String, Object> resultSet = new HashMap<>(2);
+        resultSet.put("row_count", rowCount);
+        resultSet.put("column_count", columnCount);
+        auditInfo.put(RESULT_SET, resultSet);
     }
 
     void addRestRequestInfo(final SecurityRequest request, final AuditConfig.Filter filter) {

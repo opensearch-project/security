@@ -1250,10 +1250,15 @@ public abstract class AbstractAuditLog implements AuditLog {
     }
 
     private Origin getOrigin() {
-        String origin = (String) threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN);
+        return getOrigin(threadPool.getThreadContext());
+    }
 
-        if (origin == null && threadPool.getThreadContext().getHeader(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN_HEADER) != null) {
-            origin = threadPool.getThreadContext().getHeader(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN_HEADER);
+    /** The request origin recorded in {@code threadContext}, or {@code null} when none is set. */
+    public static Origin getOrigin(ThreadContext threadContext) {
+        String origin = (String) threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN);
+
+        if (origin == null && threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN_HEADER) != null) {
+            origin = threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN_HEADER);
         }
 
         return origin == null ? null : Origin.valueOf(origin);

@@ -150,6 +150,38 @@ public class AuditLogImpl extends AbstractAuditLog {
         }
     }
 
+    /** Whether a {@link AuditCategory#QUERY_COMPLETED} record should be recorded for the given user, for a REST request or a client run. */
+    public boolean isQueryCompletedAuditEnabled(String user, boolean restRequest) {
+        return isQueryCompletedAuditEnabled(user, restRequest, null, null);
+    }
+
+    /** As above, additionally skipping requests excluded by {@code ignore_requests}. */
+    public boolean isQueryCompletedAuditEnabled(String user, boolean restRequest, String restPath, String action) {
+        AuditConfig.Filter filter = getFilter();
+        if (!enabled
+            || filter == null
+            || !filter.isQueryCompletedEnabled()
+            || filter.getDisabledCategories().contains(AuditCategory.QUERY_COMPLETED)
+            || !filter.isAuditEnabled(user)) {
+            return false;
+        }
+        // ignore_requests matches a REST path or a transport action name through the same matcher.
+        if ((restPath != null && filter.isRequestAuditDisabled(restPath)) || (action != null && filter.isRequestAuditDisabled(action))) {
+            return false;
+        }
+        boolean restEnabled = filter.isRestApiAuditEnabled() && !filter.getDisabledRestCategories().contains(AuditCategory.QUERY_COMPLETED);
+        boolean transportEnabled = filter.isTransportApiAuditEnabled()
+            && !filter.getDisabledTransportCategories().contains(AuditCategory.QUERY_COMPLETED);
+        // A client run is a transport-layer event whatever its origin, as checkTransportFilter treats them.
+        return restRequest ? restEnabled : transportEnabled;
+    }
+
+    public void logQueryCompleted(AuditMessage message) {
+        if (enabled) {
+            save(message);
+        }
+    }
+
     @Override
     public void logFailedLogin(String effectiveUser, boolean securityAdmin, String initiatingUser, SecurityRequest request) {
         if (enabled) {

@@ -12,6 +12,7 @@
 package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -32,8 +33,47 @@ import tools.jackson.databind.InjectableValues;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 public class AuditApiActionRequestContentValidatorTest extends AbstractApiActionValidationTest {
+
+    @Test
+    public void validateAuditQueryCompletedIsDisablableViaRestCategories() throws IOException {
+        InjectableValues.Std injectableValues = new InjectableValues.Std();
+        injectableValues.addValue(Settings.class, Settings.EMPTY);
+        DefaultObjectMapper.inject(injectableValues);
+        final var auditApiActionRequestContentValidator = new AuditApiAction(clusterService, threadPool, securityApiDependencies)
+            .createEndpointValidator()
+            .createRequestContentValidator();
+
+        final var auditConfig = new AuditConfig(
+            true,
+            AuditConfig.Filter.from(Map.of("disabled_rest_categories", List.of(AuditCategory.QUERY_COMPLETED.name()))),
+            ComplianceConfig.DEFAULT
+        );
+        final var content = DefaultObjectMapper.writeValueAsString(objectMapper.valueToTree(auditConfig), false);
+        var result = auditApiActionRequestContentValidator.validate(FakeRestRequest.builder().withContent(new BytesArray(content)).build());
+        assertTrue(result.isValid());
+    }
+
+    @Test
+    public void validateAuditEnableQueryCompletedIsAccepted() throws IOException {
+        InjectableValues.Std injectableValues = new InjectableValues.Std();
+        injectableValues.addValue(Settings.class, Settings.EMPTY);
+        DefaultObjectMapper.inject(injectableValues);
+        final var auditApiActionRequestContentValidator = new AuditApiAction(clusterService, threadPool, securityApiDependencies)
+            .createEndpointValidator()
+            .createRequestContentValidator();
+
+        final var auditConfig = new AuditConfig(
+            true,
+            AuditConfig.Filter.from(Map.of("enable_query_completed", true)),
+            ComplianceConfig.DEFAULT
+        );
+        final var content = DefaultObjectMapper.writeValueAsString(objectMapper.valueToTree(auditConfig), false);
+        var result = auditApiActionRequestContentValidator.validate(FakeRestRequest.builder().withContent(new BytesArray(content)).build());
+        assertTrue(result.isValid());
+    }
 
     @Test
     public void validateAuditDisabledRestCategories() throws IOException {
