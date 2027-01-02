@@ -141,22 +141,7 @@ public class IndexPattern {
 
         if (indexAbstraction instanceof IndexAbstraction.Index) {
             // Check for the privilege for aliases or data streams containing this index
-
-            if (indexAbstraction.getParentDataStream() != null) {
-                if (matchesDirectly(indexAbstraction.getParentDataStream().getName(), context)) {
-                    return true;
-                }
-            }
-
-            // Retrieve aliases: The use of getWriteIndex() is a bit messy, but it is the only way to access
-            // alias metadata from here.
-            for (String alias : indexAbstraction.getWriteIndex().getAliases().keySet()) {
-                if (matchesDirectly(alias, context)) {
-                    return true;
-                }
-            }
-
-            return false;
+            return matchesParent(indexAbstraction, context);
         } else if (this.memberIndexPrivilegesYieldAliasPrivileges
             && (indexAbstraction instanceof IndexAbstraction.Alias || indexAbstraction instanceof IndexAbstraction.DataStream)) {
                 // We have a data stream or alias: If we have no match so far, let's also check whether we have privileges for all members.
@@ -172,6 +157,53 @@ public class IndexPattern {
             } else {
                 return false;
             }
+    }
+
+    /**
+     * Returns true if a request for the given index, alias or data stream reaches a concrete index through an alias or
+     * data stream that this pattern matches by name, and this pattern matches neither the given name nor that index.
+     *
+     * @param indexOrAliasOrDataStream the name of an index, alias or data stream
+     * @param context the context of the current request
+     * @param indexMetadata the indices, aliases and data streams of the cluster
+     * @return false if the name does not exist
+     * @throws PrivilegesEvaluationException if a dynamic pattern cannot be evaluated
+     */
+    public boolean matchesParentOfMemberButNotName(
+        String indexOrAliasOrDataStream,
+        PrivilegesEvaluationContext context,
+        Map<String, IndexAbstraction> indexMetadata
+    ) throws PrivilegesEvaluationException {
+        IndexAbstraction indexAbstraction = indexMetadata.get(indexOrAliasOrDataStream);
+        if (indexAbstraction == null || matchesDirectly(indexOrAliasOrDataStream, context)) {
+            return false;
+        }
+        // A concrete index is its own only member
+        for (IndexMetadata member : indexAbstraction.getIndices()) {
+            IndexAbstraction memberIndex = indexMetadata.get(member.getIndex().getName());
+            if (memberIndex instanceof IndexAbstraction.Index
+                && matchesParent(memberIndex, context)
+                && !matchesDirectly(memberIndex.getName(), context)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean matchesParent(IndexAbstraction index, PrivilegesEvaluationContext context) throws PrivilegesEvaluationException {
+        if (index.getParentDataStream() != null && matchesDirectly(index.getParentDataStream().getName(), context)) {
+            return true;
+        }
+
+        // Retrieve aliases: The use of getWriteIndex() is a bit messy, but it is the only way to access
+        // alias metadata from here.
+        for (String alias : index.getWriteIndex().getAliases().keySet()) {
+            if (matchesDirectly(alias, context)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private boolean matchesDirectly(String indexOrAliasOrDatastream, PrivilegesEvaluationContext context)

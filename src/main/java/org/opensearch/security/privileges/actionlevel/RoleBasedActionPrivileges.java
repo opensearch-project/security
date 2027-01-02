@@ -24,6 +24,7 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
+import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.apache.commons.collections4.CollectionUtils;
@@ -356,6 +357,11 @@ public class RoleBasedActionPrivileges extends RuntimeOptimizedActionPrivileges 
         private final ImmutableMap<String, ImmutableMap<String, IndexPattern>> rolesToExplicitActionToIndexPattern;
 
         /**
+         * Maps role names to their index permissions with restrict_to_alias. Roles without such permissions are left out.
+         */
+        private final ImmutableMap<String, ImmutableList<RestrictToAliasPermission>> rolesToRestrictToAliasPermissions;
+
+        /**
          * Creates pre-computed index privileges based on the given parameters.
          * <p>
          * This constructor will not throw an exception if it encounters any invalid configuration (that is,
@@ -496,6 +502,48 @@ public class RoleBasedActionPrivileges extends RuntimeOptimizedActionPrivileges 
                     )
                 );
 
+            this.rolesToRestrictToAliasPermissions = restrictToAliasPermissions(compiledRoles);
+        }
+
+        private static ImmutableMap<String, ImmutableList<RestrictToAliasPermission>> restrictToAliasPermissions(
+            CompiledRoles compiledRoles
+        ) {
+            ImmutableMap.Builder<String, ImmutableList<RestrictToAliasPermission>> result = ImmutableMap.builder();
+            for (Map.Entry<String, CompiledRoles.Role> entry : compiledRoles.roles.entrySet()) {
+                ImmutableList<RestrictToAliasPermission> permissions = entry.getValue().indexPermissions.stream()
+                    .filter(indexPermissions -> indexPermissions.rawIndex.isRestrict_to_alias())
+                    .map(
+                        indexPermissions -> new RestrictToAliasPermission(
+                            indexPermissions.allowedActionsMatcher,
+                            indexPermissions.indexPattern
+                        )
+                    )
+                    .collect(ImmutableList.toImmutableList());
+                if (!permissions.isEmpty()) {
+                    result.put(entry.getKey(), permissions);
+                }
+            }
+            return result.build();
+        }
+
+        @Override
+        protected List<RestrictToAliasPermission> restrictToAliasPermissions(PrivilegesEvaluationContext context) {
+            if (this.rolesToRestrictToAliasPermissions.isEmpty()) {
+                return ImmutableList.of();
+            }
+            List<RestrictToAliasPermission> result = ImmutableList.of();
+            for (String role : context.getMappedRoles()) {
+                ImmutableList<RestrictToAliasPermission> permissions = this.rolesToRestrictToAliasPermissions.get(role);
+                if (permissions != null) {
+                    if (result.isEmpty()) {
+                        result = permissions;
+                    } else {
+                        result = new ArrayList<>(result);
+                        result.addAll(permissions);
+                    }
+                }
+            }
+            return result;
         }
 
         /**

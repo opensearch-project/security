@@ -17,10 +17,16 @@ import java.util.List;
 import org.junit.Before;
 import org.junit.Test;
 
+import org.opensearch.security.DefaultObjectMapper;
+
+import tools.jackson.databind.exc.InvalidFormatException;
 import tools.jackson.databind.exc.UnrecognizedPropertyException;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public class RoleV7Test {
@@ -143,5 +149,53 @@ public class RoleV7Test {
         assertTrue(role.getIndex_permissions().isEmpty());
         role.getCluster_permissions().add("indices:data/write/bulk");
         assertEquals(List.of("indices:data/write/bulk"), role.getCluster_permissions());
+    }
+
+    @Test
+    public void restrictToAlias_readFromYamlAndWrittenBackAsJson() throws Exception {
+        RoleV7 role = RoleV7.fromYamlString(
+            "index_permissions:\n"
+                + "- index_patterns: ['view']\n"
+                + "  allowed_actions: ['read']\n"
+                + "  restrict_to_alias: true\n"
+                + "- index_patterns: ['index']\n"
+                + "  allowed_actions: ['read']\n"
+        );
+        assertTrue(role.getIndex_permissions().get(0).isRestrict_to_alias());
+        assertFalse(role.getIndex_permissions().get(1).isRestrict_to_alias());
+
+        String json = DefaultObjectMapper.writeValueAsString(role, false);
+        var indexPermissions = DefaultObjectMapper.readTree(json).get("index_permissions");
+        assertTrue(indexPermissions.get(0).get("restrict_to_alias").asBoolean());
+        // The default value is not written, so roles that do not use the flag serialize as before
+        assertFalse(indexPermissions.get(1).has("restrict_to_alias"));
+
+        RoleV7 readBack = DefaultObjectMapper.readValue(json, RoleV7.class);
+        assertEquals(role, readBack);
+        assertTrue(readBack.getIndex_permissions().get(0).isRestrict_to_alias());
+    }
+
+    @Test
+    public void restrictToAlias_isPartOfIndexPermissionEquality() throws Exception {
+        RoleV7.Index restricted = RoleV7.fromYamlString(
+            "index_permissions:\n- index_patterns: ['view']\n  allowed_actions: ['read']\n  restrict_to_alias: true\n"
+        ).getIndex_permissions().get(0);
+        RoleV7.Index unrestricted = RoleV7.fromYamlString("index_permissions:\n- index_patterns: ['view']\n  allowed_actions: ['read']\n")
+            .getIndex_permissions()
+            .get(0);
+        assertNotEquals(restricted, unrestricted);
+        unrestricted.setRestrict_to_alias(true);
+        assertEquals(restricted, unrestricted);
+        assertEquals(restricted.hashCode(), unrestricted.hashCode());
+    }
+
+    @Test
+    public void restrictToAlias_rejectsNonBooleanValue() {
+        assertThrows(
+            InvalidFormatException.class,
+            () -> RoleV7.fromYamlString(
+                "index_permissions:\n- index_patterns: ['view']\n  allowed_actions: ['read']\n  restrict_to_alias: 'sometimes'\n"
+            )
+        );
     }
 }

@@ -16,6 +16,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import org.junit.ClassRule;
 import org.junit.Test;
@@ -139,6 +140,45 @@ public class RolesRestApiIntegrationTest extends AbstractConfigEntityApiIntegrat
                         apiPath(name),
                         patch(replaceOp("index_permissions/0/allowed_actions", configJsonArray("indices:data/read/nonexistent_permission")))
                     ),
+                    isBadRequest()
+                );
+                assertThat(client.get(apiPath(name)).getBody(), is(original));
+            } finally {
+                client.delete(apiPath(name));
+            }
+        }
+    }
+
+    @Test
+    public void restrictToAlias() throws Exception {
+        try (TestRestClient client = localCluster.getRestClient(ADMIN_USER)) {
+            String name = "restrict-to-alias";
+            String pointer = "/" + name + "/index_permissions/0/restrict_to_alias";
+            var role = DefaultObjectMapper.objectMapper().createObjectNode();
+            var index = role.putArray("index_permissions").addObject();
+            index.putArray("index_patterns").add("view");
+            index.putArray("allowed_actions").add("read");
+            Supplier<JsonNode> restrictToAlias = () -> client.get(apiPath(name)).bodyAsJsonNode().at(pointer);
+            try {
+                assertThat(client.putJson(apiPath(name), role.toString()), isCreated());
+                // The default value is not written
+                assertThat(restrictToAlias.get().isMissingNode(), is(true));
+
+                index.put("restrict_to_alias", true);
+                assertThat(client.putJson(apiPath(name), role.toString()), isOk());
+                assertThat(restrictToAlias.get().asBoolean(), is(true));
+
+                assertThat(client.patch(apiPath(name), patch(replaceOp("index_permissions/0/restrict_to_alias", false))), isOk());
+                assertThat(restrictToAlias.get().isMissingNode(), is(true));
+
+                assertThat(client.patch(apiPath(name), patch(addOp("index_permissions/0/restrict_to_alias", true))), isOk());
+                assertThat(restrictToAlias.get().asBoolean(), is(true));
+
+                var original = client.get(apiPath(name)).getBody();
+                index.put("restrict_to_alias", "sometimes");
+                assertThat(client.putJson(apiPath(name), role.toString()), isBadRequest());
+                assertThat(
+                    client.patch(apiPath(name), patch(replaceOp("index_permissions/0/restrict_to_alias", "sometimes"))),
                     isBadRequest()
                 );
                 assertThat(client.get(apiPath(name)).getBody(), is(original));

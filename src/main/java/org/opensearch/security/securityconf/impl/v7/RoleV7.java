@@ -39,6 +39,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 import org.opensearch.OpenSearchCorruptionException;
@@ -132,6 +133,8 @@ public class RoleV7 implements Hideable, StaticDefinable {
         private List<String> fls = Collections.emptyList();
         private List<String> masked_fields = Collections.emptyList();
         private List<String> allowed_actions = Collections.emptyList();
+        @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+        private boolean restrict_to_alias;
 
         public Index() {
             super();
@@ -177,6 +180,24 @@ public class RoleV7 implements Hideable, StaticDefinable {
             this.allowed_actions = allowed_actions;
         }
 
+        /**
+         * Returns true if a matching alias or data stream is covered only for requests that name it. For the actions of
+         * this permission, its member indices and other aliases and data streams over them are then not available,
+         * also not through other permissions.
+         */
+        public boolean isRestrict_to_alias() {
+            return restrict_to_alias;
+        }
+
+        /**
+         * Sets the value returned by {@link #isRestrict_to_alias()}.
+         *
+         * @param restrict_to_alias the new value
+         */
+        public void setRestrict_to_alias(boolean restrict_to_alias) {
+            this.restrict_to_alias = restrict_to_alias;
+        }
+
         @Override
         public String toString() {
             return "Index [index_patterns="
@@ -189,6 +210,8 @@ public class RoleV7 implements Hideable, StaticDefinable {
                 + masked_fields
                 + ", allowed_actions="
                 + allowed_actions
+                + ", restrict_to_alias="
+                + restrict_to_alias
                 + "]";
         }
 
@@ -201,12 +224,13 @@ public class RoleV7 implements Hideable, StaticDefinable {
                 && Objects.equals(dls, index.dls)
                 && Objects.equals(fls, index.fls)
                 && Objects.equals(masked_fields, index.masked_fields)
-                && Objects.equals(allowed_actions, index.allowed_actions);
+                && Objects.equals(allowed_actions, index.allowed_actions)
+                && restrict_to_alias == index.restrict_to_alias;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(index_patterns, dls, fls, masked_fields, allowed_actions);
+            return Objects.hash(index_patterns, dls, fls, masked_fields, allowed_actions, restrict_to_alias);
         }
     }
 

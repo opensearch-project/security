@@ -11,6 +11,7 @@
 package org.opensearch.security.privileges;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -158,6 +159,10 @@ public class PrivilegesConfiguration {
                         memberIndexPrivilegesYieldAliasPrivileges
                     );
 
+                    if (targetMode != PrivilegesEvaluator.PrivilegeEvaluationMode.V4) {
+                        warnAboutRestrictToAliasWithLegacyEvaluation(newCompiledRoles);
+                    }
+
                     if (currentMode != targetMode) {
                         PrivilegesEvaluator.DynamicDependencies dynamicDependencies = new PrivilegesEvaluator.DynamicDependencies(
                             flattenedActionGroups,
@@ -288,6 +293,26 @@ public class PrivilegesConfiguration {
                 index -> SystemIndexRegistry.getPluginSystemIndexPredicate(pluginClassName).test(index)
             )
         );
+    }
+
+    /**
+     * Logs the roles that use restrict_to_alias, which the legacy privileges evaluator does not support.
+     */
+    private static void warnAboutRestrictToAliasWithLegacyEvaluation(CompiledRoles compiledRoles) {
+        List<String> roles = compiledRoles.roles.entrySet()
+            .stream()
+            .filter(entry -> entry.getValue().indexPermissions.stream().anyMatch(index -> index.rawIndex.isRestrict_to_alias()))
+            .map(Map.Entry::getKey)
+            .sorted()
+            .toList();
+        if (!roles.isEmpty()) {
+            log.warn(
+                "Roles {} use restrict_to_alias, which requires privileges_evaluation_type: v4 in config.yml. The legacy "
+                    + "privileges evaluator checks requests through an alias against its member indices, so these index "
+                    + "permissions do not grant access through an alias.",
+                roles
+            );
+        }
     }
 
     /**

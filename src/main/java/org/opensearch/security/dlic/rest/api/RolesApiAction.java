@@ -86,17 +86,18 @@ public class RolesApiAction extends AbstractApiAction {
 
         @Override
         public ValidationResult<JsonNode> validate(RestRequest request, JsonNode jsonContent) throws IOException {
-            return super.validate(request, jsonContent).map(this::validateMaskedFields).map(content -> validateDls(request, content));
+            return super.validate(request, jsonContent).map(this::validateMaskedFields)
+                .map(content -> validateIndexPermissions(request, content));
         }
 
         @Override
         public ValidationResult<JsonNode> validate(RestRequest request, JsonNode patchedContent, JsonNode originalContent)
             throws IOException {
             return super.validate(request, patchedContent, originalContent).map(this::validateMaskedFields)
-                .map(content -> validateDls(request, content));
+                .map(content -> validateIndexPermissions(request, content));
         }
 
-        private ValidationResult<JsonNode> validateDls(RestRequest request, JsonNode content) {
+        private ValidationResult<JsonNode> validateIndexPermissions(RestRequest request, JsonNode content) {
             int index = 0;
             for (JsonNode permission : content.path("index_permissions")) {
                 JsonNode dls = permission.path("dls");
@@ -116,6 +117,11 @@ public class RolesApiAction extends AbstractApiAction {
                         validationError = ValidationError.WRONG_DATATYPE;
                         wrongDataTypes.put("index_permissions[" + index + "].dls", error);
                     }
+                }
+                JsonNode restrictToAlias = permission.path("restrict_to_alias");
+                if (!restrictToAlias.isMissingNode() && !restrictToAlias.isNull() && !restrictToAlias.isBoolean()) {
+                    validationError = ValidationError.WRONG_DATATYPE;
+                    wrongDataTypes.put("index_permissions[" + index + "].restrict_to_alias", "Boolean expected");
                 }
                 index++;
             }
