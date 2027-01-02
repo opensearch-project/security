@@ -11,6 +11,7 @@
 package org.opensearch.security.user;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 import com.google.common.collect.ImmutableMap;
@@ -20,6 +21,7 @@ import org.junit.Test;
 import org.opensearch.security.support.Base64Helper;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertSame;
 
 public class UserTest {
@@ -153,5 +155,24 @@ public class UserTest {
         User stripped = original.withoutSecurityRoles();
 
         assertSame(original, stripped);
+    }
+
+    @Test
+    public void equalsAndHashCode_dependOnTheNameOnly() {
+        User user = new User("test_user").withRoles("a").withSecurityRoles(List.of("all_access")).withRequestedTenant("tenant");
+        User sameName = new User("test_user");
+
+        assertEquals(user, sameName);
+        assertEquals(user.hashCode(), sameName.hashCode());
+        assertEquals(user, user);
+    }
+
+    @Test
+    public void equals_otherNameOrOtherType() {
+        User user = new User("test_user");
+
+        assertNotEquals(user, new User("other_user"));
+        assertNotEquals(user, "test_user");
+        assertNotEquals(user, null);
     }
 }
