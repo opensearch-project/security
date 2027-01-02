@@ -18,6 +18,7 @@ package org.opensearch.security.auth;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 
 import org.opensearch.common.util.concurrent.ThreadContext;
@@ -25,10 +26,11 @@ import org.opensearch.core.common.Strings;
 import org.opensearch.rule.attribute_extractor.AttributeExtractor;
 import org.opensearch.rule.autotagging.Attribute;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
 
 /**
- * This class extracts the principal (username and roles) from a request
+ * This class extracts the principal (username, mapped roles and backend roles) from a request
  */
 public class PrincipalExtractor implements AttributeExtractor<String> {
     private final ThreadPool threadPool;
@@ -53,8 +55,29 @@ public class PrincipalExtractor implements AttributeExtractor<String> {
             for (String role : userPrincipalInfo.getRoles()) {
                 principals.add(String.join("|", PrincipalAttribute.ROLE, role));
             }
+            for (String backendRole : backendRoles(threadContext, userPrincipalInfo)) {
+                principals.add(String.join("|", PrincipalAttribute.BACKEND_ROLE, backendRole));
+            }
         }
         return principals;
+    }
+
+    /**
+     * Backend roles come from the User, because the user info string's backend role list is comma-joined without
+     * escaping and a role containing a comma (such as an LDAP DN) can't be recovered from it. Plugins that run
+     * searches for another user, such as Alerting monitors, put that user in the user info string but inject roles,
+     * so the User then isn't that user (usually it's an injected user without backend roles). When roles are injected
+     * or there is no User, the backend roles are read from the user info string, where a DN arrives split at its
+     * commas, so a backend_role rule holding a full DN doesn't match those searches. A User injected for a plugin
+     * (plugins.security_use_injected_user_for_plugins) is also built from a comma-split list, so it has the same
+     * limitation.
+     */
+    private static Collection<String> backendRoles(ThreadContext threadContext, UserPrincipalInfo userPrincipalInfo) {
+        User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+        if (user != null && threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_INJECTED_ROLES) == null) {
+            return user.getRoles();
+        }
+        return userPrincipalInfo.getBackendRoles();
     }
 
     /**
@@ -74,13 +97,17 @@ public class PrincipalExtractor implements AttributeExtractor<String> {
         }
 
         String userName = unescapePipe(strs[0].trim());
+        List<String> backendRoles = new ArrayList<>();
+        if ((strs.length > 1) && !Strings.isNullOrEmpty(strs[1])) {
+            backendRoles.addAll(Arrays.stream(strs[1].split(",")).map(this::unescapePipe).toList());
+        }
         List<String> roles = new ArrayList<>();
 
         if ((strs.length > 2) && !Strings.isNullOrEmpty(strs[2])) {
             roles.addAll(Arrays.stream(strs[2].split(",")).map(this::unescapePipe).toList());
         }
 
-        return new UserPrincipalInfo(userName, roles);
+        return new UserPrincipalInfo(userName, backendRoles, roles);
     }
 
     private String unescapePipe(String input) {
@@ -96,19 +123,25 @@ public class PrincipalExtractor implements AttributeExtractor<String> {
     }
 
     /**
-     * Holds parsed user information (username and roles).
+     * Holds parsed user information (username, backend roles and roles).
      */
     public static class UserPrincipalInfo {
         private final String userName;
+        private final List<String> backendRoles;
         private final List<String> roles;
 
-        public UserPrincipalInfo(String userName, List<String> roles) {
+        public UserPrincipalInfo(String userName, List<String> backendRoles, List<String> roles) {
             this.userName = userName;
+            this.backendRoles = List.copyOf(backendRoles);
             this.roles = List.copyOf(roles);
         }
 
         public String getUserName() {
             return userName;
+        }
+
+        public List<String> getBackendRoles() {
+            return backendRoles;
         }
 
         public List<String> getRoles() {
