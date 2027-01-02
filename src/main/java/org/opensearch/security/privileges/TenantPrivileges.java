@@ -51,6 +51,20 @@ public class TenantPrivileges {
     public enum ActionType {
         READ,
         WRITE;
+
+        private static final ImmutableSet<String> READ_ONLY_ALLOWED_ACTIONS = ImmutableSet.of(
+            "indices:admin/get",
+            "indices:data/read/get",
+            "indices:data/read/search",
+            "indices:data/read/msearch",
+            "indices:data/read/mget",
+            "indices:data/read/mget[shard]"
+        );
+
+        /** Actions outside the Dashboards read allow list require write permission. */
+        public static ActionType forDashboardsAction(String action) {
+            return READ_ONLY_ALLOWED_ACTIONS.contains(action) ? READ : WRITE;
+        }
     }
 
     public static final TenantPrivileges EMPTY = new TenantPrivileges(

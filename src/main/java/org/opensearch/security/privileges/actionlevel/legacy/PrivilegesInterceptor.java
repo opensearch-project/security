@@ -16,11 +16,9 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.ImmutableSet;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import org.opensearch.OpenSearchException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.IndicesRequest.Replaceable;
@@ -74,21 +72,11 @@ public class PrivilegesInterceptor {
     );
 
     private static final String USER_TENANT = "__user__";
-    private static final String EMPTY_STRING = "";
     private static final Map<String, Object> KIBANA_INDEX_SETTINGS = ImmutableMap.of(
         IndexMetadata.SETTING_NUMBER_OF_SHARDS,
         1,
         IndexMetadata.SETTING_AUTO_EXPAND_REPLICAS,
         "0-1"
-    );
-
-    private static final ImmutableSet<String> READ_ONLY_ALLOWED_ACTIONS = ImmutableSet.of(
-        "indices:admin/get",
-        "indices:data/read/get",
-        "indices:data/read/search",
-        "indices:data/read/msearch",
-        "indices:data/read/mget",
-        "indices:data/read/mget[shard]"
     );
 
     protected final Logger log = LogManager.getLogger(this.getClass());
@@ -162,7 +150,7 @@ public class PrivilegesInterceptor {
             && resolveToDashboardsIndexOrAlias(requestedResolved, dashboardsIndexName);
         final boolean isTraceEnabled = log.isTraceEnabled();
 
-        TenantPrivileges.ActionType actionType = getActionTypeForAction(action);
+        TenantPrivileges.ActionType actionType = TenantPrivileges.ActionType.forDashboardsAction(action);
 
         if (requestedTenant == null || requestedTenant.length() == 0) {
             if (isTraceEnabled) {
@@ -193,7 +181,7 @@ public class PrivilegesInterceptor {
         // request not made by the kibana server and user index is the only index/alias involved
         if (!user.getName().equals(dashboardsServerUsername) && !requestedResolved.isLocalAll()) {
             final Set<String> indices = requestedResolved.getAllIndices();
-            final String tenantIndexName = tenantAliasName(dashboardsIndexName, requestedTenant);
+            final String tenantIndexName = config.tenantAliasName(requestedTenant);
             if (indices.size() == 1
                 && indices.iterator().next().startsWith(tenantIndexName)
                 && (isPrivateTenant || tenantPrivileges.hasTenantPrivilege(context, requestedTenant, actionType))) {
@@ -218,7 +206,7 @@ public class PrivilegesInterceptor {
             // regular tenant
             // to avoid security issue
 
-            final String tenantIndexName = tenantAliasName(dashboardsIndexName, requestedTenant);
+            final String tenantIndexName = config.tenantAliasName(requestedTenant);
 
             // The new DLS/FLS implementation defaults to a "deny all" pattern in case no roles are configured
             // for an index. As the PrivilegeInterceptor grants access to indices bypassing index privileges,
@@ -271,14 +259,6 @@ public class PrivilegesInterceptor {
         }
 
         documentAllowList.applyTo(threadPool.getThreadContext());
-    }
-
-    static TenantPrivileges.ActionType getActionTypeForAction(String action) {
-        if (READ_ONLY_ALLOWED_ACTIONS.contains(action)) {
-            return TenantPrivileges.ActionType.READ;
-        } else {
-            return TenantPrivileges.ActionType.WRITE;
-        }
     }
 
     private String getConcreteIndexName(String name, Map<String, IndexAbstraction> indicesLookup) {
@@ -432,15 +412,6 @@ public class PrivilegesInterceptor {
             log.warn("Dont know what to do (2) with {}", request.getClass());
         }
         return createIndexRequestBuilder;
-    }
-
-    private String tenantAliasName(final String originalDashboardsIndex, final String tenant) {
-
-        if (tenant == null) {
-            throw new OpenSearchException("tenant must not be null here");
-        }
-
-        return originalDashboardsIndex + "_" + tenant.hashCode() + "_" + tenant.toLowerCase().replaceAll("[^a-z0-9]+", EMPTY_STRING);
     }
 
     private static boolean resolveToDashboardsIndexOrAlias(final Resolved requestedResolved, final String dashboardsIndexName) {

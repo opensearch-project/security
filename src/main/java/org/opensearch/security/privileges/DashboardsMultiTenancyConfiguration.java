@@ -61,6 +61,14 @@ public class DashboardsMultiTenancyConfiguration {
         return index;
     }
 
+    /**
+     * Builds the alias for a resolved non-global tenant name. Keep the naming scheme compatible
+     * with existing aliases, including the hash of the original, case-sensitive name.
+     */
+    public String tenantAliasName(String tenant) {
+        return index + "_" + tenant.hashCode() + "_" + tenant.toLowerCase().replaceAll("[^a-z0-9]+", "");
+    }
+
     public String dashboardsServerUsername() {
         return serverUsername;
     }
