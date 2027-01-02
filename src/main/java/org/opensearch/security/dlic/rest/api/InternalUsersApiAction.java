@@ -37,7 +37,6 @@ import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.support.SecurityJsonNode;
-import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.user.UserService;
 import org.opensearch.security.user.UserServiceException;
 import org.opensearch.threadpool.ThreadPool;
@@ -183,7 +182,7 @@ public class InternalUsersApiAction extends AbstractApiAction {
             content.put("name", username);
             final var existingUser = existingUser(securityConfiguration);
             // FIXME add better solution for account and internal users
-            final var updateConfiguration = userService.createOrUpdateAccount(content);
+            final var updateConfiguration = userService.createOrUpdateAccount(content, securityConfiguration.configuration());
             // the hash is final at this point, so a password change can be detected
             stampTimestamps(content, existingUser, now());
             // remove extra user in case we deal with the new one. not nice better to redesign account users.
@@ -194,9 +193,9 @@ public class InternalUsersApiAction extends AbstractApiAction {
         }
     }
 
-    /** The current time in the format set by {@link SecuritySettings#RESTAPI_INTERNAL_USER_TIMESTAMP_FORMAT}. */
-    private String now() {
-        return clusterService.getClusterSettings().get(SecuritySettings.RESTAPI_INTERNAL_USER_TIMESTAMP_FORMAT).format(Instant.now());
+    /** The current time as whole seconds since the epoch, the format of the system attributes. */
+    static String now() {
+        return Long.toString(Instant.now().getEpochSecond());
     }
 
     private static InternalUserV7 existingUser(final SecurityConfiguration securityConfiguration) {

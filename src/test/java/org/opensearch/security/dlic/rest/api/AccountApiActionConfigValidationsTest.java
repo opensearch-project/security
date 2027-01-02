@@ -39,7 +39,6 @@ public class AccountApiActionConfigValidationsTest extends AbstractApiActionVali
 
     @Test
     public void updatePassword() {
-        withDefaultClusterSettings();
         final var accountApiAction = new AccountApiAction(clusterService, threadPool, securityApiDependencies, passwordHasher);
 
         final var requestContent = requestContent();
@@ -70,7 +69,6 @@ public class AccountApiActionConfigValidationsTest extends AbstractApiActionVali
 
     @Test
     public void updatePasswordForUserWithoutAttributes() {
-        withDefaultClusterSettings();
         final var accountApiAction = new AccountApiAction(clusterService, threadPool, securityApiDependencies, passwordHasher);
         final var requestContent = requestContent();
         requestContent.put("password", "cccccc");

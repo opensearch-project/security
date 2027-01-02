@@ -31,12 +31,26 @@ import java.io.Serializable;
 import com.google.common.base.Strings;
 
 import org.opensearch.common.util.concurrent.ThreadContext;
+import org.opensearch.security.auditlog.AuditLog.Origin;
 import org.opensearch.security.user.User;
 
 public class HeaderHelper {
 
+    /**
+     * Checks the immediate transport peer. A node in this cluster can forward a request
+     * that originally arrived over REST and still carries {@link Origin#REST}.
+     */
     public static boolean isLocalClusterNodeRequest(final ThreadContext context) {
         return context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_INTERCLUSTER_REQUEST) == Boolean.TRUE;
+    }
+
+    /**
+     * Requires {@link Origin#LOCAL} and either direct execution or a transport hop
+     * from a node in this cluster. Direct execution includes an absent channel marker.
+     */
+    public static boolean isLocallyInitiatedRequest(final ThreadContext context) {
+        return Origin.LOCAL.toString().equals(context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN))
+            && (isLocalClusterNodeRequest(context) || isDirectRequest(context));
     }
 
     public static boolean isDirectRequest(final ThreadContext context) {
@@ -59,6 +73,11 @@ public class HeaderHelper {
         }
 
         return false;
+    }
+
+    /** Only honor the exact value "true" on requests allowed to supply internal security headers. */
+    public static boolean isPrivilegedConfigRequest(final ThreadContext context) {
+        return "true".equals(getSafeFromHeader(context, ConfigConstants.OPENDISTRO_SECURITY_CONF_REQUEST_HEADER));
     }
 
     public static String getSafeFromHeader(final ThreadContext context, final String headerName) {

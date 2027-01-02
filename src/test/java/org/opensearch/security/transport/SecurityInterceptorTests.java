@@ -26,6 +26,7 @@ import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsAction;
 import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsResponse;
 import org.opensearch.action.search.PitService;
 import org.opensearch.action.search.SearchAction;
+import org.opensearch.action.search.SearchTransportService;
 import org.opensearch.cluster.ClusterName;
 import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
@@ -57,6 +58,7 @@ import org.opensearch.transport.TransportRequest;
 import org.opensearch.transport.TransportRequestOptions;
 import org.opensearch.transport.TransportResponseHandler;
 import org.opensearch.transport.TransportService;
+import org.opensearch.wlm.WorkloadGroupTask;
 
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -341,6 +343,37 @@ public class SecurityInterceptorTests {
         );
 
         assertFalse(interceptor.isCrossClusterSearchEnabled());
+    }
+
+    @Test
+    public void testShardSearchPreservesAssignedWorkloadGroupId() {
+        var context = threadPool.getThreadContext();
+        context.putHeader(ConfigConstants.OPENSEARCH_SECURITY_REQUEST_HEADERS, "Accept");
+        context.putHeader(WorkloadGroupTask.WORKLOAD_GROUP_ID_HEADER, "assigned-group");
+        context.putHeader("unlisted-header", "value");
+
+        AsyncSender shardSender = new AsyncSender() {
+            @Override
+            public <T extends TransportResponse> void sendRequest(
+                Connection connection,
+                String action,
+                TransportRequest request,
+                TransportRequestOptions options,
+                TransportResponseHandler<T> handler
+            ) {
+                assertThat(context.getHeader(WorkloadGroupTask.WORKLOAD_GROUP_ID_HEADER), is("assigned-group"));
+                assertNull(context.getHeader("unlisted-header"));
+            }
+        };
+        securityInterceptor.sendRequestDecorate(
+            shardSender,
+            connection2,
+            SearchTransportService.QUERY_ACTION_NAME,
+            request,
+            options,
+            handler,
+            localNode
+        );
     }
 
     @Test

@@ -13,12 +13,22 @@ package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.Before;
 import org.junit.Test;
 
+import org.opensearch.action.index.IndexRequest;
+import org.opensearch.action.index.IndexResponse;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.xcontent.XContentFactory;
+import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.common.bytes.BytesArray;
+import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.index.engine.VersionConflictEngineException;
+import org.opensearch.rest.RestChannel;
+import org.opensearch.rest.RestRequest;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.configuration.ConfigurationMap;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
@@ -28,7 +38,11 @@ import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.securityconf.impl.v7.RoleV7;
 import org.opensearch.security.user.UserService;
+import org.opensearch.security.util.FakeRestRequest;
+import org.opensearch.transport.client.Client;
 
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 
@@ -44,8 +58,8 @@ import static org.mockito.Mockito.when;
 
 public class InternalUsersApiActionValidationTest extends AbstractApiActionValidationTest {
 
-    @Mock
-    UserService userService;
+    @Captor
+    ArgumentCaptor<ActionListener<IndexResponse>> indexListener;
 
     @Mock
     SecurityDynamicConfiguration<?> configuration;
@@ -95,7 +109,6 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
 
     @Test
     public void keepsSystemAttributesAndDiscardsClientSuppliedOnes() throws Exception {
-        withDefaultClusterSettings();
         existingUserWithSystemAttributes();
         final var content = objectMapper.createObjectNode().put("description", "changed");
         content.putObject("attributes")
@@ -114,8 +127,21 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
     }
 
     @Test
+    public void supplyingTheExistingHashIsNotAPasswordChange() {
+        final var existing = new InternalUserV7();
+        existing.setHash(passwordHasher.hash("aaaaaa".toCharArray()));
+        existing.putAttribute(InternalUserV7.CREATED_AT_ATTRIBUTE, "2026-01-01T00:00:00Z");
+        existing.putAttribute(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, "2026-02-01T00:00:00Z");
+        // a PUT that sends back the hash the user already has
+        final var content = objectMapper.createObjectNode().put("hash", existing.getHash());
+
+        InternalUsersApiAction.stampTimestamps(content, existing, "1797390028");
+
+        assertThat(content.get("attributes").get(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE).asText(), is("2026-02-01T00:00:00Z"));
+    }
+
+    @Test
     public void passwordChangeOnlyMovesPasswordChangedAt() throws Exception {
-        withDefaultClusterSettings();
         existingUserWithSystemAttributes();
         final var content = objectMapper.createObjectNode().put("password", "bbbbbb");
         final var securityConfiguration = SecurityConfiguration.of(content, "some_user", configuration);
@@ -188,8 +214,7 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
     }
 
     @Test
-    public void stampsEpochSecondsByDefault() throws Exception {
-        withDefaultClusterSettings();
+    public void stampsEpochSeconds() throws Exception {
         final var content = objectMapper.createObjectNode().put("password", "aaaaaa");
         final var securityConfiguration = SecurityConfiguration.of(content, "some_user", configuration);
         createInternalUsersApiAction().createEndpointValidator().onConfigChange(securityConfiguration);
@@ -200,7 +225,6 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
 
     @Test
     public void newUserGetsBothSystemAttributes() throws Exception {
-        withDefaultClusterSettings();
         final var content = objectMapper.createObjectNode().put("password", "aaaaaa");
         content.putObject("attributes").put(InternalUserV7.CREATED_AT_ATTRIBUTE, "1999-01-01T00:00:00Z");
         final var securityConfiguration = SecurityConfiguration.of(content, "some_user", configuration);
@@ -216,8 +240,56 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
     }
 
     @Test
+    public void putUsesTheVersionValidatedEvenIfAnotherWriteCommits() throws Exception {
+        // Model a concurrent update without relying on scheduling. Any subsequent read sees the newer document.
+        var validated = SecurityDynamicConfiguration.fromJson("""
+            {"_meta":{"type":"internalusers","config_version":2},"alice":{"hash":"original"}}
+            """, CType.INTERNALUSERS, 2, 10, 3);
+        var concurrent = SecurityDynamicConfiguration.fromJson("""
+            {"_meta":{"type":"internalusers","config_version":2},"alice":{"hash":"changed"}}
+            """, CType.INTERNALUSERS, 2, 11, 4);
+        when(
+            configurationRepository.getConfigurationsFromIndex(
+                Mockito.argThat(types -> types != null && types.contains(CType.INTERNALUSERS)),
+                Mockito.eq(false)
+            )
+        ).thenReturn(ConfigurationMap.of(validated), ConfigurationMap.of(concurrent));
+
+        var request = FakeRestRequest.builder()
+            .withMethod(RestRequest.Method.PUT)
+            .withParams(Map.of("name", "alice"))
+            .withContent(new BytesArray("{\"description\":\"updated\"}"))
+            .build();
+        var client = Mockito.mock(Client.class);
+        var channel = Mockito.mock(RestChannel.class);
+        when(channel.newBuilder()).thenAnswer(ignored -> XContentFactory.jsonBuilder());
+        createInternalUsersApiAction().requestHandlersBuilder.build().get(RestRequest.Method.PUT).handle(channel, request, client);
+
+        var write = ArgumentCaptor.forClass(IndexRequest.class);
+        Mockito.verify(client).index(write.capture(), indexListener.capture());
+        var index = write.getValue();
+        assertThat(index.ifSeqNo(), is(validated.getSeqNo()));
+        assertThat(index.ifPrimaryTerm(), is(validated.getPrimaryTerm()));
+        Mockito.verify(configurationRepository)
+            .getConfigurationsFromIndex(Mockito.argThat(types -> types.contains(CType.INTERNALUSERS)), Mockito.eq(false));
+
+        // Deliver the conflict from the simulated index through the actual PUT response listener.
+        indexListener.getValue()
+            .onFailure(
+                new VersionConflictEngineException(
+                    new ShardId(index.index(), "_na_", 0),
+                    index.id(),
+                    index.ifSeqNo(),
+                    index.ifPrimaryTerm(),
+                    concurrent.getSeqNo(),
+                    concurrent.getPrimaryTerm()
+                )
+            );
+        Mockito.verify(channel).sendResponse(Mockito.argThat(response -> response.status() == RestStatus.CONFLICT));
+    }
+
+    @Test
     public void replacePasswordWithHash() throws Exception {
-        withDefaultClusterSettings();
         final var internalUsersApiActionEndpointValidator = createInternalUsersApiAction().createEndpointValidator();
         final var securityConfiguration = SecurityConfiguration.of(
             objectMapper.createObjectNode().put("password", "aaaaaa"),
@@ -299,7 +371,7 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
         return new InternalUsersApiAction(
             clusterService,
             threadPool,
-            userService,
+            new UserService(clusterService, configurationRepository, passwordHasher, Settings.EMPTY, Mockito.mock(Client.class)),
             securityApiDependencies,
             PasswordHasherFactory.createPasswordHasher(
                 Settings.builder().put(PasswordHasherFactory.ALGORITHM.getKey(), PasswordHasherFactory.BCRYPT).build()
