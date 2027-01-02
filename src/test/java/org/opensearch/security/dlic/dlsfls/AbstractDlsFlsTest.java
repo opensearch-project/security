@@ -61,6 +61,10 @@ public abstract class AbstractDlsFlsTest extends SingleClusterTest {
         return "dlsfls";
     }
 
+    protected final PrivilegeEvaluationMode getEvaluatorUnderTest() {
+        return evaluatorUnderTest;
+    }
+
     protected final void setup() throws Exception {
         setup(Settings.EMPTY);
     }
@@ -127,18 +131,21 @@ public abstract class AbstractDlsFlsTest extends SingleClusterTest {
     }
 
     protected MultiGetResponse executeMGet(String user, String password, Map<String, String> indicesAndIds) throws Exception {
+        HttpResponse response = executeMGetRequest(user, password, indicesAndIds);
+        assertThat(response.getStatusCode(), is(200));
+        XContentParser xcp = XContentType.JSON.xContent()
+            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, response.getBody());
+        return MultiGetResponse.fromXContent(xcp);
+    }
 
+    protected HttpResponse executeMGetRequest(String user, String password, Map<String, String> indicesAndIds) throws Exception {
         Set<String> indexAndIdJson = new HashSet<>();
         for (Map.Entry<String, String> indexAndId : indicesAndIds.entrySet()) {
             indexAndIdJson.add("{ \"_index\": \"" + indexAndId.getKey() + "\", \"_id\": \"" + indexAndId.getValue() + "\" }");
         }
         String body = "{ \"docs\": [" + String.join(",", indexAndIdJson) + "] }";
 
-        HttpResponse response = rh.executePostRequest("/_mget?pretty", body, encodeBasicHeader(user, password));
-        assertThat(response.getStatusCode(), is(200));
-        XContentParser xcp = XContentType.JSON.xContent()
-            .createParser(NamedXContentRegistry.EMPTY, LoggingDeprecationHandler.INSTANCE, response.getBody());
-        return MultiGetResponse.fromXContent(xcp);
+        return rh.executePostRequest("/_mget?pretty", body, encodeBasicHeader(user, password));
     }
 
     abstract void populateData(Client tc);

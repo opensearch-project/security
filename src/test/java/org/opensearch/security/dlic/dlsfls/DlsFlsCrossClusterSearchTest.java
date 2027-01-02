@@ -11,6 +11,9 @@
 
 package org.opensearch.security.dlic.dlsfls;
 
+import java.util.Collection;
+
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.apache.http.HttpStatus;
 import org.junit.After;
 import org.junit.Assert;
@@ -20,6 +23,7 @@ import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.WriteRequest.RefreshPolicy;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.test.AbstractSecurityUnitTest;
 import org.opensearch.security.test.DynamicSecurityConfig;
 import org.opensearch.security.test.helper.cluster.ClusterConfiguration;
@@ -33,6 +37,17 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 
 public class DlsFlsCrossClusterSearchTest extends AbstractSecurityUnitTest {
+
+    @ParametersFactory
+    public static Collection<Object[]> params() {
+        return AbstractDlsFlsTest.evaluatorsUnderTest();
+    }
+
+    private final PrivilegeEvaluationMode evaluatorUnderTest;
+
+    public DlsFlsCrossClusterSearchTest(PrivilegeEvaluationMode evaluatorUnderTest) {
+        this.evaluatorUnderTest = evaluatorUnderTest;
+    }
 
     private final ClusterHelper cl1 = new ClusterHelper(
         "crl1_n" + num.incrementAndGet() + "_f" + System.getProperty("forkno") + "_t" + System.nanoTime()
@@ -60,13 +75,21 @@ public class DlsFlsCrossClusterSearchTest extends AbstractSecurityUnitTest {
             minimumSecuritySettings(Settings.builder().putList("node.roles", "remote_cluster_client").build()),
             ClusterConfiguration.DEFAULT
         );
-        initialize(cl2, cl2Info, new DynamicSecurityConfig().setSecurityRoles(remoteRoles));
+        initialize(
+            cl2,
+            cl2Info,
+            new DynamicSecurityConfig().setSecurityRoles(remoteRoles).setPrivilegesEvaluationType(evaluatorUnderTest.name())
+        );
         // cl2 complete
 
         // cl1 is coordinating
         cl1Info = cl1.startCluster(minimumSecuritySettings(crossClusterNodeSettings(cl2Info)), ClusterConfiguration.DEFAULT);
         // l1 start
-        initialize(cl1, cl1Info, new DynamicSecurityConfig().setSecurityRoles("roles_983.yml"));
+        initialize(
+            cl1,
+            cl1Info,
+            new DynamicSecurityConfig().setSecurityRoles("roles_983.yml").setPrivilegesEvaluationType(evaluatorUnderTest.name())
+        );
         // cl1 initialized
     }
 

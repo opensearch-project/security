@@ -11,6 +11,9 @@
 
 package org.opensearch.security.dlic.dlsfls;
 
+import java.util.Collection;
+
+import com.carrotsearch.randomizedtesting.annotations.ParametersFactory;
 import org.apache.http.HttpStatus;
 import org.junit.Assert;
 import org.junit.Test;
@@ -20,6 +23,7 @@ import org.opensearch.action.admin.indices.alias.IndicesAliasesRequest.AliasActi
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.support.WriteRequest.RefreshPolicy;
 import org.opensearch.common.xcontent.XContentType;
+import org.opensearch.security.privileges.PrivilegesEvaluator.PrivilegeEvaluationMode;
 import org.opensearch.security.test.helper.rest.RestHelper.HttpResponse;
 import org.opensearch.transport.client.Client;
 
@@ -27,6 +31,15 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 
 public class FlsDlsTestAB extends AbstractDlsFlsTest {
+
+    @ParametersFactory
+    public static Collection<Object[]> params() {
+        return evaluatorsUnderTest();
+    }
+
+    public FlsDlsTestAB(PrivilegeEvaluationMode evaluatorUnderTest) {
+        super(evaluatorUnderTest);
+    }
 
     protected void populateData(Client tc) {
 
@@ -94,21 +107,29 @@ public class FlsDlsTestAB extends AbstractDlsFlsTest {
         Assert.assertTrue(res.getBody().contains("f3_b"));
         Assert.assertFalse(res.getBody().contains("f1_b"));
 
-        assertThat(
-            HttpStatus.SC_OK,
-            is((res = rh.executeGetRequest("/abalias/_search?pretty", encodeBasicHeader("user_aaa", "password"))).getStatusCode())
-        );
-        Assert.assertTrue(res.getBody().contains("\"value\" : 4,\n      \"relation"));
-        Assert.assertTrue(res.getBody().contains("\"failed\" : 0"));
-        Assert.assertFalse(res.getBody().contains("\"x\""));
-        Assert.assertTrue(res.getBody().contains("f1_a"));
-        Assert.assertTrue(res.getBody().contains("f2_a"));
-        Assert.assertFalse(res.getBody().contains("f3_a"));
-        Assert.assertFalse(res.getBody().contains("f4_a"));
-        Assert.assertTrue(res.getBody().contains("f2_b"));
-        Assert.assertTrue(res.getBody().contains("f2_b1"));
-        Assert.assertTrue(res.getBody().contains("f3_b"));
-        Assert.assertFalse(res.getBody().contains("f1_b"));
+        if (getEvaluatorUnderTest() == PrivilegeEvaluationMode.V4) {
+            // V4 does not extend the index privileges of aaa and bbb to their alias
+            assertThat(
+                HttpStatus.SC_FORBIDDEN,
+                is(rh.executeGetRequest("/abalias/_search?pretty", encodeBasicHeader("user_aaa", "password")).getStatusCode())
+            );
+        } else {
+            assertThat(
+                HttpStatus.SC_OK,
+                is((res = rh.executeGetRequest("/abalias/_search?pretty", encodeBasicHeader("user_aaa", "password"))).getStatusCode())
+            );
+            Assert.assertTrue(res.getBody().contains("\"value\" : 4,\n      \"relation"));
+            Assert.assertTrue(res.getBody().contains("\"failed\" : 0"));
+            Assert.assertFalse(res.getBody().contains("\"x\""));
+            Assert.assertTrue(res.getBody().contains("f1_a"));
+            Assert.assertTrue(res.getBody().contains("f2_a"));
+            Assert.assertFalse(res.getBody().contains("f3_a"));
+            Assert.assertFalse(res.getBody().contains("f4_a"));
+            Assert.assertTrue(res.getBody().contains("f2_b"));
+            Assert.assertTrue(res.getBody().contains("f2_b1"));
+            Assert.assertTrue(res.getBody().contains("f3_b"));
+            Assert.assertFalse(res.getBody().contains("f1_b"));
+        }
 
         assertThat(
             HttpStatus.SC_OK,
@@ -126,20 +147,28 @@ public class FlsDlsTestAB extends AbstractDlsFlsTest {
         Assert.assertFalse(res.getBody().contains("f3_b"));
         Assert.assertTrue(res.getBody().contains("f1_b"));
 
-        assertThat(
-            HttpStatus.SC_OK,
-            is((res = rh.executeGetRequest("/abalias/_search?pretty", encodeBasicHeader("user_bbb", "password"))).getStatusCode())
-        );
-        Assert.assertTrue(res.getBody().contains("\"value\" : 4,\n      \"relation"));
-        Assert.assertTrue(res.getBody().contains("\"failed\" : 0"));
-        Assert.assertFalse(res.getBody().contains("\"x\""));
-        Assert.assertFalse(res.getBody().contains("f1_a"));
-        Assert.assertTrue(res.getBody().contains("f2_a"));
-        Assert.assertTrue(res.getBody().contains("f3_a"));
-        Assert.assertTrue(res.getBody().contains("f4_a"));
-        Assert.assertTrue(res.getBody().contains("f2_b"));
-        Assert.assertTrue(res.getBody().contains("f2_b1"));
-        Assert.assertFalse(res.getBody().contains("f3_b"));
-        Assert.assertTrue(res.getBody().contains("f1_b"));
+        if (getEvaluatorUnderTest() == PrivilegeEvaluationMode.V4) {
+            // V4 does not extend the index privileges of aaa and bbb to their alias
+            assertThat(
+                HttpStatus.SC_FORBIDDEN,
+                is(rh.executeGetRequest("/abalias/_search?pretty", encodeBasicHeader("user_bbb", "password")).getStatusCode())
+            );
+        } else {
+            assertThat(
+                HttpStatus.SC_OK,
+                is((res = rh.executeGetRequest("/abalias/_search?pretty", encodeBasicHeader("user_bbb", "password"))).getStatusCode())
+            );
+            Assert.assertTrue(res.getBody().contains("\"value\" : 4,\n      \"relation"));
+            Assert.assertTrue(res.getBody().contains("\"failed\" : 0"));
+            Assert.assertFalse(res.getBody().contains("\"x\""));
+            Assert.assertFalse(res.getBody().contains("f1_a"));
+            Assert.assertTrue(res.getBody().contains("f2_a"));
+            Assert.assertTrue(res.getBody().contains("f3_a"));
+            Assert.assertTrue(res.getBody().contains("f4_a"));
+            Assert.assertTrue(res.getBody().contains("f2_b"));
+            Assert.assertTrue(res.getBody().contains("f2_b1"));
+            Assert.assertFalse(res.getBody().contains("f3_b"));
+            Assert.assertTrue(res.getBody().contains("f1_b"));
+        }
     }
 }
