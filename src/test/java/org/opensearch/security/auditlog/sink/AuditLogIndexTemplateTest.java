@@ -29,7 +29,9 @@ import org.opensearch.action.admin.indices.template.put.PutComposableIndexTempla
 import org.opensearch.action.support.clustermanager.AcknowledgedResponse;
 import org.opensearch.cluster.metadata.ComposableIndexTemplate;
 import org.opensearch.cluster.metadata.Metadata;
+import org.opensearch.cluster.metadata.Template;
 import org.opensearch.common.action.ActionFuture;
+import org.opensearch.common.settings.Settings;
 import org.opensearch.security.auditlog.impl.AuditMessage;
 import org.opensearch.transport.client.Client;
 
@@ -215,6 +217,50 @@ public class AuditLogIndexTemplateTest {
         assertThat(template.ensureExists(metadata), is(true));
 
         assertThat(capturePutTemplateRequest().indexTemplate().indexPatterns(), contains("security-auditlog-*"));
+    }
+
+    @Test
+    public void replacesExistingTemplateWithOtherSettings() {
+        Settings settings = Settings.builder().put("index.number_of_shards", 2).build();
+        template = new AuditLogIndexTemplate(
+            NAME,
+            List.of("security-auditlog-*"),
+            settings,
+            null,
+            AuditLogIndexTemplate.loadMappings(),
+            client
+        );
+        ComposableIndexTemplate existing = mock(ComposableIndexTemplate.class);
+        when(existing.version()).thenReturn(AuditLogIndexTemplate.loadMappings().version());
+        when(existing.indexPatterns()).thenReturn(List.of("security-auditlog-*"));
+        when(existing.template()).thenReturn(new Template(Settings.builder().put("index.number_of_shards", 1).build(), null, null));
+        when(metadata.templatesV2()).thenReturn(Map.of(NAME, existing));
+
+        assertThat(template.ensureExists(metadata), is(true));
+
+        assertThat(capturePutTemplateRequest().indexTemplate().template().settings(), is(settings));
+    }
+
+    @Test
+    public void keepsExistingTemplateWithSameSettings() {
+        Settings settings = Settings.builder().put("index.number_of_shards", 2).build();
+        template = new AuditLogIndexTemplate(
+            NAME,
+            List.of("security-auditlog-*"),
+            settings,
+            null,
+            AuditLogIndexTemplate.loadMappings(),
+            client
+        );
+        ComposableIndexTemplate existing = mock(ComposableIndexTemplate.class);
+        when(existing.version()).thenReturn(AuditLogIndexTemplate.loadMappings().version());
+        when(existing.indexPatterns()).thenReturn(List.of("security-auditlog-*"));
+        when(existing.template()).thenReturn(new Template(settings, null, null));
+        when(metadata.templatesV2()).thenReturn(Map.of(NAME, existing));
+
+        assertThat(template.ensureExists(metadata), is(true));
+
+        verify(client, never()).execute(eq(PutComposableIndexTemplateAction.INSTANCE), any());
     }
 
     @Test

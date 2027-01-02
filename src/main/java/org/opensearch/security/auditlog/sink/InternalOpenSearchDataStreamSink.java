@@ -83,31 +83,54 @@ public final class InternalOpenSearchDataStreamSink extends AbstractInternalOpen
                 1
             );
 
-            ComposableIndexTemplate template = new ComposableIndexTemplate(
-                List.of(dataStreamName),
-                new Template(
-                    Settings.builder().put("number_of_shards", numberOfShards).put("number_of_replicas", numberOfReplicas).build(),
-                    null,
-                    null
-                ),
-                null,
-                null,
-                null,
-                null,
-                new ComposableIndexTemplate.DataStreamTemplate(new DataStream.TimestampField("@timestamp"))
+            final Settings templateSettings = Settings.builder()
+                .put("index.number_of_shards", numberOfShards)
+                .put("index.number_of_replicas", numberOfReplicas)
+                .build();
+            final ComposableIndexTemplate.DataStreamTemplate dataStreamTemplate = new ComposableIndexTemplate.DataStreamTemplate(
+                new DataStream.TimestampField("@timestamp")
             );
 
-            try {
-                PutComposableIndexTemplateAction.Request request = new PutComposableIndexTemplateAction.Request(templateName);
-                request.indexTemplate(template);
-                AcknowledgedResponse response = clientProvider.execute(PutComposableIndexTemplateAction.INSTANCE, request).get();
-                if (!response.isAcknowledged()) {
-                    log.error("Failed to create index template {}", templateName);
+            if (sinkSettings.getAsBoolean(ConfigConstants.SECURITY_AUDIT_OPENSEARCH_INDEX_TEMPLATE_ENABLED, false)) {
+                // Template with the mappings of the audit log fields, created like the one of the index sink
+                final AuditLogIndexTemplate.Mappings mappings = AuditLogIndexTemplate.loadMappings();
+                if (mappings == null) {
                     return false;
                 }
-            } catch (final Exception e) {
-                log.error("Cannot create index template {} due to", templateName, e);
-                return false;
+                final AuditLogIndexTemplate indexTemplate = new AuditLogIndexTemplate(
+                    templateName,
+                    List.of(dataStreamName),
+                    templateSettings,
+                    dataStreamTemplate,
+                    mappings,
+                    clientProvider
+                );
+                if (!indexTemplate.ensureExists(clusterService.state().metadata())) {
+                    return false;
+                }
+            } else {
+                final ComposableIndexTemplate template = new ComposableIndexTemplate(
+                    List.of(dataStreamName),
+                    new Template(templateSettings, null, null),
+                    null,
+                    null,
+                    null,
+                    null,
+                    dataStreamTemplate
+                );
+
+                try {
+                    PutComposableIndexTemplateAction.Request request = new PutComposableIndexTemplateAction.Request(templateName);
+                    request.indexTemplate(template);
+                    AcknowledgedResponse response = clientProvider.execute(PutComposableIndexTemplateAction.INSTANCE, request).get();
+                    if (!response.isAcknowledged()) {
+                        log.error("Failed to create index template {}", templateName);
+                        return false;
+                    }
+                } catch (final Exception e) {
+                    log.error("Cannot create index template {} due to", templateName, e);
+                    return false;
+                }
             }
         }
 

@@ -16,6 +16,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -172,10 +173,16 @@ final class AuditLogIndexTemplate {
         return indexPatterns;
     }
 
+    private boolean sameSettings(final ComposableIndexTemplate existing) {
+        final Settings existingSettings = existing.template() == null ? null : existing.template().settings();
+        return Objects.requireNonNullElse(existingSettings, Settings.EMPTY).equals(Objects.requireNonNullElse(settings, Settings.EMPTY));
+    }
+
     /**
      * Creates or updates the index template, unless a template with the same name and a newer version already exists,
-     * or one with the same version and the same index patterns. The index patterns are compared, as they change with the
-     * index setting of the sink, while the name of the index template does not.
+     * or one with the same version, the same index patterns and the same index settings. The index patterns and settings
+     * are compared, as they change with the configuration of the sink, while the name of the index template does not.
+     * The index settings must use the {@code index.} prefix, as the stored index template does.
      *
      * @return {@code true} if the index template exists, {@code false} if it could not be created
      */
@@ -187,8 +194,8 @@ final class AuditLogIndexTemplate {
                 return true;
             }
 
-            // No update needed if the schema and the index patterns match.
-            if (existing.version() == mappings.version() && existing.indexPatterns().equals(indexPatterns)) {
+            // No update needed if the schema, the index patterns and the index settings match.
+            if (existing.version() == mappings.version() && existing.indexPatterns().equals(indexPatterns) && sameSettings(existing)) {
                 return true;
             }
         }

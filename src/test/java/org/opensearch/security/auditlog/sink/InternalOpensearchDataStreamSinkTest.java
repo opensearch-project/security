@@ -197,4 +197,33 @@ public class InternalOpensearchDataStreamSinkTest extends AbstractAuditlogUnitTe
             is(numberOfReplicas)
         );
     }
+
+    @Test
+    public void testIndexTemplateMappings() throws Exception {
+
+        Settings settings = Settings.builder()
+            .put("plugins.security.audit.type", "internal_opensearch_data_stream")
+            .put(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_LOG_REQUEST_BODY, false)
+            .put(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_RESOLVE_INDICES, false)
+            .put(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_CONFIG_DISABLED_TRANSPORT_CATEGORIES, "NONE")
+            .put(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_CONFIG_DISABLED_REST_CATEGORIES, "NONE")
+            .put("plugins.security.audit.threadpool.size", 10) // must be greater 0
+            .put("plugins.security.audit.config.index_template.enabled", true)
+            .put("plugins.security.audit.config.data_stream.template.number_of_shards", "2")
+            .build();
+        setup(settings);
+        setupStarfleetIndex();
+
+        HttpResponse res = restHelper().executeGetRequest(
+            "_index_template/opensearch-security-auditlog",
+            encodeBasicHeader("admin", "admin")
+        );
+        assertThat(res.getStatusCode(), is(HttpStatus.SC_OK));
+        assertThat(res.getTextFromJsonBody("/index_templates/0/index_template/data_stream/timestamp_field/name"), is("@timestamp"));
+        assertThat(res.getTextFromJsonBody("/index_templates/0/index_template/template/settings/index/number_of_shards"), is("2"));
+        assertThat(
+            res.getTextFromJsonBody("/index_templates/0/index_template/template/mappings/properties/audit_category/type"),
+            is("keyword")
+        );
+    }
 }
