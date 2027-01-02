@@ -304,6 +304,7 @@ public class DynamicConfigFactory implements Initializable, ConfigurationChangeL
             dynamicConfigSecrets
         );
         ium = new InternalUsersModelV7(internalusers, roles, rolesmapping);
+        dcm.setUserCacheInvalidationUsers(cr.getUserCacheInvalidationUsers());
 
         // notify subscribers
         eventBus.post(dcm);

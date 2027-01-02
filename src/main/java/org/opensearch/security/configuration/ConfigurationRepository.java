@@ -31,8 +31,10 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -41,7 +43,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -126,6 +128,12 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
     private final SecurityIndexHandler securityIndexHandler;
 
     private final ReloadThread reloadThread;
+
+    /**
+     * Usernames to drop from the auth cache for the reload currently being published.
+     * {@code null} means the whole user cache must be invalidated.
+     */
+    private volatile String[] userCacheInvalidationUsers;
 
     // visible for testing
     protected ConfigurationRepository(
@@ -291,7 +299,7 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
             while (!dynamicConfigFactory.isInitialized()) {
                 try {
                     LOGGER.debug("Try to load config ...");
-                    doReload(CType.values());
+                    doReload(CType.values(), null);
                     break;
                 } catch (Exception e) {
                     LOGGER.debug("Unable to load configuration due to {}", String.valueOf(ExceptionUtils.getRootCause(e)));
@@ -543,7 +551,24 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
      *                 such a notification
      */
     public void reloadConfiguration(Collection<CType<?>> configTypes, ActionListener<ConfigReloadResponse> listener) {
-        this.reloadThread.requestReload(configTypes, listener);
+        this.reloadThread.requestReload(configTypes, null, listener);
+    }
+
+    /**
+     * Reloads configuration and, when {@code userCacheInvalidationUsers} is a non-empty set of
+     * internal user names, scopes the subsequent user-cache invalidation to those names.
+     * A {@code null} or empty array keeps the historical full-cache invalidation.
+     */
+    public void reloadConfiguration(
+        Collection<CType<?>> configTypes,
+        String[] userCacheInvalidationUsers,
+        ActionListener<ConfigReloadResponse> listener
+    ) {
+        this.reloadThread.requestReload(configTypes, userCacheInvalidationUsers, listener);
+    }
+
+    public String[] getUserCacheInvalidationUsers() {
+        return userCacheInvalidationUsers;
     }
 
     /**
@@ -551,9 +576,14 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
      * This method should be only called directly via the update or initialization threads in order to make sure that only one
      * reload is active at the same time.
      */
-    private void doReload(Set<CType<?>> configTypes) {
-        ConfigurationMap loaded = getConfigurationsFromIndex(configTypes, false, acceptInvalid);
-        notifyConfigurationListeners(loaded);
+    private void doReload(Set<CType<?>> configTypes, String[] userCacheInvalidationUsers) {
+        this.userCacheInvalidationUsers = userCacheInvalidationUsers;
+        try {
+            ConfigurationMap loaded = getConfigurationsFromIndex(configTypes, false, acceptInvalid);
+            notifyConfigurationListeners(loaded);
+        } finally {
+            this.userCacheInvalidationUsers = null;
+        }
     }
 
     // Publish the cache and the corresponding models together with respect to secure settings reloads.
@@ -717,7 +747,7 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
      */
     static class ReloadThread {
 
-        private final Consumer<Set<CType<?>>> performFunction;
+        private final BiConsumer<Set<CType<?>>, String[]> performFunction;
         private final Thread thread;
         private final Object requestLock = new Object();
         private boolean started = false;
@@ -729,6 +759,11 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
          * Several consecutive requests will just extend this collection - if necessary.
          */
         private ImmutableSet<CType<?>> reloadRequestedFor = ImmutableSet.of();
+
+        /**
+         * Users to evict after the queued reload. {@code null} means full cache invalidation.
+         */
+        private String[] reloadRequestedUserCacheInvalidationUsers;
 
         /**
          * Action listeners to be called when the reload was finished. We collect the action listeners here until
@@ -746,9 +781,36 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
          */
         private ImmutableSet<CType<?>> reloadInProgressFor = ImmutableSet.of();
 
-        ReloadThread(Settings settings, Consumer<Set<CType<?>>> performFunction) {
+        ReloadThread(Settings settings, BiConsumer<Set<CType<?>>, String[]> performFunction) {
             this.performFunction = performFunction;
             this.thread = OpenSearchExecutors.daemonThreadFactory(settings, "ConfigurationRepository#ReloadThread").newThread(this::run);
+        }
+
+        private static String[] selectiveUsersOrNull(Collection<CType<?>> configurationTypes, String[] userCacheInvalidationUsers) {
+            if (!isInternalUsersOnly(configurationTypes) || userCacheInvalidationUsers == null || userCacheInvalidationUsers.length == 0) {
+                return null;
+            }
+            return userCacheInvalidationUsers;
+        }
+
+        private static String[] mergeUserCacheInvalidationUsers(
+            Collection<CType<?>> queuedTypes,
+            String[] queuedUsers,
+            Collection<CType<?>> incomingTypes,
+            String[] incomingUsers
+        ) {
+            final String[] selectiveQueued = selectiveUsersOrNull(queuedTypes, queuedUsers);
+            final String[] selectiveIncoming = selectiveUsersOrNull(incomingTypes, incomingUsers);
+            if (selectiveQueued == null || selectiveIncoming == null || !isInternalUsersOnly(queuedTypes)) {
+                return null;
+            }
+            final Set<String> merged = new HashSet<>(Arrays.asList(selectiveQueued));
+            merged.addAll(Arrays.asList(selectiveIncoming));
+            return merged.toArray(new String[0]);
+        }
+
+        private static boolean isInternalUsersOnly(Collection<CType<?>> configurationTypes) {
+            return configurationTypes != null && configurationTypes.size() == 1 && configurationTypes.contains(CType.INTERNALUSERS);
         }
 
         /**
@@ -758,6 +820,14 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
          * If the thread has been stopped, the request is not queued and the action listener is notified with a failure.
          */
         void requestReload(Collection<CType<?>> configurationTypes, ActionListener<ConfigReloadResponse> actionListener) {
+            requestReload(configurationTypes, null, actionListener);
+        }
+
+        void requestReload(
+            Collection<CType<?>> configurationTypes,
+            String[] userCacheInvalidationUsers,
+            ActionListener<ConfigReloadResponse> actionListener
+        ) {
             synchronized (this.requestLock) {
                 if (this.stopped) {
                     LOGGER.debug("Ignoring configuration reload request for {}, because the reload thread was stopped", configurationTypes);
@@ -781,19 +851,20 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
                     LOGGER.debug("Configuration reload request received for {}; notifying update thread", configurationTypes);
                     this.reloadRequestedAt = Instant.now();
                     this.reloadRequestedFor = ImmutableSet.copyOf(configurationTypes);
+                    this.reloadRequestedUserCacheInvalidationUsers = selectiveUsersOrNull(configurationTypes, userCacheInvalidationUsers);
                     this.requestLock.notifyAll();
-                } else if (!this.reloadRequestedFor.containsAll(configurationTypes)) {
-                    LOGGER.debug(
-                        "Configuration reload request received for {}; adding new configuration types to already requested {}",
-                        configurationTypes,
-                        this.reloadRequestedFor
-                    );
-                    this.reloadRequestedFor = ImmutableSet.<CType<?>>builder()
-                        .addAll(this.reloadRequestedFor)
-                        .addAll(configurationTypes)
-                        .build();
                 } else {
-                    if (Duration.between(this.reloadRequestedAt, Instant.now()).toMillis() > 30000) {
+                    if (!this.reloadRequestedFor.containsAll(configurationTypes)) {
+                        LOGGER.debug(
+                            "Configuration reload request received for {}; adding new configuration types to already requested {}",
+                            configurationTypes,
+                            this.reloadRequestedFor
+                        );
+                        this.reloadRequestedFor = ImmutableSet.<CType<?>>builder()
+                            .addAll(this.reloadRequestedFor)
+                            .addAll(configurationTypes)
+                            .build();
+                    } else if (Duration.between(this.reloadRequestedAt, Instant.now()).toMillis() > 30000) {
                         // Reload request is queued for more than 30 seconds; let us log a warning about that
                         LOGGER.warn(
                             "Configuration reload request received; another update request is already queued since {}",
@@ -805,6 +876,12 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
                             this.reloadRequestedAt
                         );
                     }
+                    this.reloadRequestedUserCacheInvalidationUsers = mergeUserCacheInvalidationUsers(
+                        this.reloadRequestedFor,
+                        this.reloadRequestedUserCacheInvalidationUsers,
+                        configurationTypes,
+                        userCacheInvalidationUsers
+                    );
                 }
             }
         }
@@ -835,6 +912,7 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
                 pendingActionListeners = new ArrayList<>(this.reloadRequestedForActionListeners);
                 this.reloadRequestedForActionListeners.clear();
                 this.reloadRequestedFor = ImmutableSet.of();
+                this.reloadRequestedUserCacheInvalidationUsers = null;
                 this.requestLock.notifyAll();
             }
 
@@ -873,6 +951,7 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
         private void run() {
             while (!this.stopped) {
                 ImmutableSet<CType<?>> localReloadRequestedFor;
+                String[] localReloadRequestedUserCacheInvalidationUsers;
                 List<ActionListener<ConfigReloadResponse>> localReloadRequestedForActionListeners = null;
                 try {
 
@@ -889,6 +968,7 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
 
                         // We save here the requested configuration types in order to pass them to the updateFunction later
                         localReloadRequestedFor = this.reloadRequestedFor;
+                        localReloadRequestedUserCacheInvalidationUsers = this.reloadRequestedUserCacheInvalidationUsers;
                         localReloadRequestedForActionListeners = new ArrayList<>(this.reloadRequestedForActionListeners);
 
                         LOGGER.info(
@@ -901,11 +981,12 @@ public class ConfigurationRepository implements ClusterStateListener, IndexEvent
                         // following update process will be already recognized again and queued.
                         this.reloadRequestedAt = null;
                         this.reloadRequestedFor = ImmutableSet.of();
+                        this.reloadRequestedUserCacheInvalidationUsers = null;
                         this.reloadRequestedForActionListeners.clear();
                         this.reloadInProgressFor = localReloadRequestedFor;
                     }
 
-                    this.performFunction.accept(localReloadRequestedFor);
+                    this.performFunction.accept(localReloadRequestedFor, localReloadRequestedUserCacheInvalidationUsers);
                     for (ActionListener<ConfigReloadResponse> listener : localReloadRequestedForActionListeners) {
                         listener.onResponse(new ConfigReloadResponse(localReloadRequestedFor));
                     }
