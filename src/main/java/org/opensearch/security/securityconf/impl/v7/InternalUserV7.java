@@ -28,6 +28,7 @@
 package org.opensearch.security.securityconf.impl.v7;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -43,6 +44,24 @@ import org.opensearch.security.setting.DeprecatedSettings;
 import tools.jackson.databind.exc.UnrecognizedPropertyException;
 
 public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
+
+    /**
+     * Prefix of attributes that are managed by the security plugin. Clients cannot set them and they are not exposed as
+     * {@code attr.internal.*} to authentication and DLS/FLS.
+     *
+     * <p>They are written by the Security REST API only: PUT and PATCH of the internal users API, and the self-service
+     * account password change. A user that comes from {@code internal_users.yml}, either when the cluster is bootstrapped or
+     * with {@code securityadmin}, is written to the security index directly. Such a user gets no
+     * {@link #CREATED_AT_ATTRIBUTE}, and a password hash that is changed in the file and uploaded with {@code securityadmin}
+     * is not recorded: {@link #PASSWORD_CHANGED_AT_ATTRIBUTE} keeps its old value, or stays unset. A later password change
+     * through the REST API sets it. An upload replaces the stored users with what the file contains, so the values of a user
+     * that the file defines are replaced as well.
+     */
+    public static final String SYSTEM_ATTRIBUTE_PREFIX = "_system.";
+    /** When the user was created through the REST API. Not set for a user that comes from {@code internal_users.yml}. */
+    public static final String CREATED_AT_ATTRIBUTE = SYSTEM_ATTRIBUTE_PREFIX + "created_at";
+    /** When the password hash last changed through the REST API. A change made in {@code internal_users.yml} is not recorded. */
+    public static final String PASSWORD_CHANGED_AT_ATTRIBUTE = SYSTEM_ATTRIBUTE_PREFIX + "password_changed_at";
 
     private String hash;
     private boolean reserved;
@@ -124,7 +143,8 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
     }
 
     public void setAttributes(Map<String, String> attributes) {
-        this.attributes = attributes;
+        // an empty attributes key in internal_users.yml is parsed as null
+        this.attributes = attributes == null ? Collections.emptyMap() : attributes;
     }
 
     public boolean enabled() {
@@ -156,6 +176,22 @@ public class InternalUserV7 implements Hideable, Hashed, StaticDefinable {
     @JsonIgnore
     public void clearHash() {
         hash = "";
+    }
+
+    /**
+     * Value of a system managed attribute, see {@link #SYSTEM_ATTRIBUTE_PREFIX}, or null when not set.
+     */
+    public String systemAttribute(final String name) {
+        return attributes == null ? null : attributes.get(name);
+    }
+
+    /**
+     * Sets a single attribute without touching the others. The attributes map of a freshly built user may be immutable.
+     */
+    public void putAttribute(final String name, final String value) {
+        final Map<String, String> updated = attributes == null ? new HashMap<>() : new HashMap<>(attributes);
+        updated.put(name, value);
+        attributes = updated;
     }
 
     public String getDescription() {

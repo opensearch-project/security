@@ -45,6 +45,7 @@ import org.opensearch.security.auth.ImpersonationBackend;
 import org.opensearch.security.auth.InvalidCredentialsException;
 import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.securityconf.InternalUsersModel;
+import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.user.AuthCredentials;
 import org.opensearch.security.user.User;
 
@@ -72,17 +73,10 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
         if (exists) {
             // FIX https://github.com/opendistro-for-elasticsearch/security/pull/23
             // Credits to @turettn
-            ImmutableMap<String, String> customAttributes = internalUsersModel.getAttributes(user.getName());
-            ImmutableMap.Builder<String, String> attributeMap = ImmutableMap.builder();
-
-            for (Entry<String, String> attributeEntry : customAttributes.entrySet()) {
-                attributeMap.put("attr.internal." + attributeEntry.getKey(), attributeEntry.getValue());
-            }
-
             return Optional.of(
                 user.withRoles(internalUsersModel.getBackendRoles(user.getName()))
                     .withSecurityRoles(internalUsersModel.getSecurityRoles(user.getName()))
-                    .withAttributes(attributeMap.build())
+                    .withAttributes(prefixedAttributeMap(internalUsersModel.getAttributes(user.getName())))
             );
         } else {
             return Optional.empty();
@@ -196,6 +190,10 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
         ImmutableMap.Builder<String, String> result = ImmutableMap.builder();
 
         for (Entry<String, String> attributeEntry : attributeMap.entrySet()) {
+            // system managed attributes are for auditing only and must not be usable in DLS/FLS or role mappings
+            if (attributeEntry.getKey().startsWith(InternalUserV7.SYSTEM_ATTRIBUTE_PREFIX)) {
+                continue;
+            }
             result.put("attr.internal." + attributeEntry.getKey(), attributeEntry.getValue());
         }
 

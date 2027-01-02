@@ -37,6 +37,7 @@ import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
+import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.support.SecurityJsonNode;
 import org.opensearch.security.user.User;
@@ -185,6 +186,9 @@ public class AccountApiAction extends AbstractApiAction {
             );
         }
         internalUserEntry.setHash(hash);
+        if (internalUserEntry instanceof InternalUserV7 user) {
+            user.putAttribute(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE, InternalUsersApiAction.now());
+        }
         return ValidationResult.success(securityConfiguration);
     }
 

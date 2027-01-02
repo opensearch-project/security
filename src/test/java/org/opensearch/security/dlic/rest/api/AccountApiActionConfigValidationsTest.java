@@ -54,6 +54,7 @@ public class AccountApiActionConfigValidationsTest extends AbstractApiActionVali
         result = accountApiAction.updatePassword(SecurityConfiguration.of(requestContent, "u", configuration));
         assertThat(result.isValid(), is(true));
         assertThat(passwordHasher.check("cccccc".toCharArray(), u.getHash()), is(true));
+        assertThat(u.systemAttribute(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE) != null, is(true));
 
         requestContent.remove("password");
         requestContent.put("hash", passwordHasher.hash("dddddd".toCharArray()));
@@ -64,6 +65,20 @@ public class AccountApiActionConfigValidationsTest extends AbstractApiActionVali
 
     private ObjectNode requestContent() {
         return objectMapper.createObjectNode().put("current_password", "aaaa").put("password", "bbbb");
+    }
+
+    @Test
+    public void updatePasswordForUserWithoutAttributes() {
+        final var accountApiAction = new AccountApiAction(clusterService, threadPool, securityApiDependencies, passwordHasher);
+        final var requestContent = requestContent();
+        requestContent.put("password", "cccccc");
+        final var u = createExistingUser();
+        u.setAttributes(null);
+
+        final var result = accountApiAction.updatePassword(SecurityConfiguration.of(requestContent, "u", configuration));
+
+        assertThat(result.isValid(), is(true));
+        assertThat(u.systemAttribute(InternalUserV7.PASSWORD_CHANGED_AT_ATTRIBUTE) != null, is(true));
     }
 
     private InternalUserV7 createExistingUser() {
