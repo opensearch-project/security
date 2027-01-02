@@ -11,6 +11,8 @@
 
 package org.opensearch.security.privileges;
 
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -90,18 +92,8 @@ public class DocumentAllowList {
         return false;
     }
 
-    // allMatch semantics: at privilege-evaluation time, every index in the request must be
-    // covered. DlsFlsValveImpl uses anyMatch+size()==1 for a different purpose (per-shard bypass).
     private static boolean isIndicesAllowlisted(DocumentAllowList documentAllowList, String[] indices) {
-        if (indices == null || indices.length == 0) {
-            return false;
-        }
-        for (String index : indices) {
-            if (index == null || !documentAllowList.isAllowed(index, ANY_DOCUMENT_ID)) {
-                return false;
-            }
-        }
-        return true;
+        return indices != null && documentAllowList.isAllowedForAllIndices(Arrays.asList(indices));
     }
 
     private static final DocumentAllowList EMPTY = new DocumentAllowList();
@@ -109,6 +101,24 @@ public class DocumentAllowList {
     private final Set<Entry> entries = new HashSet<>();
 
     public DocumentAllowList() {}
+
+    /**
+     * Tells whether the list admits all documents of every given index.
+     *
+     * @param indices the index names
+     * @return true if there is at least one index and each of them is on the list for all documents
+     */
+    public boolean isAllowedForAllIndices(Collection<String> indices) {
+        if (indices.isEmpty()) {
+            return false;
+        }
+        for (String index : indices) {
+            if (index == null || !isAllowed(index, ANY_DOCUMENT_ID)) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     public void add(String index, String id) {
         this.add(new Entry(index, id));

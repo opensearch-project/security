@@ -11,6 +11,8 @@
 
 package org.opensearch.security.privileges;
 
+import java.util.Set;
+
 import org.junit.Test;
 
 import org.opensearch.action.delete.DeleteRequest;
@@ -139,5 +141,19 @@ public class DocumentAllowListTest {
 
         assertThat(parsed, is(original));
         assertTrue(parsed.isAllowed("my_index", "id/with|special\\chars"));
+    }
+
+    @Test
+    public void isAllowedForAllIndicesNeedsEveryIndexOnTheList() {
+        DocumentAllowList allowList = new DocumentAllowList();
+        allowList.add("tenant_1", DocumentAllowList.ANY_DOCUMENT_ID);
+        allowList.add("tenant_2", DocumentAllowList.ANY_DOCUMENT_ID);
+        allowList.add("lookup", "doc_1");
+
+        assertTrue(allowList.isAllowedForAllIndices(Set.of("tenant_1")));
+        assertTrue(allowList.isAllowedForAllIndices(Set.of("tenant_1", "tenant_2")));
+        assertFalse(allowList.isAllowedForAllIndices(Set.of("tenant_1", "other")));
+        assertFalse(allowList.isAllowedForAllIndices(Set.of("lookup")));
+        assertFalse(allowList.isAllowedForAllIndices(Set.of()));
     }
 }
