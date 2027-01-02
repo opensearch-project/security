@@ -21,6 +21,7 @@ import org.opensearch.action.ingest.GetPipelineAction;
 import org.opensearch.action.ingest.GetPipelineRequest;
 import org.opensearch.action.search.SearchAction;
 import org.opensearch.action.search.SearchRequest;
+import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.ActionFilters;
 import org.opensearch.action.support.HandledTransportAction;
 import org.opensearch.common.inject.Inject;
@@ -41,12 +42,30 @@ import org.opensearch.transport.client.Client;
 public class SecurePluginTransportAction extends HandledTransportAction<SecurePluginRequest, SecurePluginResponse> {
     private static final Logger log = LogManager.getLogger(SecurePluginTransportAction.class);
 
-    private final Client pluginClient;
+    /**
+     * Searches all documents of the plugin's own system index and returns the hit count; test only, a real plugin must not.
+     */
+    public static final String SEARCH_ALL_DOCUMENTS = "search_all_documents";
+
+    /**
+     * Sends a second search from the listener of an all-documents search and returns its hit count, to show that the
+     * listener runs in the caller's context.
+     */
+    public static final String SEARCH_FROM_ALL_DOCUMENTS_LISTENER = "search_from_all_documents_listener";
+
+    private final PluginClient pluginClient;
+    private final Client client;
 
     @Inject
-    public SecurePluginTransportAction(TransportService transportService, ActionFilters actionFilters, PluginClient pluginClient) {
+    public SecurePluginTransportAction(
+        TransportService transportService,
+        ActionFilters actionFilters,
+        PluginClient pluginClient,
+        Client client
+    ) {
         super(SecurePluginAction.NAME, transportService, actionFilters, SecurePluginRequest::new);
         this.pluginClient = pluginClient;
+        this.client = client;
     }
 
     @Override
@@ -109,13 +128,18 @@ public class SecurePluginTransportAction extends HandledTransportAction<SecurePl
             );
             return;
         } else if (SearchAction.NAME.equals(action)) {
-            pluginClient.execute(
-                SearchAction.INSTANCE,
+            pluginClient.execute(SearchAction.INSTANCE, new SearchRequest(request.getIndex()), hitsListener(listener));
+            return;
+        }
+        if (SEARCH_ALL_DOCUMENTS.equals(action)) {
+            pluginClient.searchAllDocuments(new SearchRequest(request.getIndex()), hitsListener(listener));
+            return;
+        }
+        if (SEARCH_FROM_ALL_DOCUMENTS_LISTENER.equals(action)) {
+            pluginClient.searchAllDocuments(
                 new SearchRequest(request.getIndex()),
                 ActionListener.wrap(
-                    searchResponse -> listener.onResponse(
-                        new SecurePluginResponse("number_of_hits: " + searchResponse.getHits().getTotalHits().value())
-                    ),
+                    allDocuments -> client.search(new SearchRequest(request.getIndex()), hitsListener(listener)),
                     listener::onFailure
                 )
             );
@@ -123,5 +147,12 @@ public class SecurePluginTransportAction extends HandledTransportAction<SecurePl
         }
 
         listener.onResponse(new SecurePluginResponse("Unrecognized action: " + action));
+    }
+
+    private static ActionListener<SearchResponse> hitsListener(ActionListener<SecurePluginResponse> listener) {
+        return ActionListener.map(
+            listener,
+            searchResponse -> new SecurePluginResponse("number_of_hits: " + searchResponse.getHits().getTotalHits().value())
+        );
     }
 }

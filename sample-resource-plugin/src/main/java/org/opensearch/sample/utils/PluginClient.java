@@ -13,10 +13,13 @@ import org.apache.logging.log4j.Logger;
 
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.ActionType;
+import org.opensearch.action.search.SearchRequest;
+import org.opensearch.action.search.SearchResponse;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.action.ActionResponse;
 import org.opensearch.identity.Subject;
+import org.opensearch.security.spi.resources.PluginSystemIndexSearch;
 import org.opensearch.transport.client.Client;
 import org.opensearch.transport.client.FilterClient;
 
@@ -48,9 +51,7 @@ public class PluginClient extends FilterClient {
         Request request,
         ActionListener<Response> listener
     ) {
-        if (subject == null) {
-            throw new IllegalStateException("PluginClient is not initialized.");
-        }
+        requireSubject();
         try (ThreadContext.StoredContext ctx = threadPool().getThreadContext().newStoredContext(false)) {
             subject.runAs(() -> {
                 logger.info("Running transport action with subject: {}", subject.getPrincipal().getName());
@@ -61,5 +62,23 @@ public class PluginClient extends FilterClient {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /**
+     * Searches as this plugin's subject and includes every document of the plugin's own system indices, also those that
+     * the authenticated user cannot see. Use it only for checks that must see all resources.
+     *
+     * @param request the search, which must target only this plugin's system indices
+     * @param listener receives the search response in the caller's context
+     */
+    public void searchAllDocuments(SearchRequest request, ActionListener<SearchResponse> listener) {
+        PluginSystemIndexSearch.searchAllDocuments(requireSubject(), in(), request, listener);
+    }
+
+    private Subject requireSubject() {
+        if (subject == null) {
+            throw new IllegalStateException("PluginClient is not initialized.");
+        }
+        return subject;
     }
 }

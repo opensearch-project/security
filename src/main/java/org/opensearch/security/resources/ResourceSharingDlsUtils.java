@@ -18,12 +18,16 @@ import com.google.common.collect.ImmutableMap;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import org.opensearch.cluster.metadata.ResolvedIndices;
+import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.xcontent.XContentFactory;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.core.xcontent.XContentBuilder;
+import org.opensearch.security.privileges.SpecialIndices;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
 import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
+import org.opensearch.security.spi.resources.PluginSystemIndexSearch;
 import org.opensearch.security.user.User;
 
 public class ResourceSharingDlsUtils {
@@ -65,6 +69,28 @@ public class ResourceSharingDlsUtils {
             mapBuilder.put(index, buildRestriction(xContentRegistry, principals, workspacesField, userWorkspaces));
         }
         return new IndexToRuleMap<>(mapBuilder.build());
+    }
+
+    /**
+     * Tells whether a search may skip the resource sharing restriction, under the rule of {@link PluginSystemIndexSearch}.
+     *
+     * @param user the effective user of the request, which must be a plugin subject
+     * @param threadContext the thread context of the request
+     * @param resolvedIndices the indices that the search resolves to
+     * @param localIndexNames the concrete local indices of the search
+     * @return true only if the plugin asked for all documents and the search reads only its own local system indices
+     */
+    public static boolean isPluginSearchOfOwnSystemIndices(
+        User user,
+        ThreadContext threadContext,
+        ResolvedIndices resolvedIndices,
+        Set<String> localIndexNames
+    ) {
+        // The transient comes first, because almost no search asks for all documents. Remote shards get the query that
+        // this node builds, so a search that also reads a remote cluster keeps the restriction.
+        return Boolean.TRUE.equals(threadContext.getTransient(PluginSystemIndexSearch.ALL_DOCUMENTS))
+            && resolvedIndices.remote().isEmpty()
+            && SpecialIndices.ownsAllSystemIndices(user, localIndexNames);
     }
 
     /**

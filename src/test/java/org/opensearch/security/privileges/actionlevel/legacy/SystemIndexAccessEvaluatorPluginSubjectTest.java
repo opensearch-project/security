@@ -11,7 +11,6 @@
 
 package org.opensearch.security.privileges.actionlevel.legacy;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -28,8 +27,6 @@ import org.opensearch.cluster.metadata.IndexNameExpressionResolver;
 import org.opensearch.common.settings.ClusterSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
-import org.opensearch.indices.SystemIndexDescriptor;
-import org.opensearch.indices.SystemIndices;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.privileges.ActionPrivileges;
 import org.opensearch.security.privileges.IndicesRequestResolver;
@@ -38,6 +35,7 @@ import org.opensearch.security.privileges.PrivilegesEvaluatorResponse;
 import org.opensearch.security.privileges.actionlevel.legacy.IndexResolverReplacer.Resolved;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.support.SecuritySettings;
+import org.opensearch.security.support.SystemIndexTestUtils;
 import org.opensearch.security.user.User;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -67,7 +65,7 @@ public class SystemIndexAccessEvaluatorPluginSubjectTest {
 
     @After
     public void resetSystemIndexRegistry() {
-        new SystemIndices(Map.of());
+        SystemIndexTestUtils.reset();
     }
 
     @Test
@@ -122,10 +120,7 @@ public class SystemIndexAccessEvaluatorPluginSubjectTest {
     }
 
     private static void registerPluginIndexPatterns(String... patterns) {
-        List<SystemIndexDescriptor> descriptors = Arrays.stream(patterns)
-            .map(pattern -> new SystemIndexDescriptor(pattern, "test"))
-            .toList();
-        new SystemIndices(Map.of(PLUGIN, descriptors));
+        SystemIndexTestUtils.registerPluginIndexPatterns(PLUGIN, patterns);
     }
 
     private static SystemIndexAccessEvaluator evaluator(Settings additionalSettings) {

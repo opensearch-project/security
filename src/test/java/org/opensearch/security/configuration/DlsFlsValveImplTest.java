@@ -13,6 +13,7 @@ package org.opensearch.security.configuration;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import com.google.common.collect.ImmutableMap;
 import org.apache.logging.log4j.Level;
@@ -45,6 +46,7 @@ import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.index.query.QueryShardContext;
 import org.opensearch.index.shard.IndexShard;
 import org.opensearch.indices.TermsLookup;
+import org.opensearch.search.SearchModule;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.internal.SearchContext;
 import org.opensearch.search.startree.StarTreeQueryContext;
@@ -59,7 +61,9 @@ import org.opensearch.security.privileges.dlsfls.FieldPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.setting.OpensearchDynamicSetting;
+import org.opensearch.security.spi.resources.PluginSystemIndexSearch;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.SystemIndexTestUtils;
 import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.Client;
@@ -142,6 +146,78 @@ public class DlsFlsValveImplTest {
     @Test
     public void filterLevelDlsMarkerPreventsValveReentry() throws Exception {
         assertDlsMarkerPreventsValveReentry(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE);
+    }
+
+    @Test
+    public void pluginSearchForAllDocumentsOfOwnResourceIndexSkipsResourceRestriction() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        threadContext.putTransient(PluginSystemIndexSearch.ALL_DOCUMENTS, Boolean.TRUE);
+        ResourcePluginInfo resourcePluginInfo = mock(ResourcePluginInfo.class);
+        Client nodeClient = mock(Client.class);
+
+        boolean result = invokeAsPluginOnOwnResourceIndex(threadContext, resourcePluginInfo, nodeClient);
+
+        assertThat(result, is(true));
+        verify(resourcePluginInfo, never()).resolveWorkspacesForUser(any());
+        verify(nodeClient, never()).search(any(SearchRequest.class), org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any());
+    }
+
+    @Test
+    public void pluginSearchOfOwnResourceIndexWithoutAllDocumentsKeepsResourceRestriction() {
+        ThreadContext threadContext = new ThreadContext(Settings.EMPTY);
+        // Lets the filter level handler return right after the restriction is built.
+        threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE, "true");
+        ResourcePluginInfo resourcePluginInfo = mock(ResourcePluginInfo.class);
+
+        invokeAsPluginOnOwnResourceIndex(threadContext, resourcePluginInfo, mock(Client.class));
+
+        verify(resourcePluginInfo).resolveWorkspacesForUser(any());
+    }
+
+    private static boolean invokeAsPluginOnOwnResourceIndex(
+        ThreadContext threadContext,
+        ResourcePluginInfo resourcePluginInfo,
+        Client nodeClient
+    ) {
+        String pluginClass = "org.opensearch.security.test.OwnerPlugin";
+        String index = ".owner-resources";
+        SystemIndexTestUtils.registerPluginIndexPatterns(pluginClass, index);
+        try {
+            User pluginUser = new User("plugin:" + pluginClass);
+            threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, pluginUser);
+            threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, pluginUser);
+            ThreadPool threadPool = mock(ThreadPool.class);
+            when(threadPool.getThreadContext()).thenReturn(threadContext);
+            when(resourcePluginInfo.getResourceIndicesForProtectedTypes()).thenReturn(Set.of(index));
+
+            PrivilegesEvaluationContext context = mock(PrivilegesEvaluationContext.class);
+            when(context.getAction()).thenReturn("indices:data/read/search");
+            when(context.getRequest()).thenReturn(new SearchRequest(index));
+            when(context.getResolvedIndices()).thenReturn(ResolvedIndices.of(index));
+            when(context.getUser()).thenReturn(pluginUser);
+            ClusterState clusterState = mock(ClusterState.class);
+            when(clusterState.metadata()).thenReturn(Metadata.EMPTY_METADATA);
+            when(context.clusterState()).thenReturn(clusterState);
+
+            @SuppressWarnings("unchecked")
+            OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting = mock(OpensearchDynamicSetting.class);
+            when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(true);
+            DlsFlsValveImpl valve = new DlsFlsValveImpl(
+                Settings.EMPTY,
+                nodeClient,
+                mock(ClusterService.class),
+                new NamedXContentRegistry(new SearchModule(Settings.EMPTY, List.of()).getNamedXContents()),
+                threadPool,
+                mock(DlsFlsBaseContext.class),
+                mock(AdminDNs.class),
+                resourcePluginInfo,
+                resourceSharingEnabledSetting
+            );
+
+            return valve.invoke(context, mock(ActionListener.class));
+        } finally {
+            SystemIndexTestUtils.reset();
+        }
     }
 
     private static void assertDlsMarkerPreventsValveReentry(String header) throws Exception {
