@@ -13,6 +13,7 @@ package org.opensearch.security.privileges;
 
 import org.junit.Test;
 
+import org.opensearch.action.admin.indices.settings.get.GetSettingsRequest;
 import org.opensearch.action.delete.DeleteRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.index.IndexRequest;
@@ -139,5 +140,32 @@ public class DocumentAllowListTest {
 
         assertThat(parsed, is(original));
         assertTrue(parsed.isAllowed("my_index", "id/with|special\\chars"));
+    }
+
+    @Test
+    public void testIsAllowed_instance_coversGetSearchAndSettingsRequests() {
+        final var allowList = new DocumentAllowList();
+        allowList.add("doc_index", "doc1");
+        allowList.add("search_index", "*");
+
+        assertTrue(allowList.isAllowed(new GetRequest("doc_index", "doc1")));
+        assertFalse(allowList.isAllowed(new GetRequest("doc_index", "doc2")));
+        assertTrue(allowList.isAllowed(new SearchRequest("search_index")));
+        assertFalse(allowList.isAllowed(new SearchRequest("doc_index")));
+        assertFalse(allowList.isAllowed(new SearchRequest("search_index", "doc_index")));
+        assertTrue(allowList.isAllowed(new org.opensearch.action.admin.indices.settings.get.GetSettingsRequest().indices("search_index")));
+        assertFalse(allowList.isAllowed(new DeleteRequest("search_index", "1")));
+        assertFalse(new DocumentAllowList().isAllowed(new SearchRequest("search_index")));
+    }
+
+    @Test
+    public void testIsAllowed_instance_getSettingsRequest_needsEntryForEveryIndex() {
+        final var allowList = new DocumentAllowList();
+        allowList.add("search_index", "*");
+
+        assertFalse(allowList.isAllowed(new GetSettingsRequest().indices("other_index")));
+        assertFalse(allowList.isAllowed(new GetSettingsRequest().indices("search_index", "other_index")));
+        assertFalse(allowList.isAllowed(new GetSettingsRequest().indices("search_index", null)));
+        assertFalse(allowList.isAllowed(new GetSettingsRequest().indices(new String[0])));
     }
 }

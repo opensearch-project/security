@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 import org.apache.logging.log4j.LogManager;
@@ -27,6 +28,7 @@ import org.apache.lucene.search.BooleanClause;
 
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.action.ActionRequest;
+import org.opensearch.action.ActionType;
 import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
@@ -46,15 +48,19 @@ import org.opensearch.common.document.DocumentField;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.util.concurrent.ThreadContext.StoredContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.action.ActionResponse;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexService;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.index.mapper.MapperService;
+import org.opensearch.index.query.BaseQueryRewriteContext;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.index.query.QueryRewriteContext;
+import org.opensearch.index.query.Rewriteable;
 import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.index.seqno.SequenceNumbers;
 import org.opensearch.indices.IndicesService;
@@ -70,7 +76,10 @@ import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
 import org.opensearch.security.queries.QueryBuilderTraverser;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.util.ParentChildrenQueryDetector;
+import org.opensearch.tasks.Task;
 import org.opensearch.transport.client.Client;
+import org.opensearch.transport.client.FilterClient;
+import org.opensearch.transport.client.ParentTaskAssigningClient;
 
 public class DlsFilterLevelActionHandler {
     private static final Logger log = LogManager.getLogger(DlsFilterLevelActionHandler.class);
@@ -102,13 +111,17 @@ public class DlsFilterLevelActionHandler {
         QueryHandling queryHandling
     ) {
 
-        if (threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null
-            || threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED) != null) {
-            return true;
-        }
-
         String action = context.getAction();
         ActionRequest request = context.getRequest();
+
+        if (threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null
+            || threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED) != null) {
+            // The marker belongs to the search which was rewritten. A GET or multi-GET which is issued while this search is
+            // processed, such as the GET of a terms lookup, is converted on its own.
+            if (!(request instanceof GetRequest || request instanceof MultiGetRequest)) {
+                return true;
+            }
+        }
 
         if (action.startsWith("cluster:")
             || action.startsWith("indices:admin/template/")
@@ -154,6 +167,93 @@ public class DlsFilterLevelActionHandler {
         ).handle();
     }
 
+    /**
+     * Returns true if the request is the search request to which this class added the filter-level DLS query.
+     */
+    static boolean isFilterLevelDlsRequest(ActionRequest request, ThreadContext threadContext) {
+        Set<?> requests = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_REQUEST);
+        return request != null && requests != null && requests.contains(request);
+    }
+
+    /**
+     * Remembers a search request to which this class added a filter-level DLS query. A GET which is issued while another
+     * search is processed is converted into a search on its own, so the set is shared by the requests of the context.
+     */
+    static void rememberFilterLevelDlsRequest(ThreadContext threadContext, SearchRequest searchRequest) {
+        Set<SearchRequest> requests = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_REQUEST);
+        if (requests == null) {
+            requests = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+            threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_REQUEST, requests);
+        }
+        requests.add(searchRequest);
+    }
+
+    /**
+     * Adds the DLS query to a search request which is issued by another search request with filter-level DLS, for example
+     * by the rewrite of a terms lookup with a query. Unlike {@link #handle}, the request is not dispatched again, as the
+     * filter-level DLS header is already present. If a DLS rule of the indices of the request contains a terms lookup, it
+     * cannot be resolved here, so the request is rejected.
+     *
+     * @return true if the request can be processed further, false if the listener was notified of a failure
+     */
+    static boolean handleNestedSearch(
+        PrivilegesEvaluationContext context,
+        IndexToRuleMap<DlsRestriction> dlsRestrictionMap,
+        ActionListener<?> listener,
+        ClusterService clusterService,
+        ThreadContext threadContext
+    ) {
+        if (!(context.getRequest() instanceof SearchRequest searchRequest)) {
+            listener.onFailure(new OpenSearchSecurityException("Unsupported request type for filter level DLS: " + context.getAction()));
+            return false;
+        }
+
+        final DlsFilter filter;
+        try {
+            DlsFilterLevelActionHandler handler = new DlsFilterLevelActionHandler(
+                context,
+                dlsRestrictionMap,
+                listener,
+                null,
+                clusterService,
+                null,
+                threadContext,
+                QueryHandling.FILTER_LEVEL
+            );
+            filter = handler.buildDlsFilter(searchRequest.getLocalClusterAlias());
+        } catch (Exception e) {
+            log.error("Unable to handle filter level DLS", e);
+            listener.onFailure(new OpenSearchSecurityException("Unable to handle filter level DLS", e));
+            return false;
+        }
+
+        if (filter == null) {
+            return true;
+        }
+
+        if (!filter.lookupDocuments().isEmpty()) {
+            listener.onFailure(
+                new OpenSearchSecurityException(
+                    "Unable to handle filter level DLS for a search which is issued by another search and uses a terms lookup in DLS",
+                    RestStatus.FORBIDDEN
+                )
+            );
+            return false;
+        }
+
+        searchRequest.requestCache(Boolean.FALSE);
+        return applyDlsFilter(searchRequest, filter.query(), false, listener);
+    }
+
+    /**
+     * Sends the search request. The request is remembered while it is dispatched, so that search requests which are issued
+     * by it, for example by the rewrite of a terms lookup with a query, can be told apart from it.
+     */
+    private void executeSearch(SearchRequest searchRequest, ActionListener<SearchResponse> searchListener) {
+        rememberFilterLevelDlsRequest(threadContext, searchRequest);
+        nodeClient.search(searchRequest, searchListener);
+    }
+
     private final String action;
     private final ActionRequest request;
     private final ActionListener<?> listener;
@@ -165,6 +265,7 @@ public class DlsFilterLevelActionHandler {
     private final IndicesService indicesService;
     private final ThreadContext threadContext;
     private final QueryHandling queryHandling;
+    private final Task task;
 
     DlsFilterLevelActionHandler(
         PrivilegesEvaluationContext context,
@@ -186,6 +287,7 @@ public class DlsFilterLevelActionHandler {
         this.indicesService = indicesService;
         this.threadContext = threadContext;
         this.queryHandling = queryHandling;
+        this.task = context.getTask();
 
         this.requiresIndexScoping = resolved instanceof ResolvedIndices resolvedIndices
             ? resolvedIndices.local().names().size() != 1
@@ -193,90 +295,164 @@ public class DlsFilterLevelActionHandler {
     }
 
     private boolean handle() {
-
-        // Snapshot the outer context without clearing the current one. The internal header added below remains active
-        // while nodeClient dispatches the child request and is propagated to local search work; closing the stored
-        // context restores the caller's headers.
-        try (StoredContext ignored = threadContext.newStoredContext(true)) {
-
-            threadContext.putHeader(queryHandling.completionHeader, "true");
-
-            final DlsFilter filter;
-            try {
-                filter = buildDlsFilter(null);
-                if (filter == null) {
-                    return true;
-                }
-
-                if (log.isDebugEnabled()) {
-                    // Do not log the request or query builder: either can contain sensitive request or DLS rule data.
-                    log.debug(
-                        "Created filter-level DLS query for request type {}; index scoping required: {}",
-                        request.getClass().getSimpleName(),
-                        requiresIndexScoping
-                    );
-                }
-
-            } catch (Exception e) {
-                log.error("Unable to handle filter level DLS", e);
-                listener.onFailure(new OpenSearchSecurityException("Unable to handle filter level DLS", e));
-                return false;
+        final DlsFilter filter;
+        try {
+            final String localClusterAlias = request instanceof SearchRequest searchRequest ? searchRequest.getLocalClusterAlias() : null;
+            filter = buildDlsFilter(localClusterAlias);
+            if (filter == null) {
+                return true;
             }
 
-            if (request instanceof SearchRequest) {
-                return handle((SearchRequest) request, filter);
-            } else if (request instanceof GetRequest) {
-                return handle((GetRequest) request, filter);
-            } else if (request instanceof MultiGetRequest) {
-                return handle((MultiGetRequest) request, filter);
-            } else if (request instanceof ClusterSearchShardsRequest) {
-                return handle((ClusterSearchShardsRequest) request);
-            } else {
-                log.error("Unsupported request type for filter level DLS: " + request);
-                listener.onFailure(
-                    new OpenSearchSecurityException(
-                        "Unsupported request type for filter level DLS: " + action + "; " + request.getClass().getName()
-                    )
+            if (log.isDebugEnabled()) {
+                // Do not log the request or query builder: either can contain sensitive request or DLS rule data.
+                log.debug(
+                    "Created filter-level DLS query for request type {}; index scoping required: {}",
+                    request.getClass().getSimpleName(),
+                    requiresIndexScoping
                 );
-                return false;
+            }
+        } catch (Exception e) {
+            failFilterLevelDls(e);
+            return false;
+        }
+
+        if (request instanceof ClusterSearchShardsRequest clusterSearchShardsRequest) {
+            return handle(clusterSearchShardsRequest);
+        }
+
+        if (filter.lookupDocuments().isEmpty()) {
+            return dispatch(filter.query());
+        }
+
+        resolveLookupsAndDispatch(filter);
+        return false;
+    }
+
+    /**
+     * Sends the request with the given DLS filter. The marker header added here stays active while nodeClient dispatches the
+     * child request and is propagated to local search work; closing the stored context restores the caller's headers.
+     */
+    private boolean dispatch(BoolQueryBuilder filterQuery) {
+        try (StoredContext ignored = threadContext.newStoredContext(true)) {
+            // The header is already present if this request is issued while another search is processed
+            if (threadContext.getHeader(queryHandling.completionHeader) == null) {
+                threadContext.putHeader(queryHandling.completionHeader, "true");
+            }
+
+            if (request instanceof SearchRequest searchRequest) {
+                return handle(searchRequest, filterQuery);
+            } else if (request instanceof GetRequest getRequest) {
+                return handle(getRequest, filterQuery);
+            } else if (request instanceof MultiGetRequest multiGetRequest) {
+                return handle(multiGetRequest, filterQuery);
+            } else {
+                return failUnsupportedRequest();
             }
         }
     }
 
-    private boolean handle(SearchRequest searchRequest, DlsFilter filter) {
-        // Core resolves terms lookups when it rewrites the search. Pass the grant through the search's
-        // context so the lookup requests issued during that rewrite can use it.
-        filter.lookupDocuments().applyTo(threadContext);
+    /**
+     * Resolves the terms lookups of the DLS rules before the request is sent. Only the DLS filter is rewritten, so the
+     * requests issued by this rewrite are the lookups which are defined by the DLS rules, and the document allow list is
+     * applied to these requests. Lookups in the query of the request are resolved when the request is executed.
+     */
+    private void resolveLookupsAndDispatch(DlsFilter filter) {
+        try {
+            final long now = request instanceof SearchRequest searchRequest
+                ? searchRequest.getOrCreateAbsoluteStartMillis()
+                : System.currentTimeMillis();
+            final LongSupplier nowSupplier = () -> now;
+            final QueryRewriteContext baseContext = indicesService.getRewriteContext(nowSupplier);
+            final QueryRewriteContext lookupContext = new BaseQueryRewriteContext(
+                baseContext.getXContentRegistry(),
+                baseContext.getWriteableRegistry(),
+                createLookupClient(filter.lookupDocuments()),
+                nowSupplier
+            );
 
-        String localClusterAlias = searchRequest.getLocalClusterAlias();
-
-        if (localClusterAlias != null) {
-            try {
-                DlsFilter scopedFilter = buildDlsFilter(localClusterAlias);
-                if (scopedFilter != null) {
-                    filter = scopedFilter;
-                }
-            } catch (Exception e) {
-                log.error("Unable to handle filter level DLS", e);
-                listener.onFailure(new OpenSearchSecurityException("Unable to handle filter level DLS", e));
-                return false;
-            }
+            QueryBuilder dlsQuery = filter.query();
+            Rewriteable.rewriteAndFetch(dlsQuery, lookupContext, ActionListener.wrap(resolved -> {
+                // A rewrite may replace the outer bool query, for example with match_none
+                BoolQueryBuilder resolvedFilter = resolved instanceof BoolQueryBuilder bool
+                    ? bool
+                    : QueryBuilders.boolQuery().must(resolved);
+                dispatch(resolvedFilter);
+            }, this::failFilterLevelDls));
+        } catch (Exception e) {
+            failFilterLevelDls(e);
         }
+    }
 
+    /**
+     * Returns a client for the lookup requests of the DLS rules. The document allow list is applied to a request that is
+     * covered by it. The response is handled in the context of the caller again, so the allow list does not reach requests
+     * which are sent afterwards.
+     */
+    private Client createLookupClient(DocumentAllowList lookupDocuments) {
+        final Client client = task == null ? nodeClient : new ParentTaskAssigningClient(nodeClient, clusterService.localNode(), task);
+        return new FilterClient(client) {
+            @Override
+            protected <Req extends ActionRequest, Res extends ActionResponse> void doExecute(
+                ActionType<Res> actionType,
+                Req lookupRequest,
+                ActionListener<Res> lookupListener
+            ) {
+                ActionListener<Res> callerContextListener = new ContextPreservingActionListener<>(
+                    threadContext.newRestorableContext(true),
+                    lookupListener
+                );
+                try (StoredContext ignored = threadContext.newStoredContext(true)) {
+                    if (lookupDocuments.isAllowed(lookupRequest)) {
+                        lookupDocuments.applyTo(threadContext);
+                    }
+                    super.doExecute(actionType, lookupRequest, callerContextListener);
+                }
+            }
+        };
+    }
+
+    private boolean failUnsupportedRequest() {
+        log.error("Unsupported request type for filter level DLS: " + request);
+        listener.onFailure(
+            new OpenSearchSecurityException(
+                "Unsupported request type for filter level DLS: " + action + "; " + request.getClass().getName()
+            )
+        );
+        return false;
+    }
+
+    private void failFilterLevelDls(Exception e) {
+        log.error("Unable to handle filter level DLS", e);
+        listener.onFailure(new OpenSearchSecurityException("Unable to handle filter level DLS", e));
+    }
+
+    /**
+     * Adds the DLS filter to the query of the search request.
+     *
+     * @return false if the filter cannot be added; the listener is notified of the failure in this case
+     */
+    private static boolean applyDlsFilter(
+        SearchRequest searchRequest,
+        BoolQueryBuilder filterQuery,
+        boolean injectIntoHybrid,
+        ActionListener<?> listener
+    ) {
         SearchSourceBuilder searchSource = getOrCreateSearchSource(searchRequest);
         QueryBuilder query = searchSource.query();
-        if (query != null) {
-            if (ParentChildrenQueryDetector.hasParentOrChildQuery(query)) {
-                listener.onFailure(new OpenSearchSecurityException("Unable to handle filter level DLS for parent or child queries"));
-                return false;
-            }
-        }
-
-        if (!tryApplyFilterLevelDls(searchSource, filter.query(), queryHandling.injectIntoHybrid, listener)) {
+        if (query != null && ParentChildrenQueryDetector.hasParentOrChildQuery(query)) {
+            listener.onFailure(new OpenSearchSecurityException("Unable to handle filter level DLS for parent or child queries"));
             return false;
         }
 
-        nodeClient.search(searchRequest, new ActionListener<SearchResponse>() {
+        return tryApplyFilterLevelDls(searchSource, filterQuery, injectIntoHybrid, listener);
+    }
+
+    private boolean handle(SearchRequest searchRequest, BoolQueryBuilder filterQuery) {
+        if (!applyDlsFilter(searchRequest, filterQuery, queryHandling.injectIntoHybrid, listener)) {
+            return false;
+        }
+
+        executeSearch(searchRequest, new ActionListener<SearchResponse>() {
             @Override
             public void onResponse(SearchResponse response) {
                 try {
@@ -609,14 +785,12 @@ public class DlsFilterLevelActionHandler {
         }
     }
 
-    private boolean handle(GetRequest getRequest, DlsFilter filter) {
-        filter.lookupDocuments().applyTo(threadContext);
-
+    private boolean handle(GetRequest getRequest, BoolQueryBuilder filterQuery) {
         SearchRequest searchRequest = new SearchRequest(getRequest.indices());
-        BoolQueryBuilder query = QueryBuilders.boolQuery().must(QueryBuilders.idsQuery().addIds(getRequest.id())).must(filter.query());
+        BoolQueryBuilder query = QueryBuilders.boolQuery().must(QueryBuilders.idsQuery().addIds(getRequest.id())).must(filterQuery);
         searchRequest.source(SearchSourceBuilder.searchSource().query(query));
 
-        nodeClient.search(searchRequest, new ActionListener<SearchResponse>() {
+        executeSearch(searchRequest, new ActionListener<SearchResponse>() {
             @Override
             public void onResponse(SearchResponse response) {
                 try {
@@ -663,9 +837,7 @@ public class DlsFilterLevelActionHandler {
 
     }
 
-    private boolean handle(MultiGetRequest multiGetRequest, DlsFilter filter) {
-        filter.lookupDocuments().applyTo(threadContext);
-
+    private boolean handle(MultiGetRequest multiGetRequest, BoolQueryBuilder filterQuery) {
         Map<String, Set<String>> idsGroupedByIndex = multiGetRequest.getItems()
             .stream()
             .collect(Collectors.groupingBy((item) -> item.index(), Collectors.mapping((item) -> item.id(), Collectors.toSet())));
@@ -676,9 +848,7 @@ public class DlsFilterLevelActionHandler {
 
         if (indices.size() == 1) {
             Set<String> ids = idsGroupedByIndex.get(indices.iterator().next());
-            query = QueryBuilders.boolQuery()
-                .must(QueryBuilders.idsQuery().addIds(ids.toArray(new String[ids.size()])))
-                .must(filter.query());
+            query = QueryBuilders.boolQuery().must(QueryBuilders.idsQuery().addIds(ids.toArray(new String[ids.size()]))).must(filterQuery);
         } else {
             BoolQueryBuilder mgetQuery = QueryBuilders.boolQuery().minimumShouldMatch(1);
 
@@ -690,12 +860,12 @@ public class DlsFilterLevelActionHandler {
                 mgetQuery.should(indexQuery);
             }
 
-            query = QueryBuilders.boolQuery().must(mgetQuery).must(filter.query());
+            query = QueryBuilders.boolQuery().must(mgetQuery).must(filterQuery);
         }
 
         searchRequest.source(SearchSourceBuilder.searchSource().query(query));
 
-        nodeClient.search(searchRequest, new ActionListener<SearchResponse>() {
+        executeSearch(searchRequest, new ActionListener<SearchResponse>() {
             @Override
             public void onResponse(SearchResponse response) {
                 try {

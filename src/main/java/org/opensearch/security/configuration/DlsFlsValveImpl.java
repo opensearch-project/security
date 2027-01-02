@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.StreamSupport;
 
 import com.google.common.collect.ImmutableList;
@@ -36,6 +37,7 @@ import org.opensearch.action.admin.indices.shrink.ResizeRequest;
 import org.opensearch.action.bulk.BulkAction;
 import org.opensearch.action.bulk.BulkItemRequest;
 import org.opensearch.action.bulk.BulkShardRequest;
+import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.search.MultiSearchAction;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.update.UpdateRequest;
@@ -53,6 +55,7 @@ import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.index.query.ParsedQuery;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.reindex.ReindexAction;
+import org.opensearch.indices.IndicesService;
 import org.opensearch.script.mustache.RenderSearchTemplateAction;
 import org.opensearch.search.DocValueFormat;
 import org.opensearch.search.aggregations.AggregationBuilder;
@@ -73,7 +76,6 @@ import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.internal.SearchContext;
 import org.opensearch.search.query.QuerySearchResult;
 import org.opensearch.secure_sm.AccessController;
-import org.opensearch.security.OpenSearchSecurityPlugin;
 import org.opensearch.security.privileges.DocumentAllowList;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.PrivilegesEvaluationException;
@@ -105,6 +107,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
     private final Client nodeClient;
     private final ClusterService clusterService;
+    private final Supplier<IndicesService> indicesService;
     private final ThreadContext threadContext;
     private final Mode mode;
     private final NamedXContentRegistry namedXContentRegistry;
@@ -120,6 +123,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         Settings settings,
         Client nodeClient,
         ClusterService clusterService,
+        Supplier<IndicesService> indicesService,
         NamedXContentRegistry namedXContentRegistry,
         ThreadPool threadPool,
         DlsFlsBaseContext dlsFlsBaseContext,
@@ -130,6 +134,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         super();
         this.nodeClient = nodeClient;
         this.clusterService = clusterService;
+        this.indicesService = indicesService;
         this.threadContext = threadPool.getThreadContext();
         this.mode = Mode.get(settings);
         this.namedXContentRegistry = namedXContentRegistry;
@@ -207,7 +212,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                         listener,
                         nodeClient,
                         clusterService,
-                        OpenSearchSecurityPlugin.GuiceHolder.getIndicesService(),
+                        indicesService.get(),
                         threadContext,
                         DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
                     );
@@ -222,18 +227,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
         DocumentAllowList documentAllowList = DocumentAllowList.get(threadContext);
 
-        if (resolved instanceof ResolvedIndices resolvedIndices
-            && resolvedIndices.local()
-                .namesOfIndices(context.clusterState())
-                .stream()
-                .anyMatch(index -> documentAllowList.isAllowed(index, DocumentAllowList.ANY_DOCUMENT_ID))) {
-            // The documentAllowList is needed here for Dashboards multi tenancy which can redirect index accesses to indices for which no
-            // normal index privileges are present
-            // If we would not use the documentAllowList here, the index would appear to be protected
-
-            if (resolvedIndices.local().names().size() == 1) {
-                return true;
-            }
+        if (isCoveredByDocumentAllowList(request, resolved, context, documentAllowList)) {
+            return true;
         }
 
         try {
@@ -257,8 +252,24 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 return false;
             }
 
-            if (threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null
-                || threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED) != null) {
+            if ((threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null
+                || threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED) != null)
+                && DlsFlsBaseContext.isCoveredByFilterLevelDls(context.getAction())) {
+                if (hasDlsRestrictions
+                    && request instanceof SearchRequest
+                    && !DlsFilterLevelActionHandler.isFilterLevelDlsRequest(request, threadContext)) {
+                    // A search request issued by another search request with filter-level DLS, for example by a terms lookup
+                    // with a query. It gets the DLS query of its own indices.
+                    log.debug("Applying filter-level DLS to a search request issued by another search request");
+                    return DlsFilterLevelActionHandler.handleNestedSearch(
+                        context,
+                        config.getDocumentPrivileges().getRestrictions(context, resolved.local().names(context.clusterState())),
+                        listener,
+                        clusterService,
+                        threadContext
+                    );
+                }
+
                 if (log.isDebugEnabled()) {
                     log.debug("DLS query handling is already done for this request");
                 }
@@ -266,6 +277,9 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                 return true;
             }
 
+            final boolean issuedByFilterLevelSearch = threadContext.getHeader(
+                ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE
+            ) != null || threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED) != null;
             IndexToRuleMap<DlsRestriction> dlsRestrictionMap = null;
             boolean doFilterLevelDls;
             boolean applyDlsFilterToHybridQuery = mode != Mode.LUCENE_LEVEL
@@ -277,7 +291,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
             } else if (mode == Mode.LUCENE_LEVEL) {
                 doFilterLevelDls = false;
             } else { // mode == Mode.ADAPTIVE
-                Mode modeByHeader = getDlsModeHeader();
+                // A request which is issued while a search with filter-level DLS is processed does not inherit its mode
+                Mode modeByHeader = issuedByFilterLevelSearch ? null : getDlsModeHeader();
                 dlsRestrictionMap = config.getDocumentPrivileges().getRestrictions(context, resolved.local().names(context.clusterState()));
 
                 if (modeByHeader == Mode.FILTER_LEVEL) {
@@ -442,7 +457,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                     listener,
                     nodeClient,
                     clusterService,
-                    OpenSearchSecurityPlugin.GuiceHolder.getIndicesService(),
+                    indicesService.get(),
                     threadContext,
                     applyDlsFilterToHybridQuery
                         ? (doFilterLevelDls
@@ -462,6 +477,33 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
             log.error(e);
             throw e;
         }
+    }
+
+    /**
+     * Returns true for the requests which are covered by the document allow list and are not handled further by this valve:
+     * <ul>
+     * <li>The GET of the lookup document of a DLS rule. The shard reader lifts DLS and FLS for exactly this GET.</li>
+     * <li>A request for a single index which has a wildcard entry. This is needed for Dashboards multi tenancy, which can
+     * redirect index accesses to indices for which no normal index privileges are present, and for the search of a lookup
+     * with a query in a DLS rule. Without the document allow list, the index would appear to be protected.</li>
+     * </ul>
+     */
+    private static boolean isCoveredByDocumentAllowList(
+        ActionRequest request,
+        OptionallyResolvedIndices resolved,
+        PrivilegesEvaluationContext context,
+        DocumentAllowList documentAllowList
+    ) {
+        if (request instanceof GetRequest getRequest && documentAllowList.isAllowed(getRequest.index(), getRequest.id())) {
+            return true;
+        }
+
+        return resolved instanceof ResolvedIndices resolvedIndices
+            && resolvedIndices.local().names().size() == 1
+            && resolvedIndices.local()
+                .namesOfIndices(context.clusterState())
+                .stream()
+                .anyMatch(index -> documentAllowList.isAllowed(index, DocumentAllowList.ANY_DOCUMENT_ID));
     }
 
     static boolean shouldUseFilterLevelDlsInAdaptiveMode(boolean hasDlsRestrictions, boolean containsTermLookupQuery) {
