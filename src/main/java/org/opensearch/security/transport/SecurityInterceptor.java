@@ -74,6 +74,7 @@ import org.opensearch.transport.TransportRequestHandler;
 import org.opensearch.transport.TransportRequestOptions;
 import org.opensearch.transport.TransportResponseHandler;
 import org.opensearch.transport.stream.StreamTransportResponse;
+import org.opensearch.wlm.WorkloadGroupTask;
 
 public class SecurityInterceptor {
 
@@ -250,6 +251,7 @@ public class SecurityInterceptor {
                     && !(request instanceof GetRequest))
                 || header.startsWith(TransportHeaderConstants.ACTION_TRACE_HEADER_PREFIX)
                 || header.startsWith(ConfigConstants.OPENDISTRO_SECURITY_INITIAL_ACTION_CLASS_HEADER)
+                || WorkloadGroupTask.WORKLOAD_GROUP_ID_HEADER.equals(header)
                 || requestHeadersToCopy.contains(header));
     }
 
