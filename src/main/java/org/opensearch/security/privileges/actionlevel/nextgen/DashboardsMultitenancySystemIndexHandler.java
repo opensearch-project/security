@@ -14,7 +14,6 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.ImmutableSet;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -58,15 +57,6 @@ public class DashboardsMultitenancySystemIndexHandler {
         1,
         IndexMetadata.SETTING_AUTO_EXPAND_REPLICAS,
         "0-1"
-    );
-
-    private static final ImmutableSet<String> READ_ONLY_ALLOWED_ACTIONS = ImmutableSet.of(
-        "indices:admin/get",
-        "indices:data/read/get",
-        "indices:data/read/search",
-        "indices:data/read/msearch",
-        "indices:data/read/mget",
-        "indices:data/read/mget[shard]"
     );
 
     private static final Logger log = LogManager.getLogger(DashboardsMultitenancySystemIndexHandler.class);
@@ -153,7 +143,7 @@ public class DashboardsMultitenancySystemIndexHandler {
                     applyDocumentAllowList(dashboardsAliasName);
                     return PrivilegesEvaluatorResponse.ok();
                 } else {
-                    String tenantAliasName = tenantAliasName(user, dashboardsAliasName);
+                    String tenantAliasName = tenantAliasName(user, config);
                     applyDocumentAllowList(tenantAliasName);
                     return replaceIndex(context, request, referencedIndexOrAlias, tenantAliasName);
                 }
@@ -174,7 +164,7 @@ public class DashboardsMultitenancySystemIndexHandler {
                 user.getRequestedTenant()
             );
             if (hasPermission(context)) {
-                String tenantAliasName = tenantAliasName(user, dashboardsAliasName);
+                String tenantAliasName = tenantAliasName(user, config);
                 if (referencedIndexOrAlias.equals(tenantAliasName)) {
                     applyDocumentAllowList(tenantAliasName);
                     return PrivilegesEvaluatorResponse.ok();
@@ -214,11 +204,12 @@ public class DashboardsMultitenancySystemIndexHandler {
 
         if (isGlobalTenant(tenant)) {
             return this.tenantPrivilegesSupplier.get()
-                .hasTenantPrivilege(context, "global_tenant", getActionTypeForAction(context.getAction()));
+                .hasTenantPrivilege(context, "global_tenant", TenantPrivileges.ActionType.forDashboardsAction(context.getAction()));
         } else if (USER_TENANT.equals(tenant)) {
             return true;
         } else {
-            return this.tenantPrivilegesSupplier.get().hasTenantPrivilege(context, tenant, getActionTypeForAction(context.getAction()));
+            return this.tenantPrivilegesSupplier.get()
+                .hasTenantPrivilege(context, tenant, TenantPrivileges.ActionType.forDashboardsAction(context.getAction()));
         }
     }
 
@@ -234,14 +225,6 @@ public class DashboardsMultitenancySystemIndexHandler {
         }
 
         documentAllowList.applyTo(this.threadContext);
-    }
-
-    static TenantPrivileges.ActionType getActionTypeForAction(String action) {
-        if (READ_ONLY_ALLOWED_ACTIONS.contains(action)) {
-            return TenantPrivileges.ActionType.READ;
-        } else {
-            return TenantPrivileges.ActionType.WRITE;
-        }
     }
 
     private String getConcreteIndexName(String name, Map<String, IndexAbstraction> indicesLookup) {
@@ -367,16 +350,16 @@ public class DashboardsMultitenancySystemIndexHandler {
         return null;
     }
 
-    private String tenantAliasName(User user, String baseIndexName) {
+    private String tenantAliasName(User user, DashboardsMultiTenancyConfiguration config) {
         String tenant = user.getRequestedTenant();
 
         if (isGlobalTenant(tenant)) {
-            return baseIndexName;
+            return config.dashboardsIndex();
         } else if (USER_TENANT.equals(tenant)) {
             tenant = user.getName();
         }
 
-        return baseIndexName + "_" + tenant.hashCode() + "_" + tenant.toLowerCase().replaceAll("[^a-z0-9]+", "");
+        return config.tenantAliasName(tenant);
     }
 
     private static boolean isGlobalTenant(PrivilegesEvaluationContext context) {
